@@ -38,7 +38,7 @@ namespace AstraUnity.Editor
                     throw new Exception("Cannot infer a point from an untracked joint");
                 var live = UnityEngine.Object.FindFirstObjectByType<AstraLivePlayer>();
                 if (live == null || live.receiver == null) throw new Exception("Single-camera receiver missing");
-                live.autoStartRecognition = false;
+                live.autoStartPipeline = false;
                 DollFightDemo game = null;
                 for (int i = 0; i < 150; i++)
                 {
