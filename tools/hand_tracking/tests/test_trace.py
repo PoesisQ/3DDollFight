@@ -18,10 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import run  # noqa: E402
 
-COLUMNS = (
-    "t,side,score,grip,curl,resent,"
-    "x0,x1,x2,y0,y1,y2,z0,z1,z2,wx,wy,wz,body_wrist"
-).split(",")
+COLUMNS = ("t,side,score,grip,curl,resent,x0,x1,x2,y0,y1,y2,z0,z1,z2,wx,wy,wz,body_wrist").split(
+    ","
+)
 
 
 class FakeJointRow(dict):

@@ -32,7 +32,6 @@ from __future__ import annotations
 import argparse
 import os
 import subprocess
-import sys
 import threading
 import time
 from collections import deque
@@ -42,18 +41,34 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-DEFAULT_BRIDGE = REPO / "integrations" / "astra-unity-bridge" / "build" / "bin" / "Release" / "AstraUnityBridge.exe"
+DEFAULT_BRIDGE = (
+    REPO
+    / "integrations"
+    / "astra-unity-bridge"
+    / "build"
+    / "bin"
+    / "Release"
+    / "AstraUnityBridge.exe"
+)
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Astra dual-camera preview (UVC)")
-    parser.add_argument("--indices", default="", help="comma separated OpenCV indices, overrides the name filter")
-    parser.add_argument("--start-bridge", action="store_true", help="launch AstraUnityBridge --dual before showing")
-    parser.add_argument("--bridge", type=Path, default=DEFAULT_BRIDGE, help="path to AstraUnityBridge.exe")
+    parser.add_argument(
+        "--indices", default="", help="comma separated OpenCV indices, overrides the name filter"
+    )
+    parser.add_argument(
+        "--start-bridge", action="store_true", help="launch AstraUnityBridge --dual before showing"
+    )
+    parser.add_argument(
+        "--bridge", type=Path, default=DEFAULT_BRIDGE, help="path to AstraUnityBridge.exe"
+    )
     parser.add_argument("--license", type=Path, default=None, help="body tracking license file")
     parser.add_argument("--width", type=int, default=640, help="capture width")
     parser.add_argument("--height", type=int, default=480, help="capture height")
-    parser.add_argument("--panel-height", type=int, default=420, help="height of each panel on screen")
+    parser.add_argument(
+        "--panel-height", type=int, default=420, help="height of each panel on screen"
+    )
     parser.add_argument("--fps", type=int, default=30, help="requested capture rate")
     return parser.parse_args()
 
@@ -114,6 +129,7 @@ class Camera:
 
     def open(self) -> bool:
         import cv2
+
         cap = cv2.VideoCapture(self.index, cv2.CAP_DSHOW)
         if not cap.isOpened():
             cap.release()
@@ -218,11 +234,15 @@ def open_cameras(args: argparse.Namespace) -> list[Camera]:
             print(f"  {index}  {name}  [{mark}]")
         labels = {index: name for index, name in enumerate(devices) if is_astra(name)}
         if len(labels) < 2:
-            raise SystemExit(f"只认出 {len(labels)} 台 Astra 彩色摄像头。"
-                             "确认两台相机都插好；如果设备名不是 \"USB Camera\"，用 --indices 指定索引。")
+            raise SystemExit(
+                f"只认出 {len(labels)} 台 Astra 彩色摄像头。"
+                '确认两台相机都插好；如果设备名不是 "USB Camera"，用 --indices 指定索引。'
+            )
     else:
-        raise SystemExit("读不到摄像头名称（缺 pygrabber）。运行 "
-                         "`uv pip install pygrabber` 后重试，或用 --indices 指定两台 Astra 的索引。")
+        raise SystemExit(
+            "读不到摄像头名称（缺 pygrabber）。运行 "
+            "`uv pip install pygrabber` 后重试，或用 --indices 指定两台 Astra 的索引。"
+        )
 
     cameras: list[Camera] = []
     for index, name in labels.items():
@@ -233,53 +253,98 @@ def open_cameras(args: argparse.Namespace) -> list[Camera]:
         else:
             print(f"打不开 {index}  {name} —— 这台相机的 USB 链路可能卡住了，拔插后再试")
     if not cameras:
-        raise SystemExit("两台 Astra 都打不开。拔掉重插，并确认没有别的程序（相机、微信、Orbbec Viewer）占着它们。")
+        raise SystemExit(
+            "两台 Astra 都打不开。拔掉重插，并确认没有别的程序"
+            "（相机、微信、Orbbec Viewer）占着它们。"
+        )
     if len(cameras) < 2:
         print("只开了一台，先看这一台的画面；另一台修好后再跑一次。")
     return cameras
 
 
-def panel(image: np.ndarray | None, label: str, frames: int, fps: float,
-          error: str | None, height: int) -> np.ndarray:
+def panel(
+    image: np.ndarray | None, label: str, frames: int, fps: float, error: str | None, height: int
+) -> np.ndarray:
     """One camera as a fixed-size BGR tile with its label burned in."""
     tile = np.full((height, int(height * 4 / 3), 3), 24, dtype=np.uint8)
     if image is not None:
         import cv2
+
         bgr = np.ascontiguousarray(image)
         scale = min(tile.shape[0] / bgr.shape[0], tile.shape[1] / bgr.shape[1])
         size = (max(1, int(bgr.shape[1] * scale)), max(1, int(bgr.shape[0] * scale)))
         resized = cv2.resize(bgr, size, interpolation=cv2.INTER_AREA)
         top = (tile.shape[0] - resized.shape[0]) // 2
         left = (tile.shape[1] - resized.shape[1]) // 2
-        tile[top:top + resized.shape[0], left:left + resized.shape[1]] = resized
+        tile[top : top + resized.shape[0], left : left + resized.shape[1]] = resized
     # Framing guide: the tracker wants a full body at 1.5-3 m, which roughly
     # fills the middle of the frame.
     margin_x, margin_y = int(tile.shape[1] * 0.14), int(tile.shape[0] * 0.08)
-    _rectangle(tile, (margin_x, margin_y), (tile.shape[1] - margin_x, tile.shape[0] - margin_y), (0, 220, 255), 1)
+    _rectangle(
+        tile,
+        (margin_x, margin_y),
+        (tile.shape[1] - margin_x, tile.shape[0] - margin_y),
+        (0, 220, 255),
+        1,
+    )
     _text(tile, label, (10, 24), 0.7, (255, 255, 255), 2)
     state = error if error else f"frame {frames}  {fps:4.1f} fps"
-    _text(tile, state, (10, tile.shape[0] - 12), 0.55,
-          (80, 80, 255) if image is None else (180, 255, 180), 1)
+    _text(
+        tile,
+        state,
+        (10, tile.shape[0] - 12),
+        0.55,
+        (80, 80, 255) if image is None else (180, 255, 180),
+        1,
+    )
     if image is None:
-        _text(tile, "waiting for frames...", (tile.shape[1] // 2 - 120, tile.shape[0] // 2), 0.7, (200, 200, 200), 2)
+        _text(
+            tile,
+            "waiting for frames...",
+            (tile.shape[1] // 2 - 120, tile.shape[0] // 2),
+            0.7,
+            (200, 200, 200),
+            2,
+        )
     elif float(image.mean()) < 1.5:
         # With UVC a black picture is a real black picture: the lens is covered,
         # the exposure is zero, or the camera sits in the dark.
-        _text(tile, "BLACK IMAGE: lens covered / exposure 0", (tile.shape[1] // 2 - 230, tile.shape[0] // 2), 0.6,
-              (80, 80, 255), 2)
+        _text(
+            tile,
+            "BLACK IMAGE: lens covered / exposure 0",
+            (tile.shape[1] // 2 - 230, tile.shape[0] // 2),
+            0.6,
+            (80, 80, 255),
+            2,
+        )
     return tile
 
 
-def _rectangle(tile: np.ndarray, top_left: tuple[int, int], bottom_right: tuple[int, int],
-               color: tuple[int, int, int], thickness: int) -> None:
+def _rectangle(
+    tile: np.ndarray,
+    top_left: tuple[int, int],
+    bottom_right: tuple[int, int],
+    color: tuple[int, int, int],
+    thickness: int,
+) -> None:
     import cv2
+
     cv2.rectangle(tile, top_left, bottom_right, color, thickness)
 
 
-def _text(tile: np.ndarray, text: str, origin: tuple[int, int], scale: float,
-          color: tuple[int, int, int], thickness: int) -> None:
+def _text(
+    tile: np.ndarray,
+    text: str,
+    origin: tuple[int, int],
+    scale: float,
+    color: tuple[int, int, int],
+    thickness: int,
+) -> None:
     import cv2
-    cv2.putText(tile, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thickness + 2, cv2.LINE_AA)
+
+    cv2.putText(
+        tile, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, (0, 0, 0), thickness + 2, cv2.LINE_AA
+    )
     cv2.putText(tile, text, origin, cv2.FONT_HERSHEY_SIMPLEX, scale, color, thickness, cv2.LINE_AA)
 
 
@@ -288,7 +353,7 @@ def main() -> int:
     try:
         import cv2
     except ImportError:
-        raise SystemExit("缺少 opencv：先运行 tools\\hand_tracking\\install.cmd")
+        raise SystemExit("缺少 opencv：先运行 tools\\hand_tracking\\install.cmd") from None
 
     bridge = start_bridge(args) if args.start_bridge else None
     cameras: list[Camera] = []
@@ -296,7 +361,9 @@ def main() -> int:
         if bridge is not None:
             time.sleep(1.5)
             if bridge.poll() is not None:
-                raise SystemExit("发送程序启动失败，检查摄像头是不是被别的程序占着，或者换一个 USB 口。")
+                raise SystemExit(
+                    "发送程序启动失败，检查摄像头是不是被别的程序占着，或者换一个 USB 口。"
+                )
         cameras = open_cameras(args)
         for camera in cameras:
             camera.start()
@@ -306,8 +373,16 @@ def main() -> int:
             tiles = []
             for camera in cameras:
                 image, frames, fps, error = camera.snapshot()
-                tiles.append(panel(image, f"CAM {camera.index}  {camera.name}".strip(),
-                                   frames, fps, error, args.panel_height))
+                tiles.append(
+                    panel(
+                        image,
+                        f"CAM {camera.index}  {camera.name}".strip(),
+                        frames,
+                        fps,
+                        error,
+                        args.panel_height,
+                    )
+                )
             cv2.imshow(title, np.hstack(tiles))
             key = cv2.waitKey(1) & 0xFF
             if key in (27, ord("q")):
@@ -327,6 +402,7 @@ def main() -> int:
                 bridge.kill()
         try:
             import cv2
+
             cv2.destroyAllWindows()
         except Exception:
             pass

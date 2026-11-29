@@ -345,9 +345,7 @@ def wrist_millimetres(hand: dict, body, side: str):
     screen = hand.get("screen")
     if screen is None or len(screen) == 0:
         return None
-    wrist_joint, elbow_joint, shoulder_joint = (
-        (16, 3, 2) if side == "Left" else (17, 6, 5)
-    )
+    wrist_joint, elbow_joint, shoulder_joint = (16, 3, 2) if side == "Left" else (17, 6, 5)
     depth = None
     for joint in (wrist_joint, elbow_joint, shoulder_joint, 1):
         position = body.joint(joint)
@@ -1080,8 +1078,7 @@ def main() -> int:
         if args.trace_hands:
             hands_trace = open(args.trace_hands, "w", encoding="utf-8", newline="")
             hands_trace.write(
-                "t,side,score,grip,curl,resent,"
-                "x0,x1,x2,y0,y1,y2,z0,z1,z2,wx,wy,wz,body_wrist\n"
+                "t,side,score,grip,curl,resent,x0,x1,x2,y0,y1,y2,z0,z1,z2,wx,wy,wz,body_wrist\n"
             )
             print(f"手部坐标逐步写入 {args.trace_hands}")
 
@@ -1212,8 +1209,7 @@ def main() -> int:
                 )
                 entries.append(entry)
                 held[side] = (entry, now)
-                trace_hand(hands_trace, now, side, entry, hand["score"],
-                           lift.grip(side), 0, body)
+                trace_hand(hands_trace, now, side, entry, hand["score"], lift.grip(side), 0, body)
             # A refused frame used to drop that hand out of the packet, and the
             # receiver answers a missing hand by easing it back towards its bind
             # pose. Curling four fingers into a thumbs-up is enough to produce
@@ -1229,8 +1225,16 @@ def main() -> int:
                     entries.append(entry)
                     # Marked, because a re-sent pose is the one frame where the
                     # packet and the picture disagree on purpose.
-                    trace_hand(hands_trace, now, side, entry, entry.get("confidence", 0.0),
-                               lift.grip(side), 1, body)
+                    trace_hand(
+                        hands_trace,
+                        now,
+                        side,
+                        entry,
+                        entry.get("confidence", 0.0),
+                        lift.grip(side),
+                        1,
+                        body,
+                    )
             for side in ("Left", "Right"):
                 if side in seen:
                     missing[side] = None

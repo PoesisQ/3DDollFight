@@ -225,9 +225,7 @@ class WristFromPalmTest(unittest.TestCase):
     def test_a_palm_claims_its_wrist_without_an_elbow(self):
         points = {2: (260.0, 100.0), 5: (340.0, 100.0)}
         hands = [self.hand((0.4, 0.2), (0.4, 0.25))]  # wrist (256, 96)
-        drawn, _stale, measured, _aims = run.wrists_from_palms(
-            points, frozenset(), hands, 640, 480
-        )
+        drawn, _stale, measured, _aims = run.wrists_from_palms(points, frozenset(), hands, 640, 480)
         self.assertEqual(measured, frozenset({16}))
         self.assertAlmostEqual(drawn[16][0], 256.0, places=6)
         self.assertAlmostEqual(drawn[16][1], 96.0, places=6)
@@ -248,9 +246,7 @@ class WristFromPalmTest(unittest.TestCase):
         # collapsed and cannot say which way the forearm runs.
         points = {2: (260.0, 100.0), 5: (340.0, 100.0)}
         hands = [self.hand((0.4, 0.5), (0.41, 0.5))]
-        _drawn, _stale, measured, aims = run.wrists_from_palms(
-            points, frozenset(), hands, 640, 480
-        )
+        _drawn, _stale, measured, aims = run.wrists_from_palms(points, frozenset(), hands, 640, 480)
         self.assertEqual(measured, frozenset({16}))
         self.assertNotIn(16, aims)
 
@@ -260,9 +256,7 @@ class WristFromPalmTest(unittest.TestCase):
             self.hand((0.55, 0.5), (0.55, 0.45)),
             self.hand((0.35, 0.5), (0.35, 0.45)),
         ]
-        drawn, _stale, measured, _aims = run.wrists_from_palms(
-            points, frozenset(), hands, 640, 480
-        )
+        drawn, _stale, measured, _aims = run.wrists_from_palms(points, frozenset(), hands, 640, 480)
         self.assertEqual(measured, frozenset({16, 17}))
         self.assertLess(drawn[16][0], 300.0)
         self.assertGreater(drawn[17][0], 300.0)
@@ -270,9 +264,7 @@ class WristFromPalmTest(unittest.TestCase):
     def test_a_palm_far_from_both_arms_is_someone_else(self):
         points = {2: (260.0, 100.0), 5: (340.0, 100.0)}
         hands = [self.hand((0.95, 0.95), (0.95, 0.9))]  # (608, 456)
-        drawn, _stale, measured, _aims = run.wrists_from_palms(
-            points, frozenset(), hands, 640, 480
-        )
+        drawn, _stale, measured, _aims = run.wrists_from_palms(points, frozenset(), hands, 640, 480)
         self.assertEqual(measured, frozenset())
         self.assertNotIn(16, drawn)
 
@@ -290,9 +282,7 @@ class WristFromPalmTest(unittest.TestCase):
             13: (480.0, 500.0),
         }
         hands = [self.hand((0.576, 0.879), (0.60, 0.86))]  # wrist (369, 422)
-        drawn, _stale, measured, _aims = run.wrists_from_palms(
-            points, frozenset(), hands, 640, 480
-        )
+        drawn, _stale, measured, _aims = run.wrists_from_palms(points, frozenset(), hands, 640, 480)
         self.assertEqual(measured, frozenset({16}))
         self.assertAlmostEqual(drawn[16][0], 368.64, places=6)
         self.assertAlmostEqual(drawn[16][1], 421.92, places=6)
@@ -308,9 +298,7 @@ class WristFromPalmTest(unittest.TestCase):
             6: (322.0, 255.0),
         }
         hands = [self.hand((0.55, 0.55), (0.55, 0.5))]  # (352, 264)
-        drawn, _stale, measured, _aims = run.wrists_from_palms(
-            points, frozenset(), hands, 640, 480
-        )
+        drawn, _stale, measured, _aims = run.wrists_from_palms(points, frozenset(), hands, 640, 480)
         self.assertEqual(measured, frozenset({17}))
         self.assertNotIn(16, drawn)
         self.assertAlmostEqual(drawn[17][0], 352.0, places=6)
