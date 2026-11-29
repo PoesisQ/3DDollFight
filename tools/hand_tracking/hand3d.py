@@ -231,6 +231,28 @@ PALM_EDGE_ON = 0.15
 # square.
 PALM_CROSS_MAX = 0.6
 
+# How closed a hand has to be before its palm frame stops being readable, on
+# the 0-to-1 curl the flexion fit reports. That scale is not linear: it sits at
+# 0 until the fingers are a fifth down, reads 0.61 at 40 % closed and saturates
+# by a halfway fist, so 0.75 is fingers roughly 45 % closed.
+#
+# This is the number the fist needed and the knuckle geometry could not give.
+# The angle between the knuckle row and the palm's long axis looks the same on a
+# fist as on a hand turned 148 degrees - both foreshorten, in different places -
+# so ``PALM_CROSS_MAX`` can only say "do not trust the sign here", and a fist sits
+# under that ceiling often enough that the sign gets read anyway. Four fingers
+# folded onto the palm is a different question with a clean answer, and the
+# answer is: the palm is behind them.
+#
+# It has to be the *fitted* curl rather than the chord ratio: a chord measured
+# in the picture shrinks when the hand is tipped towards the lens as surely as
+# when the fingers close, and a synthetic hand 17 degrees off square with its
+# fingers a quarter down measures 0.58 - sealed by that yardstick, still open in
+# fact. The flexion fit projects each phalanx through the palm's own frame, so
+# it separates the two.
+GRIP_SEALED = 0.75
+
+
 # The palm frame that goes on the wire has to be a *continuous* function of
 # time, because the receiver turns it straight into the avatar's wrist rotation.
 #
@@ -364,6 +386,23 @@ class HandLift:
             self._flat.pop(name, None)
             self._axes.pop(name, None)
 
+    def grip(self, side: str) -> float:
+        """How closed this hand's fingers are, 0 open to 1 a fist.
+
+        Read off the flexion fit rather than the landmarks, and from the frame
+        before this one: the fit needs the palm frame, which is being settled at
+        the point the answer is wanted. One frame of age is nothing against a
+        gesture that takes a quarter of a second, and it is the only number here
+        that a tipped hand cannot counterfeit.
+        """
+        curls = self._curl.get(side)
+        if not curls:
+            return 0.0
+        values = [float(v) for name, v in curls.items() if name != "Thumb" and v is not None]
+        if not values:
+            return 0.0
+        return min(1.0, max(0.0, sum(values) / len(values)))
+
     # ---------------------------------------------------------------- helpers
 
     def _settle(self, side: str, local: np.ndarray) -> np.ndarray:
@@ -494,7 +533,7 @@ class HandLift:
         lifted = _unit(lifted)
         return lifted if lifted is not None else across
 
-    def _settle_basis(self, side: str, basis, across=None, along=None):
+    def _settle_basis(self, side: str, basis, across=None, along=None, grip=0.0):
         """Make the measured palm frame continuous, and rebuild it orthonormal.
 
         ``basis`` is MediaPipe's own estimate of the palm's orientation. It is
@@ -520,6 +559,11 @@ class HandLift:
         both hands of a real session 180 degrees out from the first time their
         owner turned them over.
 
+        ``grip`` widens that case to the pose it was always about. A fist is not
+        a palm the landmarks describe badly, it is a palm they cannot see, and
+        the chord ratios say so without ambiguity where the knuckle geometry
+        cannot - see ``GRIP_SEALED``.
+
         The ``y`` axis (wrist -> knuckles) is kept as measured because it *is*
         reliable - it comes from two well separated landmarks and it is what the
         joints are expressed against. The result is orthonormalised with
@@ -537,7 +581,13 @@ class HandLift:
             return None
         previous = self._axes.get(side)
         if across is not None and along is not None:
-            want = palm_depth_sign(across, along)
+            # Four fingers folded onto the palm are four landmarks the fit is
+            # guessing at, and the palm behind them is not visible at all. The
+            # sign it reports there is the one number that turns the whole hand
+            # inside out - the joint cloud included, not just the wrist - so a
+            # closed hand keeps the side it last read, exactly as an edge-on one
+            # does. It re-reads on the first frame the fingers are open again.
+            want = 0.0 if grip >= GRIP_SEALED else palm_depth_sign(across, along)
             if want == 0.0 and previous is not None:
                 # The picture has stopped describing a palm - a fist folds the
                 # knuckle row along the palm, and a palm crossing edge-on is a
@@ -699,6 +749,7 @@ class HandLift:
 
         across = u[PINKY_MCP] - u[INDEX_MCP]
         along = u[MIDDLE_MCP] - u[WRIST]
+        grip = self.grip(side)
 
         palm_side = PALM_SIDE[side]
         x = y = z = None
@@ -711,7 +762,7 @@ class HandLift:
             # goes on the wire, so the receiver never has to relate two of them.
             axes = [np.asarray(axis, dtype=np.float64) for axis in basis]
             if len(axes) == 3 and all(np.all(np.isfinite(a)) for a in axes):
-                settled = self._settle_basis(side, axes, across, along)
+                settled = self._settle_basis(side, axes, across, along, grip)
                 if settled is not None:
                     x, y, z = settled
         if x is None:

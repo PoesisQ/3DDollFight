@@ -1,14 +1,16 @@
 """Live hand tracking for DollFight.
 
-Reads RGB frames from the Astra bridge's colour feed, turns each detected hand
-into a 21-joint skeleton expressed in the wrist's own frame, and sends
-``dollfight-hands-3`` datagrams to Unity. The body skeleton mirrored on the
-second port tells us which wrist each hand belongs to, so left/right can never
-be swapped by a mirrored image.
+Reads colour frames (from the bridge's colour feed, or from the camera's own
+UVC interface with ``--uvc-ordinal``), turns each detected hand into a 21-joint
+skeleton expressed in the wrist's own frame, and sends ``dollfight-hands-3``
+datagrams to Unity. The body skeleton mirrored on the second port tells us
+which wrist each hand belongs to, so left/right can never be swapped by a
+mirrored image.
 
 Typical use, after the bridge has been built:
 
-    python run.py --start-bridge
+    python run.py --start-bridge          # one camera, colour from the bridge
+    python run.py --uvc-ordinal 1         # one camera of a two-camera rig
 
 Stop the sender inside the Unity panel first, because one process owns the Astra
 camera at a time.
@@ -17,6 +19,7 @@ camera at a time.
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import socket
 import subprocess
@@ -31,7 +34,7 @@ import overlay
 import protocol
 import skeleton
 from bodyfeed import BodyFeed
-from feed import ColorFeed, ColorFeedError
+from feed import ColorFeed, ColorFeedError, UvcFeed, astra_uvc_indices, directshow_names
 from preview import PreviewWindow
 from tracker import HandTracker
 
@@ -68,6 +71,18 @@ WIRE_TO_UNITY = np.array([1.0, -1.0, -1.0])
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Astra colour -> hand skeleton -> Unity UDP")
     parser.add_argument("--color-port", type=int, default=7005, help="bridge colour TCP port")
+    parser.add_argument(
+        "--uvc-ordinal",
+        type=int,
+        default=0,
+        help="read colour from the camera's UVC interface instead: 1 = first Astra, 2 = second",
+    )
+    parser.add_argument(
+        "--uvc-index",
+        type=int,
+        default=-1,
+        help="DirectShow index of this rig's camera, overrides --uvc-ordinal",
+    )
     parser.add_argument("--hand-port", type=int, default=7011, help="Unity hand UDP port")
     parser.add_argument(
         "--body-port",
@@ -76,6 +91,16 @@ def parse_args() -> argparse.Namespace:
         help="mirrored body UDP port; 0 disables wrist pairing",
     )
     parser.add_argument("--host", default="127.0.0.1", help="Unity address")
+    parser.add_argument(
+        "--device",
+        default="",
+        help="Astra stream set for --start-bridge, e.g. device/sensor0; empty means device/default",
+    )
+    parser.add_argument(
+        "--label",
+        default="",
+        help="name for this rig, e.g. P1; prefixes the window title and every log line",
+    )
     parser.add_argument(
         "--start-bridge", action="store_true", help="launch AstraUnityBridge with --color-port"
     )
@@ -93,7 +118,30 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--preview", action="store_true", help="show a local window with landmarks")
     parser.add_argument(
+        "--trace",
+        default="",
+        help="write one CSV row per tracked body per frame, for diagnosing a skeleton that "
+        "is not drawn on its player: world position, the SDK's own pixel, and what "
+        "--project-world would compute from the world position",
+    )
+    parser.add_argument(
+        "--trace-joints",
+        default="",
+        help="write one CSV row per joint per frame (type, status, pixel, world position). "
+        "The body trace says where the person is; this one says which joint is jumping "
+        "and whether it jumped because its 3D position moved or because the sensor "
+        "dropped it to low confidence.",
+    )
+    parser.add_argument(
         "--min-confidence", type=float, default=0.5, help="drop hands below this score"
+    )
+    parser.add_argument(
+        "--trace-hands",
+        default="",
+        help="write one CSV row per hand per frame: the palm axes that go on the wire, "
+        "the curl the fist gate reads, and whether the body skeleton still had a wrist "
+        "for that arm. A wrist that snaps can then be traced to the axis that snapped "
+        "instead of being guessed at from a recording of the avatar.",
     )
     return parser.parse_args()
 
@@ -134,9 +182,23 @@ def start_bridge(args: argparse.Namespace) -> subprocess.Popen:
     license_path = resolve_license(args.license)
 
     def launch(mirror: bool) -> subprocess.Popen:
-        command = [str(args.bridge), "--color-port", str(args.color_port)]
+        # With --uvc-ordinal the picture comes from the camera's own UVC
+        # interface, so the bridge must NOT open a colour stream: two raw RGB
+        # streams plus two depth streams saturate a shared USB 2.0 hub and the
+        # loser ends up publishing all-zero frames.
+        command = (
+            [str(args.bridge)]
+            if uses_uvc(args)
+            else [str(args.bridge), "--color-port", str(args.color_port)]
+        )
         if mirror and args.body_port > 0:
             command += ["--mirror-port", str(args.body_port)]
+        # Without this every bridge opens device/default, and two rigs would
+        # fight over whichever camera the SDK enumerates first.
+        if args.device:
+            command += ["--device", args.device]
+        if args.label:
+            command += ["--label", args.label]
         if license_path:
             command += ["--license", str(license_path)]
         return subprocess.Popen(command, cwd=str(args.bridge.parent))
@@ -154,7 +216,7 @@ def start_bridge(args: argparse.Namespace) -> subprocess.Popen:
         # previous bridge. Relaunching hides the second one - the retry fails
         # the same way, and the message ends up blaming the flag while the real
         # cause is a leftover process still holding the camera.
-        if _colour_port_taken(args.color_port):
+        if not uses_uvc(args) and _colour_port_taken(args.color_port):
             raise SystemExit(
                 f"彩色端口 {args.color_port} 已被占用：上一次的发送程序还在运行，"
                 "摄像头仍被它占着。先在任务管理器结束 AstraUnityBridge.exe，再重试。"
@@ -173,6 +235,61 @@ def start_bridge(args: argparse.Namespace) -> subprocess.Popen:
     return process
 
 
+def uses_uvc(args: argparse.Namespace) -> bool:
+    """True when this rig takes its picture from the camera's own UVC interface."""
+    return args.uvc_ordinal > 0 or args.uvc_index >= 0
+
+
+def connect_uvc(args: argparse.Namespace) -> UvcFeed:
+    """Open this rig's UVC camera, riding out the USB resets a bridge causes.
+
+    Two things happen while the bridges come up: the SDK resets the whole USB
+    device (the colour handle then opens but yields nothing), and for twenty
+    seconds or so a camera can drop out of the DirectShow list altogether.
+    Both are transient. Failing on the first try is what made a preview window
+    vanish without a word, so this keeps knocking for twenty-five seconds.
+    """
+    index = args.uvc_index
+    deadline = time.time() + 25.0
+    last = None
+    while True:
+        try:
+            if index < 0:
+                cameras = astra_uvc_indices()
+                if not cameras:
+                    names = directshow_names()
+                    if not names:
+                        raise SystemExit(
+                            "读不到 DirectShow 摄像头名称（缺 pygrabber）："
+                            "在 tools\\hand_tracking 下运行 install.cmd，"
+                            "或用 --uvc-index 指定索引。"
+                        )
+                    raise ColorFeedError(
+                        "没有认出 Astra 彩色摄像头（当前：" + "、".join(names) + "）"
+                    )
+                if args.uvc_ordinal > len(cameras):
+                    raise ColorFeedError(
+                        f"现在只认出 {len(cameras)} 台 Astra 彩色摄像头，等第 {args.uvc_ordinal} 台"
+                    )
+                index = cameras[args.uvc_ordinal - 1]
+            feed = UvcFeed(index)
+            feed.connect()
+            print(f"彩色来自 UVC 摄像头 {index}（MJPG {feed.width}×{feed.height}@{feed.fps}）")
+            return feed
+        except ColorFeedError as error:
+            last = error
+        except Exception as error:  # noqa: BLE001 - cv2 raises its own errors
+            last = ColorFeedError(str(error))
+        if time.time() >= deadline:
+            break
+        time.sleep(0.7)
+    raise SystemExit(
+        f"{last}\n等了 25 秒仍打不开摄像头 {index}："
+        "确认没有别的程序（另一个预览窗口、Unity、相机 App）占着它，"
+        "或者把那台相机拔下来等 5 秒再插。"
+    )
+
+
 def connect_feed(port: int, attempts: int = 40) -> ColorFeed:
     feed = ColorFeed(port=port)
     for _ in range(attempts):
@@ -189,6 +306,101 @@ def _screen_x(hand: dict) -> float:
     if screen is None or len(screen) == 0:
         return 0.5
     return float(np.mean(screen[:, 0]))
+
+
+# The colour lens' focal length in the 640x480 grid the joints are drawn in,
+# and the numbers the HUD already predicts the torso pixel with. Checked
+# against the sensor rather than trusted: fitting them to the 4944 tracked
+# joints of the 11-29 P1 capture returns 491.80 x 655.60 with the principal
+# point on 320, 240 to two decimals, and reprojecting every one of those
+# joints from its own (u, v, z) lands on the SDK's (x, y) with a median error
+# of 0.14 mm - the rounding in the trace. A pixel and a millimetre therefore
+# mean the same thing here as they do in the body packet.
+FOCAL_X = 491.8
+FOCAL_Y = 655.6
+WRIST_GRID = (640.0, 480.0)
+
+
+def wrist_millimetres(hand: dict, body, side: str):
+    """Where this hand is, in the sensor's millimetres.
+
+    The hand packet says how the palm is turned but never where it is, and the
+    body tracker is the part that loses both wrists while the hands are held in
+    front of the chest - so the avatar's arm had nothing to aim at and froze
+    there while the fingers kept moving.
+
+    The palm's pixel is a direct measurement, and the depth is the one number a
+    single view cannot give - but the arm's own joints have it, from the wrist
+    down to the chest, whichever the tracker still believes. Projecting the
+    palm's pixel at that depth puts the hand where the picture shows it: good to
+    the depth error of the arm, which is tens of millimetres, instead of the
+    half metre the body model can be out by when it answers a wrist it cannot
+    see.
+
+    Returns ``None`` when there is no depth to use or no picture position, and
+    the receiver then keeps the wrist it had.
+    """
+    if body is None:
+        return None
+    screen = hand.get("screen")
+    if screen is None or len(screen) == 0:
+        return None
+    wrist_joint, elbow_joint, shoulder_joint = (
+        (16, 3, 2) if side == "Left" else (17, 6, 5)
+    )
+    depth = None
+    for joint in (wrist_joint, elbow_joint, shoulder_joint, 1):
+        position = body.joint(joint)
+        if position is not None and 200.0 < position[2] < 8000.0:
+            depth = float(position[2])
+            break
+    if depth is None:
+        return None
+    width, height = WRIST_GRID
+    u = float(screen[skeleton.WRIST][0]) * width
+    v = float(screen[skeleton.WRIST][1]) * height
+    if not (0.0 <= u <= width and 0.0 <= v <= height):
+        return None
+    x = (u - width * 0.5) * depth / FOCAL_X
+    y = (height * 0.5 - v) * depth / FOCAL_Y
+    return (x, y, depth)
+
+
+def body_joint_status(body, kind: int):
+    """The sensor's own confidence for one joint, or "" when there is no body."""
+    if body is None:
+        return ""
+    try:
+        rows = body.joint_rows()
+    except AttributeError:
+        return ""
+    for row in rows:
+        if row["type"] == kind:
+            return row["status"]
+    return ""
+
+
+def trace_hand(handle, when, side, entry, score, grip, resent, body) -> None:
+    """One row of ``--trace-hands``: the frame that goes on the wire, plus why.
+
+    The axes are the ones the receiver turns into a wrist rotation, so a hand
+    that snapped can be read off here instead of guessed at from a recording of
+    the avatar. ``grip`` is what the fist gate decided on, ``curl`` is what the
+    receiver will read out of the packet, and ``body_wrist`` says whether the
+    body skeleton still had this wrist - 0 is the case the arm solve exists for.
+    """
+    if handle is None:
+        return
+    basis = entry.get("basis") or []
+    axes = ",".join(format(float(a), ".4f") for a in basis)
+    wrist = entry.get("wrist") or []
+    where = ",".join(format(float(a), ".1f") for a in wrist) if wrist else ",,"
+    handle.write(
+        f"{when:.3f},{side},{score:.2f},{grip:.2f},"
+        f"{float(np.mean(entry.get('curls') or [0.0])):.2f},{resent},"
+        f"{axes},{where},{body_joint_status(body, 16 if side == 'Left' else 17)}\n"
+    )
+    handle.flush()
 
 
 def wire_axes(axes) -> list[float]:
@@ -306,6 +518,507 @@ def assign_sides(detected: list[dict], body: BodyFeed | None) -> bool:
     return True
 
 
+WRIST_FROM_PALM = ((16, 3, 2), (17, 6, 5))  # (wrist joint, its elbow, its shoulder)
+# How far a palm may sit from the shoulder it is nearest, in upper arms.
+#
+# Not in pixels. The same hanging arm measured 285 px on the 11-29 10:10
+# recording, where the player fills the frame, and 200 px on the 11-16 one,
+# where they do not; the 220 px this used to be therefore rejected every palm
+# as soon as the player stood at the distance they actually play at. What was
+# drawn instead was the body model's wrist, which trails the hand and sits out
+# past it - the arm that will not keep up when the hand swings. Four upper
+# arms is well past anything one person's own arm can span, so the only thing
+# this still rejects is another body's hand in shot, which is all it was for.
+WRIST_REACH = 4.0
+WRIST_REACH_MIN = 320.0  # px; only used when the legs are out of frame
+# A wrist-to-knuckle vector shorter than this in pixels has collapsed towards
+# the lens: the palm is pointing at the camera and cannot say which way the
+# forearm runs. Eight pixels is about a tenth of a palm seen face on.
+PALM_AIM_MIN = 9.0
+
+
+def wrists_from_palms(points, stale, hands, width, height):
+    """Draw each wrist on the palm tracker's wrist, not on the body model's guess.
+
+    Arms stretched out to the sides are where this sensor gives up: on the
+    16:11 recording P2 reported 14 of 19 joints for the whole T-pose, both
+    wrists among the missing five, so the preview kept drawing the last
+    confident wrist and the forearms ended up pointing into the air. The palm
+    tracker sees those same hands on those same frames, so its wrist landmark
+    is the better answer for those two pixels.
+
+    The body model's wrist is not trusted even when it is reported as tracked.
+    In the 16:36 T-pose it was marked confident and still drew 70 px below the
+    hand, because the tracker answers a wrist it cannot see with an arm it
+    solves from the shoulder; the palm has a direct measurement, so it wins
+    whenever a hand is attached to that elbow.
+
+    Which arm a palm belongs to is decided by which shoulder it is nearest, not
+    by the handedness label - two arms are 300 px apart, so that cannot be
+    confused, and it stays right whatever MediaPipe calls the hand. The shoulder
+    is what the choice hangs on because it is the one joint of the arm that does
+    not move with the pose: with both palms on the chest the two elbows sit
+    20 px apart inside the ribcage, so an elbow-based choice can hand one palm
+    to the other arm, and requiring an elbow at all left every wrist unclaimed
+    when the sensor had given up on it.
+
+    Returns the pixels, the joints that are held rather than measured, the
+    wrists this frame's palms measured, and ``{wrist joint: (dx, dy, palm)}`` -
+    the knuckle-to-wrist unit vector and the palm's length in pixels. That
+    vector is what lets the arm be solved instead of copied: see ``ArmSolver``.
+    """
+    claims = []
+    for index, hand in enumerate(hands):
+        screen = hand.get("screen")
+        if screen is None or len(screen) == 0:
+            continue
+        wx = float(screen[skeleton.WRIST][0]) * width
+        wy = float(screen[skeleton.WRIST][1]) * height
+        # Wrist minus knuckles, i.e. the forearm's direction as the picture
+        # shows it, pointing away from the hand.
+        kx = float(screen[skeleton.MIDDLE_MCP][0]) * width
+        ky = float(screen[skeleton.MIDDLE_MCP][1]) * height
+        dx, dy = wx - kx, wy - ky
+        palm = math.hypot(dx, dy)
+        aim = (dx / palm, dy / palm, palm) if palm >= PALM_AIM_MIN else None
+        # Each palm can only claim the arm whose shoulder is nearest to it: a
+        # right hand must not end up drawn on the left arm just because the
+        # left hand was not detected this frame.
+        options = []
+        for joint, elbow, shoulder in WRIST_FROM_PALM:
+            anchor = points.get(shoulder) or points.get(elbow)
+            if anchor is None:
+                continue
+            upper = _upper_arm(points, anchor) if shoulder in points else None
+            limit = max(WRIST_REACH_MIN, WRIST_REACH * (upper or 0.0))
+            options.append((float(math.hypot(wx - anchor[0], wy - anchor[1])), joint, limit))
+        if not options:
+            continue
+        distance, joint, limit = min(options)
+        claims.append((distance, index, joint, (wx, wy), aim, limit))
+    if not claims:
+        return points, stale, frozenset(), {}
+    claims.sort(key=lambda claim: claim[0])
+    points = dict(points)
+    stale = set(stale)
+    measured: set[int] = set()
+    aims: dict[int, tuple[float, float, float]] = {}
+    used: set[int] = set()
+    filled: set[int] = set()
+    for distance, index, joint, point, aim, limit in claims:
+        if distance > limit or index in used or joint in filled:
+            continue
+        points[joint] = point
+        stale.discard(joint)
+        measured.add(joint)
+        filled.add(joint)
+        used.add(index)
+        if aim is not None:
+            aims[joint] = aim
+    return points, frozenset(stale), frozenset(measured), aims
+
+
+# How a drawn arm is built, and why it is built rather than copied.
+#
+# The body tracker reports an elbow it solved from the shoulder, and on a folded
+# arm that solution is simply wrong. On the 2026-11-28 16:36 P1 recording with
+# both palms at the chest it put the elbow 25 px from the wrist, straight down
+# from the shoulder, so the drawn arm was a stub inside the ribcage. On the
+# 2026-11-29 recording the same failure put the elbow and the wrist together at
+# the hip while the hands were on the belly: an arm drawn as one straight line
+# down the side of the body, with the measured hand floating in front of it,
+# attached to nothing.
+#
+# Three repairs have been tried. Holding the last good elbow flickers, because a
+# hold that has to start, end, or be released when the hand travels is a joint
+# that jumps. Solving two circles at the learned bone lengths cannot work here
+# either: a forearm turned towards the lens projects to half its length - 56 px
+# against a 122 px upper arm on the 11-29 recording - so the circles either do
+# not meet or meet out in the room, which is the elbow 160 px from the shoulder
+# in the doorway on 11-28 18:44.
+#
+# The upper arm is the joint that can be placed. It hangs, it does not
+# foreshorten much, and it is a fixed fraction of the torso on everybody. So the
+# elbow goes on the upper arm, and the forearm is the line from there to the
+# measured wrist - the wrist being the joint the palm tracker measures to a few
+# pixels, and its length being whatever the pose makes it rather than a number
+# that has to be believed.
+#
+# Where the body tracker's own elbow is usable - a hanging arm, a T-pose - it is
+# blended in by how closely it agrees with the placed one, so the two answers
+# never switch: a blend slides between them, a switch jumps, and a jump at 30 fps
+# is the flicker this class exists to stop. Because agreement is measured where
+# the two elbows are, and not over time, an arm that starts moving is answered in
+# the frame it moves in - which is what a filter could not do.
+ARM_FIT = (0.40, 2.40)  # forearm / upper arm, for a body elbow worth believing
+ARM_MIN_PX = 12.0  # shorter than this is not a bone, it is one joint landing on another
+# Shoulder-to-elbow over shoulder-to-hip, measured on an adult. The elbow sits
+# at the same fraction of the torso whatever the person's build, and both
+# lengths shrink together when they turn away from the lens, so the ratio holds
+# where the pixels do not.
+#
+# 0.45 and not the 0.56 an anatomy chart gives: the fraction is of the neck-to-
+# hip span this sensor reports, and the hip joints sit above the real hip. On
+# 564 arm samples from the P1 recording the body tracker's own elbow sits at a
+# median of 0.86 of 0.52 - i.e. 0.447 - and the 11-29 still frames agree to
+# within 3 px on a 273 px torso.
+UPPER_OF_TORSO = 0.45
+FORE_OF_UPPER = 0.78  # only used to judge how extended the arm is
+# The upper arm is drawn hanging, tilted this far out from vertical. It swings
+# towards the wrist as the arm extends, which is what makes the same rule a
+# T-pose, a raised hand and a hand on the belly without a case for any of them.
+ARM_OUT = 0.10
+ARM_STRETCH = (0.45, 0.85)  # shoulder-wrist span over arm length: hanging .. reaching
+# The body's elbow is believed only when two separate things agree: that it is
+# on the upper arm this body has, and that it is on this arm at all. Two tests,
+# because the two ways the body model fails need one each - a collapsed elbow is
+# the right direction at the wrong length, a T-pose arm on a folded body is the
+# right length in the wrong direction. Neither test alone catches both, and the
+# drawn answer is only as good as the weaker one.
+#
+# The length test: how far the reported elbow is from the shoulder, over the
+# upper arm this torso says it should be.
+ARM_TRUST_TOLERANCE = 0.35
+# The position test: how far the reported elbow is from the one this arm must
+# have, in upper arms. Measured where the elbows are rather than over time, so
+# an arm that starts moving is answered in the frame it moves in - the sixth of
+# a second a time filter used to take is exactly the lag a fast swing showed.
+ELBOW_AGREE = 0.55  # disagreement, in upper arms, at which the body is refused
+# How fast that belief may change, in seconds. Letting go is immediate - the
+# frames where the body's elbow is wrong are exactly the frames where the arm is
+# moving - while taking it back is slow, because it is only taken back when the
+# two answers already agree, so easing in cannot be seen.
+TRUST_FALL = 0.03
+TRUST_RISE = 0.14
+# A solved arm survives the palm tracker losing the hand for this long, and it
+# keeps travelling while it does. Standing still is what "the arm stops when I
+# swing fast" was: motion blur and the hand's own speed take it away for a third
+# of a second exactly when it is moving, and an arm frozen at the last
+# measurement is 300 px behind by the time the hand comes back.
+SOLVE_HOLD = 0.30
+# How far that guess may run past the last measurement, in upper arms.
+COAST_CAP = 1.1
+# How much of the last speed is carried, in seconds of travel. The guess stops
+# growing there: the longer the hand is unobserved, the less a straight line
+# through its last step says about where it went, and a swing turned round
+# during the gap would otherwise run the arm out into the room.
+COAST_TIME = 0.12
+# How fast a hand has to have been going to be carried on at all, in upper arms
+# per second. A hand at rest is a hand whose landmark noise must not become
+# motion; a hand being swung is 4 to 6 of these. Scale-free on purpose: the same
+# swing is half as many pixels a second at twice the distance.
+COAST_SPEED = (1.5, 3.5)
+# The guess is aimed by the last measured step alone, not by a smoothed
+# velocity: a swing reverses inside two frames, and an average of the two aims it
+# at where the hand used to be going. A single noisy landmark misaims it by a few
+# tens of pixels over a coast this short, which is the smaller error.
+# A body wrist further than this from the palm's last one is the body model
+# talking, not a measurement: the hand moved, or the sensor lost it and put the
+# wrist by the hip.
+PALM_TRUST = 80.0
+# Filter time constants for the drawn joints, in seconds, chosen by how fast the
+# joint is moving. A joint that is hardly moving is answering landmark noise, and
+# 75 ms of smoothing is what stops the outline crawling. A joint that is moving is
+# the player, and every millisecond of smoothing is the arm trailing the hand, so
+# it gets almost none. On the 11-29 10:10 recording the camera delivers 16 fps -
+# the bus, not the processor - which already averages 60 ms of a swing, so a fixed
+# 45 ms filter on top of that was a third of a frame of lag on a hand that was
+# moving 37 px a frame. The two blend by speed rather than switching, so a hand
+# that starts or stops does not step.
+SMOOTH_SLOW = 0.075
+SMOOTH_FAST = 0.012
+SMOOTH_SPEED = (60.0, 300.0)  # px/s, between "standing still" and "swinging"
+# A joint further than this in one frame was not tracked continuously but
+# re-acquired, and filtering across it would drag the arm through the torso.
+SMOOTH_JUMP = 110.0
+
+ARMS = ((2, 3, 16, 4), (5, 6, 17, 7))  # shoulder, elbow, wrist, hand
+
+
+def _distance(a, b) -> float:
+    return math.hypot(a[0] - b[0], a[1] - b[1])
+
+
+def _fits(upper: float, fore: float) -> bool:
+    """Could these two segments be one arm, as drawn?"""
+    return upper > ARM_MIN_PX and ARM_FIT[0] * upper <= fore <= ARM_FIT[1] * upper
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return low if value < low else high if value > high else value
+
+
+def _torso_hip(points):
+    """The hip midpoint, from whichever pair of joints is reported."""
+    left, right = points.get(10), points.get(13)
+    if left is not None and right is not None:
+        return ((left[0] + right[0]) * 0.5, (left[1] + right[1]) * 0.5)
+    return points.get(9) or points.get(8)
+
+
+def _upper_arm(points, shoulder):
+    """Shoulder-to-elbow in pixels, from the torso this frame draws.
+
+    The torso is the ruler because it is the one length in the picture that is
+    both big and nearly parallel to the lens: it barely foreshortens, and the
+    upper arm is a fixed fraction of it. A person who walks closer gets a longer
+    torso and a longer arm in the same frame, so the fraction keeps working
+    where a stored pixel count would not.
+    """
+    hip = _torso_hip(points)
+    if hip is None:
+        return None
+    top = points.get(1) or shoulder
+    torso = _distance(top, hip)
+    if torso < ARM_MIN_PX:
+        return None
+    return UPPER_OF_TORSO * torso
+
+
+def _elbow_hang(shoulder, wrist, upper, centre_x):
+    """The elbow, on the upper arm, hanging - or swung towards a reached wrist."""
+    sx, sy = float(shoulder[0]), float(shoulder[1])
+    wx, wy = float(wrist[0]), float(wrist[1])
+    side = -1.0 if centre_x is not None and sx < centre_x else 1.0
+    hang = math.hypot(ARM_OUT * side, 1.0)
+    hx, hy = ARM_OUT * side / hang, 1.0 / hang
+    span = math.hypot(wx - sx, wy - sy)
+    arm = upper * (1.0 + FORE_OF_UPPER)
+    stretch = 0.0
+    if arm > 1e-6:
+        stretch = _clamp(
+            (span / arm - ARM_STRETCH[0]) / (ARM_STRETCH[1] - ARM_STRETCH[0]), 0.0, 1.0
+        )
+    if span > 1e-6:
+        # Fully extended, the upper arm lines up with the shoulder-wrist line -
+        # which is what a T-pose is. Hanging, it does not, and every angle
+        # between the two is a real pose.
+        #
+        # Rotated, not interpolated: lifting a hand from the belly to overhead
+        # swings the target through more than a hundred degrees, and lerping the
+        # components through that turns the drawn upper arm thirty degrees in
+        # one frame - a jump, at the exact moment the elbow should be calm.
+        tx, ty = (wx - sx) / span, (wy - sy) / span
+        base = math.atan2(hy, hx)
+        turn = math.atan2(ty, tx) - base
+        turn = (turn + math.pi) % (2.0 * math.pi) - math.pi
+        # A shoulder cannot swing through the ribcage. Taking the short way
+        # round from hanging to a hand overhead passes through straight down and
+        # out the other side, which draws the upper arm across the body. Go the
+        # way a shoulder actually goes - out to the side first, then up.
+        if abs(turn) > math.pi / 2.0:
+            if side < 0.0 and turn < 0.0:
+                turn += 2.0 * math.pi
+            elif side > 0.0 and turn > 0.0:
+                turn -= 2.0 * math.pi
+        angle = base + stretch * turn
+        hx, hy = math.cos(angle), math.sin(angle)
+    return (sx + upper * hx, sy + upper * hy)
+
+
+def _elbow_trust(shoulder, placed, elbow, wrist, upper) -> float:
+    """How much of the body tracker's elbow to keep, from where and how big it is.
+
+    Two questions, and the answer is the smaller of the two. Is this elbow on
+    the upper arm this body has - the length test, which catches the collapsed
+    elbow by the hip and the one solved out past the body? And is it on this arm
+    at all - the position test, which catches an elbow of the right length
+    pointing the wrong way, i.e. the T-pose arm the model draws on a folded
+    body. Both have to agree before the body's answer is used.
+    """
+    span = _distance(shoulder, elbow)
+    if span < 1e-6 or upper is None or upper <= 1e-6:
+        return 0.0
+    if wrist is not None and not _fits(span, _distance(elbow, wrist)):
+        return 0.0
+    length = 1.0 - _clamp(abs(span / upper - 1.0) / ARM_TRUST_TOLERANCE, 0.0, 1.0)
+    place = 1.0 - _clamp(_distance(placed, elbow) / (ELBOW_AGREE * upper), 0.0, 1.0)
+    return min(length, place)
+
+
+class ArmSolver:
+    """Places each elbow on its upper arm and blends in the body's own when sane.
+
+    Nothing here holds a joint still: a joint that stops and starts again is a
+    joint that jumps, and a jump at 30 fps is the flicker this class exists to
+    stop. What is held is a *direction of travel* - the wrist of a hand the palm
+    tracker has lost carries on at the speed it was measured at - and the only
+    other state is a filter on the output. Both move the arm rather than snapping
+    it.
+    """
+
+    def __init__(self) -> None:
+        self._solved: dict[int, tuple[tuple[float, float], float]] = {}
+        self._palm_wrist: dict[int, tuple[tuple[float, float], float]] = {}
+        self._palm_vel: dict[int, tuple[float, float]] = {}
+        self._trust: dict[int, float] = {}
+        self._drawn: dict[int, tuple[float, float]] = {}
+        self._stamp: float | None = None
+        # Elbows this frame that the body tracker got wrong, so the preview can
+        # say so: a picture that silently corrects the sensor is harder to trust
+        # than one that admits which joints it placed.
+        self.placed: set[int] = set()
+
+    def reset(self) -> None:
+        self._solved.clear()
+        self._palm_wrist.clear()
+        self._palm_vel.clear()
+        self._trust.clear()
+        self._drawn.clear()
+        self._stamp = None
+
+    def solve(self, points, measured, aims=None, centre_x=None, now=None):
+        """Return the pixels to draw, and which of them are old rather than new.
+
+        ``measured`` names the wrists the palm tracker measured this frame, so a
+        wrist it lost is not mistaken for one it reported. ``aims`` maps a wrist
+        to ``(dx, dy, palm)`` - knuckle-to-wrist, and the palm's length in
+        pixels - which is what puts the hand joint in the palm instead of at the
+        body model's default pose by the hip.
+        """
+        if not points:
+            return {}, frozenset()
+        aims = aims or {}
+        now = time.perf_counter() if now is None else float(now)
+        dt = 0.0 if self._stamp is None else max(0.0, now - self._stamp)
+        self._stamp = now
+        out = dict(points)
+        held: set[int] = set()
+        self.placed = set()
+        for shoulder_id, elbow_id, wrist_id, hand_id in ARMS:
+            shoulder = out.get(shoulder_id)
+            if shoulder is None:
+                continue
+            elbow_raw = out.get(elbow_id)
+            wrist = out.get(wrist_id)
+            aim = aims.get(wrist_id)
+            upper = _upper_arm(points, shoulder)
+            if wrist_id in measured and wrist is not None:
+                last = self._palm_wrist.get(wrist_id)
+                if last is not None:
+                    gap = now - last[1]
+                    if gap > 1e-9:
+                        # Velocity over the gap since the last measurement, not
+                        # since the last frame: a hand re-acquired after three
+                        # dropped frames has moved for all three.
+                        self._palm_vel[wrist_id] = (
+                            (wrist[0] - last[0][0]) / gap,
+                            (wrist[1] - last[0][1]) / gap,
+                        )
+                self._palm_wrist[wrist_id] = (wrist, now)
+            elif wrist is not None:
+                # The palm tracker lost this hand. Its wrist carried on at the
+                # speed it was measured at is the best guess for where the hand
+                # went - and the body model's wrist is compared against that
+                # guess rather than against the last measurement, or a hand that
+                # has been gone for three frames looks like it agrees with a
+                # body model that never moved.
+                kept = self._palm_wrist.get(wrist_id)
+                if kept is not None and now - kept[1] <= SOLVE_HOLD:
+                    guess = self._coast(wrist_id, kept, now, upper)
+                    if _distance(wrist, guess) > PALM_TRUST:
+                        wrist = guess
+                        out[wrist_id] = wrist
+                        aim = None
+            elbow = elbow_raw
+            if upper is not None and wrist is not None:
+                placed = _elbow_hang(shoulder, wrist, upper, centre_x)
+                if elbow_raw is None:
+                    elbow = placed
+                else:
+                    trust = _elbow_trust(shoulder, placed, elbow_raw, wrist, upper)
+                    # Smoothed in time as well as in space: a flickering trust
+                    # blends two different elbows at a flickering weight, which
+                    # shakes the drawn joint even when neither elbow moves.
+                    # Falling and rising are not symmetric - see TRUST_FALL.
+                    if dt > 1e-9:
+                        was = self._trust.get(elbow_id, trust)
+                        tau = TRUST_RISE if trust > was else TRUST_FALL
+                        trust = was + (1.0 - math.exp(-dt / tau)) * (trust - was)
+                    self._trust[elbow_id] = trust
+                    if trust <= 0.02:
+                        elbow = placed
+                        self.placed.add(elbow_id)
+                    elif trust >= 0.98:
+                        elbow = elbow_raw
+                    else:
+                        elbow = (
+                            placed[0] + trust * (elbow_raw[0] - placed[0]),
+                            placed[1] + trust * (elbow_raw[1] - placed[1]),
+                        )
+                self._solved[elbow_id] = (elbow, now)
+            elif elbow is None:
+                kept = self._solved.get(elbow_id)
+                if kept is not None and now - kept[1] <= SOLVE_HOLD:
+                    # No torso to measure against and no body elbow: hold the
+                    # last one across the gap rather than drop the arm.
+                    elbow = kept[0]
+                    held.add(elbow_id)
+            if elbow is not None:
+                out[elbow_id] = elbow
+            wrist = out.get(wrist_id)
+            hand = out.get(hand_id)
+            if aim is not None and wrist is not None:
+                # The hand joint is the palm's centre: part of a measured palm
+                # back from the wrist along the knuckle line. Left where the
+                # body model puts it by default, it read as a second arm.
+                palm = aim[2]
+                hand = (wrist[0] - 0.45 * palm * aim[0], wrist[1] - 0.45 * palm * aim[1])
+                out[hand_id] = hand
+            elif hand is not None and wrist is not None and elbow is not None:
+                if _distance(hand, wrist) > max(60.0, 1.6 * _distance(elbow, wrist)):
+                    del out[hand_id]
+                    hand = None
+            for joint in (shoulder_id, elbow_id, wrist_id, hand_id):
+                point = out.get(joint)
+                if point is None:
+                    continue
+                out[joint] = self._filter(joint, point, dt)
+        return out, frozenset(held)
+
+    def _coast(self, wrist_id: int, kept, now: float, upper):
+        """The last measured wrist, carried on the way it was travelling."""
+        age = now - kept[1]
+        vx, vy = self._palm_vel.get(wrist_id, (0.0, 0.0))
+        if upper is None or upper <= 1e-6 or age <= 1e-9:
+            return kept[0]
+        speed = math.hypot(vx, vy)
+        low, high = COAST_SPEED
+        # A hand that was barely moving was not travelling anywhere: what its
+        # landmarks did was noise, and carrying noise on is drift.
+        moving = _clamp((speed / upper - low) / (high - low), 0.0, 1.0)
+        travel = speed * COAST_TIME * (1.0 - math.exp(-age / COAST_TIME))
+        travel = min(travel, COAST_CAP * upper) * moving
+        if travel <= 1e-9 or speed <= 1e-9:
+            return kept[0]
+        unit = travel / speed
+        return (kept[0][0] + vx * unit, kept[0][1] + vy * unit)
+
+    def _filter(self, joint: int, point, dt: float):
+        """One pole, with the gain set by elapsed time so it reads the same at any fps."""
+        previous = self._drawn.get(joint)
+        if previous is None or dt <= 1e-9:
+            self._drawn[joint] = point
+            return point
+        travel = _distance(point, previous)
+        if travel > SMOOTH_JUMP:
+            # A jump this big is a re-acquisition, not motion: following it at
+            # filter speed would drag the drawn arm through the torso.
+            self._drawn[joint] = point
+            return point
+        low, high = SMOOTH_SPEED
+        speed = travel / dt
+        mix = _clamp((speed - low) / (high - low), 0.0, 1.0)
+        tau = SMOOTH_SLOW + (SMOOTH_FAST - SMOOTH_SLOW) * mix
+        gain = 1.0 - math.exp(-dt / tau)
+        filtered = (
+            previous[0] + gain * (point[0] - previous[0]),
+            previous[1] + gain * (point[1] - previous[1]),
+        )
+        self._drawn[joint] = filtered
+        return filtered
+
+
 def main() -> int:
     args = parse_args()
     bridge = start_bridge(args) if args.start_bridge else None
@@ -313,8 +1026,11 @@ def main() -> int:
     body = None
     tracker = None
     preview = None
+    trace = None
+    joints_trace = None
+    hands_trace = None
     try:
-        feed = connect_feed(args.color_port)
+        feed = connect_uvc(args) if uses_uvc(args) else connect_feed(args.color_port)
         tracker = HandTracker(mirror_sides=args.mirror)
         lift = hand3d.HandLift()
         if args.body_port > 0:
@@ -339,21 +1055,75 @@ def main() -> int:
         paired = False
         missing = {"Left": None, "Right": None}
         held: dict[str, tuple[dict, float]] = {}
-        # Only the confident joints are drawn; the rest are held where they
-        # were last seen so a limb the sensor loses does not fly out to the
-        # side and back.
+        # Every joint the bridge reports is drawn; the ones it has no report
+        # for at all are held where they were last seen, briefly, so a sensor
+        # that drops one joint for a frame does not make the arm blink. The
+        # bridge has already replaced an implausible guess with the last
+        # tracked point, so a low-confidence joint is a bounded answer, not a
+        # ticket to fly across the room.
         joints_kept = overlay.JointTrack()
+        arms = ArmSolver()
+        # Tracing is off by default: it writes a row per body per frame, which
+        # is only worth doing while "the skeleton is beside the player" is an
+        # open question.
+        if args.trace:
+            trace = open(args.trace, "w", encoding="utf-8", newline="")
+            trace.write(
+                "t,people,selected,id,status,joints,mean_x,mean_z,"
+                "torso_x,torso_y,torso_z,u,v,pred_u,pred_v\n"
+            )
+            print(f"人体坐标逐步写入 {args.trace}")
+        if args.trace_joints:
+            joints_trace = open(args.trace_joints, "w", encoding="utf-8", newline="")
+            joints_trace.write("t,id,type,status,u,v,du,dv,x,y,z\n")
+            print(f"关节坐标逐步写入 {args.trace_joints}")
+        if args.trace_hands:
+            hands_trace = open(args.trace_hands, "w", encoding="utf-8", newline="")
+            hands_trace.write(
+                "t,side,score,grip,curl,resent,"
+                "x0,x1,x2,y0,y1,y2,z0,z1,z2,wx,wy,wz,body_wrist\n"
+            )
+            print(f"手部坐标逐步写入 {args.trace_hands}")
 
         if args.preview:
             import cv2
 
-            preview = PreviewWindow(cv2)
+            # Two rigs run side by side, so the titles have to differ: OpenCV
+            # treats an identical name as the same window and the second
+            # instance would draw over the first one's picture.
+            title = f"DollFight {args.label} camera + body skeleton" if args.label else None
+            # Name the UVC index: both Astra cameras are called "USB Camera",
+            # so this is the only way to tell which window is which camera.
+            if title and isinstance(feed, UvcFeed):
+                title = f"DollFight {args.label} UVC {feed.index} + body skeleton"
+            preview = PreviewWindow(cv2, name=title) if title else PreviewWindow(cv2)
 
-        print(f"手部追踪已启动 -> {args.host}:{args.hand_port}，Ctrl+C 退出。")
+        prefix = f"[{args.label}] " if args.label else ""
+        print(f"{prefix}手部追踪已启动 -> {args.host}:{args.hand_port}，Ctrl+C 退出。")
+        droughts = 0
         while True:
-            _width, _height, _index, _stamp, image = feed.read_latest()
+            try:
+                _width, _height, _index, _stamp, image = feed.read_latest()
+                droughts = 0
+            except ColorFeedError as error:
+                # UvcFeed reopens the capture by itself; give it three rounds
+                # before calling the camera dead. Closing the window on the
+                # first blink is what made "没有预览窗口" impossible to diagnose.
+                droughts += 1
+                if droughts >= 3:
+                    raise
+                print(f"{prefix}画面中断，正在重连摄像头（{droughts}/3）：{error}")
+                continue
             if first_index is None:
                 first_index = _index
+                # One frame from this camera, on disk, next to the depth frame
+                # the bridge writes. Two pictures of the same room is the only
+                # honest way to answer "is the skeleton drawn in this camera's
+                # pixels" - and it costs a single file per run.
+                if preview is not None:
+                    name = f"astra-color-{args.label or 'cam'}.png"
+                    preview.cv2.imwrite(name, image[:, :, ::-1])
+                    print(f"{prefix}首帧彩色已存为 {name}")
             if _height:
                 lift.aspect = float(_width) / float(_height)
             now = time.perf_counter()
@@ -362,15 +1132,50 @@ def main() -> int:
 
             if body is not None:
                 body.poll()
+                if body.switched:
+                    # A new person is a new skeleton: pixels held from the last
+                    # one would draw a second arm next to the first.
+                    joints_kept.reset()
+                    arms.reset()
+                    print(f"{prefix}骨架跟随的人体已切换为 id={body.body_id}")
             # What the sensor reported this frame, and what it stands behind.
             # Both are cheap, and both the preview and the console line want
             # them: the gap between the two numbers is the sensor losing limbs.
             body_screens = body.screens() if body is not None else {}
             sure_screens = body.screens(min_status=2) if body is not None else {}
-            # A sensor that is unsure about every joint at once is not seeing an
-            # occluded arm, it is seeing nobody properly; drawing an empty frame
-            # then reads as a crash, so that one case keeps everything.
-            live_screens = sure_screens or body_screens
+            live_screens = body_screens
+            if trace is not None and body is not None:
+                for row in body.summary():
+                    torso = row.get("torso") or {}
+                    z = torso.get("z") or 0.0
+                    # 491.8 / 655.6 are the colour lens numbers --project-world
+                    # projects with; reproducing them here means the log says
+                    # exactly what the bridge drew, and any disagreement between
+                    # u and pred_u is the projection, not the picture.
+                    pred_u = 320.0 + torso.get("x", 0.0) * 491.8 / z if z > 1.0 else 0.0
+                    pred_v = 240.0 - torso.get("y", 0.0) * 655.6 / z if z > 1.0 else 0.0
+                    u, v = torso.get("u"), torso.get("v")
+                    trace.write(
+                        f"{now - started:.3f},"
+                        f"{body.tracked_count},{body.body_id},{row['id']},{row['status']},"
+                        f"{row['joints']},{row['mean_x']:.1f},{row['mean_z']:.1f},"
+                        f"{torso.get('x', 0.0):.1f},{torso.get('y', 0.0):.1f},{z:.1f},"
+                        f"{'' if u is None else format(u, '.1f')},"
+                        f"{'' if v is None else format(v, '.1f')},"
+                        f"{pred_u:.1f},{pred_v:.1f}\n"
+                    )
+                trace.flush()
+            if joints_trace is not None and body is not None:
+                for joint in body.joint_rows():
+                    joints_trace.write(
+                        f"{now - started:.3f},{joint['id']},{joint['type']},{joint['status']},"
+                        f"{'' if joint['u'] is None else format(joint['u'], '.1f')},"
+                        f"{'' if joint['v'] is None else format(joint['v'], '.1f')},"
+                        f"{'' if joint['du'] is None else format(joint['du'], '.1f')},"
+                        f"{'' if joint['dv'] is None else format(joint['dv'], '.1f')},"
+                        f"{joint['x']:.1f},{joint['y']:.1f},{joint['z']:.1f}\n"
+                    )
+                joints_trace.flush()
             detected = tracker.process(image, int((now - started) * 1000))
             if assign_sides(detected, body) and not paired:
                 paired = True
@@ -396,10 +1201,19 @@ def main() -> int:
                 curls = smoother.apply(curl_module.compute_curls(hand["points"]), delta)
                 gesture = curl_module.classify(curls)
                 entry = protocol.hand_entry(
-                    side, hand["score"], points, palm_mm, curls, gesture, basis=wire_axes(axes)
+                    side,
+                    hand["score"],
+                    points,
+                    palm_mm,
+                    curls,
+                    gesture,
+                    basis=wire_axes(axes),
+                    wrist=wrist_millimetres(hand, body, side),
                 )
                 entries.append(entry)
                 held[side] = (entry, now)
+                trace_hand(hands_trace, now, side, entry, hand["score"],
+                           lift.grip(side), 0, body)
             # A refused frame used to drop that hand out of the packet, and the
             # receiver answers a missing hand by easing it back towards its bind
             # pose. Curling four fingers into a thumbs-up is enough to produce
@@ -413,6 +1227,10 @@ def main() -> int:
             for side, (entry, stamp) in held.items():
                 if side not in seen and now - stamp <= HAND_HOLD:
                     entries.append(entry)
+                    # Marked, because a re-sent pose is the one frame where the
+                    # packet and the picture disagree on purpose.
+                    trace_hand(hands_trace, now, side, entry, entry.get("confidence", 0.0),
+                               lift.grip(side), 1, body)
             for side in ("Left", "Right"):
                 if side in seen:
                     missing[side] = None
@@ -434,12 +1252,58 @@ def main() -> int:
 
             if preview is not None:
                 frame = image[:, :, ::-1].copy()
+                # Colour runs at 320x240 so two cameras fit on one USB bus; the
+                # joints are projected into the SDK's 640x480 depth grid. Scale
+                # the picture up to that grid rather than scaling every joint
+                # down, so the drawing code stays bit-for-bit what the
+                # single-camera build used.
+                if body is not None:
+                    grid = body.screen_size()
+                    if frame.shape[1] != grid[0] or frame.shape[0] != grid[1]:
+                        frame = preview.cv2.resize(
+                            frame, (grid[0], grid[1]), interpolation=preview.cv2.INTER_LINEAR
+                        )
                 # Body first: the hand dots have to stay legible on top of it.
-                # Only the joints the sensor stands behind are drawn live; the
-                # rest keep their last confident pixel - see overlay.JointTrack.
+                # Joints with no report at all keep their last pixel for a
+                # moment - see overlay.JointTrack.
                 drawn_points = joints_kept.update(live_screens)
+                # A wrist is drawn where the palm tracker sees the hand, which
+                # is a measurement, instead of where the body tracker guessed
+                # it from the shoulder. That runs even when nothing is stale: a
+                # wrist the sensor never saw at all (T-pose from the first
+                # frame) is missing rather than held, so gating on `stale` is
+                # what left those arms undrawn.
+                if detected:
+                    drawn_points, held_joints, measured, palm_aims = wrists_from_palms(
+                        drawn_points, joints_kept.stale, detected, frame.shape[1], frame.shape[0]
+                    )
+                else:
+                    held_joints, measured, palm_aims = joints_kept.stale, frozenset(), {}
+                # The elbow is solved from the shoulder, the measured wrist and
+                # the palm's aim - see ArmSolver. It also drops a hand joint the
+                # body model left at its default pose by the hip, which used to
+                # draw a second arm from the wrist down to the hip.
+                neck = drawn_points.get(1)
+                if neck is None:
+                    # The chest joint is the first one a turned-away body loses;
+                    # the shoulder line is on the same height, so it can stand in
+                    # for the midline the arm's side is read from.
+                    left_shoulder, right_shoulder = drawn_points.get(2), drawn_points.get(5)
+                    if left_shoulder is not None and right_shoulder is not None:
+                        neck = (
+                            (left_shoulder[0] + right_shoulder[0]) * 0.5,
+                            (left_shoulder[1] + right_shoulder[1]) * 0.5,
+                        )
+                drawn_points, arm_solved = arms.solve(
+                    drawn_points,
+                    measured,
+                    aims=palm_aims,
+                    centre_x=None if neck is None else neck[0],
+                    now=now,
+                )
+                held_joints = frozenset(held_joints) | arm_solved
                 if drawn_points:
-                    overlay.draw(preview, frame, drawn_points, joints_kept.stale)
+                    overlay.draw(preview, frame, drawn_points, held_joints)
                 for hand in detected:
                     if hand["screen"] is not None:
                         for x, y in hand["screen"]:
@@ -469,7 +1333,8 @@ def main() -> int:
                     f"{rate:.1f} fps  hands={len(entries)}  body={len(body_screens)}"
                     f" sure={len(sure_screens)}"
                     f"  id={body.body_id if body is not None else 0}"
-                    f"  people={body.tracked_count if body is not None else 0}",
+                    f"  people={body.tracked_count if body is not None else 0}"
+                    f"  arm={len(arms.placed)}",
                     (8, 24),
                     preview.FONT_HERSHEY_SIMPLEX,
                     0.7,
@@ -482,7 +1347,16 @@ def main() -> int:
                 # from being read as a bug in the retargeter.
                 hint = None
                 if body is None:
-                    hint = "身体通道未启动：端口 7012 被占用"
+                    hint = "身体通道未启动：端口 " + str(args.body_port) + " 被占用"
+                elif body.received == 0:
+                    # Nothing at all on the port. That is not "nobody in shot":
+                    # the bridge either failed to open the camera or died, and
+                    # its own window holds the reason. Saying "step back" here
+                    # sent the user walking backwards in front of a camera that
+                    # was never streaming.
+                    hint = (
+                        "没收到身体数据：桥没在跑，看 Astra " + (args.label or "P1") + " 窗口的报错"
+                    )
                 elif not body_screens:
                     hint = "未检测到人体：请退后，让全身入镜"
                 if hint is not None:
@@ -513,6 +1387,7 @@ def main() -> int:
                     f"{counted} 帧  {rate:.1f} fps  相机 {camera:.1f} fps  "
                     f"手: {[e['side'] for e in entries]}  "
                     f"人体: {body.tracked_count if body is not None else '-'}  "
+                    f"包: {body.received if body is not None else '-'}  "
                     f"关节: {len(body_screens)} (确信 {len(sure_screens)})"
                 )
     except KeyboardInterrupt:
@@ -520,6 +1395,12 @@ def main() -> int:
     except ColorFeedError as error:
         print(f"彩色流中断：{error}")
     finally:
+        if trace is not None:
+            trace.close()
+        if joints_trace is not None:
+            joints_trace.close()
+        if hands_trace is not None:
+            hands_trace.close()
         if preview is not None:
             preview.close()
         if tracker is not None:
