@@ -151,6 +151,11 @@ MonoBehaviour:
   m_EditorClassIdentifier: Assembly-CSharp::AstraUnity.AstraLivePlayer
   playerIndex: 0
   dualCamera: 1
+  previewCameras: "2,1"
+  previewOffsetP1: {x: -86.1864, y: 22.7402}
+  previewOffsetP2: {x: -74.8095, y: 23.0598}
+  previewScaleP1: {x: 1.3044, y: 0.9119}
+  previewScaleP2: {x: 1.2471, y: 0.9076}
   receiver: {fileID: 0}
   handReceiver: {fileID: 0}
   smoothing: 12

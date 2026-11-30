@@ -1,0 +1,9 @@
+Log: probe.log
+Body mirror -> 127.0.0.1:7012
+[PROBE] Opening camera (device/sensor0)...
+Using the SDK built-in trial.
+[PROBE] camera identity: serial=AS3DA23003R depthGrid=640x480 depthFov=1.00977x0.785885 registration=off d2cMode=-256
+[PROBE] LIVE ASTRA -> 127.0.0.1:7001 (device/sensor0). Ctrl+C stops.
+[PROBE] Frame 0, bodies: 0
+[PROBE] Frame 150, bodies: 0
+[PROBE] Frame 300, bodies: 0

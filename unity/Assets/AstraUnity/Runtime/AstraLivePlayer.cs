@@ -29,6 +29,14 @@ namespace AstraUnity
         public bool dualCamera = false;
         [Tooltip("Which UVC camera each preview opens, in player order. Empty = \"1,2\". Fill \"2,1\" if the windows show the other player's camera.")]
         public string previewCameras = "";
+        [Tooltip("P1 body overlay offset, in pixels on the 640x480 preview. Does not change 3D tracking.")]
+        public Vector2 previewOffsetP1 = Vector2.zero;
+        [Tooltip("P2 body overlay offset, in pixels on the 640x480 preview. Does not change 3D tracking.")]
+        public Vector2 previewOffsetP2 = Vector2.zero;
+        [Tooltip("P1 preview projection scale; affects the image overlay only.")]
+        public Vector2 previewScaleP1 = Vector2.one;
+        [Tooltip("P2 preview projection scale; affects the image overlay only.")]
+        public Vector2 previewScaleP2 = Vector2.one;
 
         public AstraSkeletonReceiver receiver;
         public AstraHandReceiver handReceiver;
@@ -594,7 +602,11 @@ namespace AstraUnity
                 StopPreviewProcess(ref preview);
                 preview = LaunchPreview(python, script,
                     "--uvc-ordinal " + uvc1 + " --hand-port 7011 --body-port 7012 --label P1"
-                    + " --preview --trace P1-trace.csv", "P1");
+                    + " --preview --trace P1-trace.csv"
+                    + " --preview-offset-x " + previewOffsetP1.x.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " --preview-offset-y " + previewOffsetP1.y.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " --preview-scale-x " + previewScaleP1.x.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " --preview-scale-y " + previewScaleP1.y.ToString(System.Globalization.CultureInfo.InvariantCulture), "P1");
             }
             else
             {
@@ -602,7 +614,11 @@ namespace AstraUnity
                 StopPreviewProcess(ref preview2);
                 preview2 = LaunchPreview(python, script,
                     "--uvc-ordinal " + uvc2 + " --hand-port 7021 --body-port 7022 --label P2"
-                    + " --preview --trace P2-trace.csv", "P2");
+                    + " --preview --trace P2-trace.csv"
+                    + " --preview-offset-x " + previewOffsetP2.x.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " --preview-offset-y " + previewOffsetP2.y.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " --preview-scale-x " + previewScaleP2.x.ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    + " --preview-scale-y " + previewScaleP2.y.ToString(System.Globalization.CultureInfo.InvariantCulture), "P2");
             }
         }
 

@@ -114,3 +114,27 @@ tools/gemini_tracking/__pycache__/
 # Orbbec SDK log and local capture scratch.
 /Log/
 /tmp/
+
+# ---------------------------------------------------------------------------
+# 下面这些原先排除在外，现在按「克隆下来就能跑」一并入库。
+#
+# 仍然排除的是本机缓存与状态，不是「内容」：unity/Library（1.3 GB，缓存着
+# H:/3DDollFight 的绝对路径和导入产物）、.venv / .uv-cache（下载出来的）、
+# __pycache__、.scratch、Logs、UserSettings。这些进仓库不会让别人更容易跑，
+# 只会让 Unity 工程打不开。
+# ---------------------------------------------------------------------------
+!tools/hand_tracking/models/
+!tools/gemini_tracking/models/*.task
+!integrations/astra-unity-bridge/build/
+!integrations/astra-unity-bridge/build/**
+!outputs/
+!outputs/**
+!unity/Assets/StreamingAssets/DollFight/
+!unity/Assets/StreamingAssets/DollFight/**
+!unity/Assets/StreamingAssets/DollFight.meta
+!tools/hand_tracking/probe_crop.png
+!tools/hand_tracking/hudmirror.png
+!tools/hand_tracking/astra-color-P*.png
+!astra-color-SMOKE.png
+!tools/hand_tracking/P*-joints.csv
+!tools/hand_tracking/P*-trace.csv

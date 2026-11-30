@@ -1,0 +1,22 @@
+Log: t5.log
+Body mirror -> 127.0.0.1:7012
+[P1] Opening camera (device/sensor0)...
+Using the SDK built-in trial.
+[P1] camera identity: serial=AS3DA23003R depthGrid=640x480 depthFov=1.00977x0.785885 registration=off d2cMode=-256
+[P1] LIVE ASTRA -> 127.0.0.1:7001 (device/sensor0). Ctrl+C stops.
+[P1] Frame 0, bodies: 0
+[P1] Frame 150, bodies: 0
+[P1] Frame 300, bodies: 0
+[P1] Frame 450, bodies: 0
+[P1] Frame 600, bodies: 0
+[P1] Frame 750, bodies: 0
+[P1] Frame 900, bodies: 0
+[P1] Frame 1050, bodies: 0
+[P1] Frame 1200, bodies: 0
+[P1] Frame 1350, bodies: 0
+[P1] Frame 1500, bodies: 0
+[P1] Frame 1650, bodies: 0
+[P1] Frame 1800, bodies: 0
+[P1] Frame 1950, bodies: 0
+[P1] Frame 2100, bodies: 0
+[P1] Frame 2250, bodies: 0

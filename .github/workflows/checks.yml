@@ -10,6 +10,10 @@ jobs:
   core:
     name: core-${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    # The suite takes about a minute and a half on both images. A job that
+    # sits here for twenty is stuck, not slow, and six hours of that tells
+    # nobody anything.
+    timeout-minutes: 20
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]

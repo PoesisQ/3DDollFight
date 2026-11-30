@@ -1,4 +1,10 @@
+# CMake 的输出目录原先整体排除。现在入库：里面有 47 MB 的
+# OrbbecBodyTracking.dll 和编好的 AstraUnityBridge.exe，没有 Astra SDK
+# 的人编不出来，所以克隆下来就得能直接用。仍排除的是 MSVC 的构建日志
+# （.log）——只是日志，不是产物。
 /build/
+!/build/
+!/build/**
 /logs/
 /UnityProject/Library/
 /UnityProject/Temp/

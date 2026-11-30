@@ -118,6 +118,21 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--preview", action="store_true", help="show a local window with landmarks")
     parser.add_argument(
+        "--preview-offset-x",
+        type=float,
+        default=0.0,
+        help="body overlay horizontal offset in pixels",
+    )
+    parser.add_argument(
+        "--preview-offset-y", type=float, default=0.0, help="body overlay vertical offset in pixels"
+    )
+    parser.add_argument(
+        "--preview-scale-x", type=float, default=1.0, help="body overlay horizontal scale"
+    )
+    parser.add_argument(
+        "--preview-scale-y", type=float, default=1.0, help="body overlay vertical scale"
+    )
+    parser.add_argument(
         "--trace",
         default="",
         help="write one CSV row per tracked body per frame, for diagnosing a skeleton that "
@@ -1140,7 +1155,15 @@ def main() -> int:
             # them: the gap between the two numbers is the sensor losing limbs.
             body_screens = body.screens() if body is not None else {}
             sure_screens = body.screens(min_status=2) if body is not None else {}
-            live_screens = body_screens
+            # This is a display-only correction in the SDK's pixel grid. It
+            # must not change the 3-D skeleton sent to the Unity character.
+            live_screens = {
+                kind: (
+                    point[0] * args.preview_scale_x + args.preview_offset_x,
+                    point[1] * args.preview_scale_y + args.preview_offset_y,
+                )
+                for kind, point in body_screens.items()
+            }
             if trace is not None and body is not None:
                 for row in body.summary():
                     torso = row.get("torso") or {}

@@ -1,0 +1,8 @@
+Log: map.log
+[MAP] Opening camera (device/sensor0)...
+Using the SDK built-in trial.
+COLOR RGB -> 127.0.0.1:7005
+[MAP] LIVE ASTRA -> 127.0.0.1:7001 (device/sensor0). Ctrl+C stops.
+[MAP] Frame 0, bodies: 0
+[MAP] Frame 150, bodies: 0
+[MAP] Stopped after 197 frames. Releasing the camera...

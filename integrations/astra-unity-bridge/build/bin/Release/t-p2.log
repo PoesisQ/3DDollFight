@@ -1,0 +1,9 @@
+Log: t-p2.log
+Starting in 1200 ms (staggered with the other camera)...
+Body mirror -> 127.0.0.1:7094
+[P2] Opening camera (device/sensor1)...
+Using the SDK built-in trial.
+[P2] LIVE ASTRA -> 127.0.0.1:7092 (device/sensor1). Ctrl+C stops.
+[P2] Frame 0, bodies: 0
+[P2] Frame 150, bodies: 0
+[P2] Stopped after 180 frames. Releasing the camera...
