@@ -1,0 +1,8 @@
+Log: d1.log
+Body mirror -> 127.0.0.1:7012
+[P1] Opening camera (device/sensor0)...
+Using the SDK built-in trial.
+[P1] LIVE ASTRA -> 127.0.0.1:7001 (device/sensor0). Ctrl+C stops.
+[P1] Frame 0, bodies: 0
+[P1] Frame 150, bodies: 0
+[P1] Frame 300, bodies: 0

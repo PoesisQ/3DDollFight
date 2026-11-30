@@ -1,0 +1,13 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="16.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <CustomBuild Include="H:\3DDollFight\integrations\astra-unity-bridge\build\CMakeFiles\5ea7d96e6177ce65ef5427aaebe253fb\generate.stamp.rule">
+      <Filter>CMake Rules</Filter>
+    </CustomBuild>
+  </ItemGroup>
+  <ItemGroup>
+    <Filter Include="CMake Rules">
+      <UniqueIdentifier>{AB90FF9A-69A8-3295-B00E-C89BC22F6838}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+</Project>

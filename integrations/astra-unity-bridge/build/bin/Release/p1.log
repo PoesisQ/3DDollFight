@@ -1,0 +1,64 @@
+Log: P1.log
+Body mirror -> 127.0.0.1:7012
+[P1] Opening camera (device/sensor0)...
+Using the SDK built-in trial.
+[P1] camera identity: serial=AS3DA23003R depthGrid=640x480 depthFov=1.00977x0.785885 registration=off d2cMode=-256
+[P1] LIVE ASTRA -> 127.0.0.1:7001 (device/sensor0). Ctrl+C stops.
+[P1] Frame 0, bodies: 0
+[P1] Frame 150, bodies: 0
+[P1] Frame 300, bodies: 0
+[P1] Frame 450, bodies: 0
+[P1] Frame 600, bodies: 0
+[P1] Frame 750, bodies: 0
+[P1] Frame 792, bodies: 1
+[P1] Frame 900, bodies: 1
+[P1] Frame 1050, bodies: 1
+[P1] Frame 1200, bodies: 1
+[P1] Frame 1350, bodies: 1
+[P1] Frame 1500, bodies: 1
+[P1] Frame 1650, bodies: 1
+[P1] Frame 1800, bodies: 1
+[P1] Frame 1924, bodies: 0
+[P1] Frame 1950, bodies: 0
+[P1] Frame 2100, bodies: 0
+[P1] Frame 2250, bodies: 0
+[P1] Frame 2362, bodies: 1
+[P1] Frame 2400, bodies: 1
+[P1] Frame 2550, bodies: 1
+[P1] Frame 2700, bodies: 1
+[P1] Frame 2850, bodies: 1
+[P1] Frame 3000, bodies: 1
+[P1] Frame 3150, bodies: 1
+[P1] Frame 3300, bodies: 1
+[P1] Frame 3450, bodies: 1
+[P1] Frame 3600, bodies: 1
+[P1] Frame 3688, bodies: 0
+[P1] Frame 3750, bodies: 0
+[P1] Frame 3900, bodies: 0
+[P1] Frame 4050, bodies: 0
+[P1] Frame 4200, bodies: 0
+[P1] Frame 4331, bodies: 1
+[P1] Frame 4350, bodies: 1
+[P1] Frame 4418, bodies: 0
+[P1] Frame 4500, bodies: 0
+[P1] Frame 4506, bodies: 1
+[P1] Frame 4580, bodies: 0
+[P1] Frame 4650, bodies: 0
+[P1] Frame 4800, bodies: 0
+[P1] Frame 4950, bodies: 0
+[P1] Frame 5100, bodies: 0
+[P1] Frame 5250, bodies: 0
+[P1] Frame 5400, bodies: 0
+[P1] Frame 5550, bodies: 0
+[P1] Frame 5700, bodies: 0
+[P1] Frame 5850, bodies: 0
+[P1] Frame 6000, bodies: 0
+[P1] Frame 6150, bodies: 0
+[P1] Frame 6300, bodies: 0
+[P1] Frame 6450, bodies: 0
+[P1] Frame 6600, bodies: 0
+[P1] Frame 6750, bodies: 0
+[P1] Frame 6900, bodies: 0
+[P1] Frame 7050, bodies: 0
+[P1] Frame 7200, bodies: 0
+[P1] Stopped after 7215 frames. Releasing the camera...

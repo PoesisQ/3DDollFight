@@ -1,0 +1,15 @@
+Log: seq_P2.log
+Starting in 1200 ms (staggered with the other camera)...
+[P2] Opening camera (device/sensor1)...
+Using the SDK built-in trial.
+[P2] LIVE ASTRA -> 127.0.0.1:7002 (device/sensor1). Ctrl+C stops.
+[P2] Frame 0, bodies: 0
+[P2] Frame 150, bodies: 0
+[P2] Frame 300, bodies: 0
+[P2] Frame 450, bodies: 0
+[P2] Frame 600, bodies: 0
+[P2] Frame 750, bodies: 0
+[P2] Frame 900, bodies: 0
+[P2] Frame 1050, bodies: 0
+[P2] Frame 1200, bodies: 0
+[P2] Stopped after 1205 frames. Releasing the camera...

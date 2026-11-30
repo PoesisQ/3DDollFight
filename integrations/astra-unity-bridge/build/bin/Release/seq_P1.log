@@ -1,0 +1,17 @@
+Log: seq_P1.log
+[P1] Opening camera (device/sensor0)...
+Using the SDK built-in trial.
+[P1] LIVE ASTRA -> 127.0.0.1:7001 (device/sensor0). Ctrl+C stops.
+[P1] Frame 0, bodies: 0
+[P1] Frame 150, bodies: 0
+[P1] Frame 300, bodies: 0
+[P1] Frame 450, bodies: 0
+[P1] Frame 600, bodies: 0
+[P1] Frame 750, bodies: 0
+[P1] Frame 900, bodies: 0
+[P1] Frame 1050, bodies: 0
+[P1] Frame 1200, bodies: 0
+[P1] Frame 1350, bodies: 0
+[P1] Frame 1500, bodies: 0
+[P1] Frame 1650, bodies: 0
+[P1] Stopped after 1703 frames. Releasing the camera...

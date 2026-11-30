@@ -1,0 +1,9 @@
+Log: u1.log
+Body mirror -> 127.0.0.1:7012
+[T] Opening camera (device/sensor0)...
+Using the SDK built-in trial.
+[T] LIVE ASTRA -> 127.0.0.1:7001 (device/sensor0). Ctrl+C stops.
+[T] Frame 0, bodies: 0
+[T] Frame 150, bodies: 0
+[T] Frame 300, bodies: 0
+[T] Stopped after 400 frames. Releasing the camera...

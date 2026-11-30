@@ -1,0 +1,21 @@
+Log: conflict.log
+[T] Opening camera (device/sensor0)...
+Using the SDK built-in trial.
+[T] LIVE ASTRA -> 127.0.0.1:7001 (device/sensor0). Ctrl+C stops.
+[T] Frame 0, bodies: 0
+[T] Frame 11, bodies: 1
+[T] Frame 150, bodies: 1
+[T] Frame 300, bodies: 1
+[T] Frame 450, bodies: 1
+[T] Frame 600, bodies: 1
+[T] Frame 750, bodies: 1
+[T] Frame 900, bodies: 1
+[T] Frame 1050, bodies: 1
+[T] Frame 1200, bodies: 1
+[T] Frame 1286, bodies: 0
+[T] Frame 1337, bodies: 1
+[T] Frame 1350, bodies: 1
+[T] Frame 1500, bodies: 1
+[T] Frame 1650, bodies: 1
+[T] Frame 1800, bodies: 1
+[T] Stopped after 1803 frames. Releasing the camera...

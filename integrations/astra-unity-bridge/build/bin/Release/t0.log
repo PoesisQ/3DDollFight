@@ -1,0 +1,18 @@
+Log: t0.log
+[TEST] Opening camera (device/sensor0)...
+2026-11-28 00:38:15,356 ERROR [orbbec.ni.device_streamset] failed to open device: 	Could not open "\\?\usb#vid_2bc5&pid_060f&mi_00#7&17733bbf&0&0000#{c3b5f022-5a42-1980-1909-ea72095601b1}": Failed to send a USB control request!
+
+Using the SDK built-in trial.
+[TEST] WARNING: camera did not open: set_joint_features failed (Astra status 5)
+[TEST] WARNING: retrying in 1s - the camera may still be releasing USB from the previous run.
+[TEST] Opening camera (device/sensor0) - attempt 2/3...
+2026-11-28 00:38:17,138 ERROR [orbbec.ni.device_streamset] failed to open device: 	Could not open "\\?\usb#vid_2bc5&pid_060f&mi_00#7&17733bbf&0&0000#{c3b5f022-5a42-1980-1909-ea72095601b1}": Failed to send a USB control request!
+
+Using the SDK built-in trial.
+[TEST] WARNING: camera did not open: set_joint_features failed (Astra status 5)
+[TEST] WARNING: retrying in 2s - the camera may still be releasing USB from the previous run.
+[TEST] Opening camera (device/sensor0) - attempt 3/3...
+2026-11-28 00:38:19,847 ERROR [orbbec.ni.device_streamset] failed to open device: 	Could not open "\\?\usb#vid_2bc5&pid_060f&mi_00#7&17733bbf&0&0000#{c3b5f022-5a42-1980-1909-ea72095601b1}": Failed to send a USB control request!
+
+Using the SDK built-in trial.
+ERROR: camera failed: set_joint_features failed (Astra status 5) [unplug that camera once, then use a rear USB port]

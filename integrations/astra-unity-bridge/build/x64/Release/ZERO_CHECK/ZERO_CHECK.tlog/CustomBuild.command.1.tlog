@@ -1,0 +1,10 @@
+^H:\3DDOLLFIGHT\INTEGRATIONS\ASTRA-UNITY-BRIDGE\BUILD\CMAKEFILES\5EA7D96E6177CE65EF5427AAEBE253FB\GENERATE.STAMP.RULE
+setlocal
+"C:\Program Files\CMake\bin\cmake.exe" -SH:/3DDollFight/integrations/astra-unity-bridge/native -BH:/3DDollFight/integrations/astra-unity-bridge/build --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file H:/3DDollFight/integrations/astra-unity-bridge/build/AstraUnityBridge.sln
+if %errorlevel% neq 0 goto :cmEnd
+:cmEnd
+endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone
+:cmErrorLevel
+exit /b %1
+:cmDone
+if %errorlevel% neq 0 goto :VCEnd
