@@ -24,6 +24,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "unity/Assets/Resources/DollFight/Characters.json"
 VRM_FOLDER = ROOT / "unity/Assets/StreamingAssets/DollFight"
 
+# What Git LFS leaves on disk when the assets were never fetched.
+LFS_POINTER = b"version https://git-lfs.github.com/spec/"
+
 FINGERS = ("Thumb", "Index", "Middle", "Ring", "Little")
 SEGMENTS = ("Proximal", "Intermediate", "Distal")
 # VRM 1.0 names the thumb joints Metacarpal/Proximal/Distal; FBX rigs use the
@@ -53,6 +56,13 @@ def prefab_bones(path: Path) -> set[str]:
 def vrm_bones(path: Path) -> set[str]:
     """Node names plus the humanoid map of a VRM 1.0 file."""
     data = path.read_bytes()
+    if data.startswith(LFS_POINTER):
+        # A clone that has not run `git lfs pull` has the pointer on disk, not
+        # the model: 130-odd bytes of text. Parsing that as a GLB raises a JSON
+        # error somewhere deep and reads as "this character cannot articulate a
+        # hand", which is the opposite of the truth. Reported as a missing file
+        # so the audit skips it, the same way it does before the first pull.
+        raise FileNotFoundError(f"{path.name} is a Git LFS pointer, run git lfs pull")
     if len(data) < 20:
         return set()
     offset = 12
