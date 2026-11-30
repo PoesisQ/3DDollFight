@@ -89,6 +89,19 @@ namespace DollFight
         int selectionCloseFrame = -1;
         public HumanoidReplay[] Actors { get; private set; }
         public Camera MainCamera { get; private set; }
+        /// <summary>
+        /// The two layered cameras that composite one player's view.
+        ///
+        /// Exposed by slot because the live retargeter has to move *its own*
+        /// player's eye and nothing else. It used to look the cameras up by the
+        /// literal name "Player 1 ...", so both retargeters drove P1: the moment
+        /// P2 calibrated, P1's player view jumped to P2's head and looked into
+        /// P2's own clothes, and its own-body overlay was drawn from there.
+        /// </summary>
+        public Camera PlayerWorldCamera(int slot) => CameraAt(worldCameras, slot);
+        public Camera PlayerBodyCamera(int slot) => CameraAt(bodyCameras, slot);
+        static Camera CameraAt(Camera[] cameras, int slot) =>
+            cameras != null && slot >= 0 && slot < cameras.Length ? cameras[slot] : null;
         DuelTimeline timeline;
         DuelCollisionOverlay collisionOverlay;
         NativeClothCage[] cloth;

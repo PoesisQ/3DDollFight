@@ -10,7 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from bodyfeed import BodyFeed  # noqa: E402
+from bodyfeed import BODY_GRACE, BodyFeed  # noqa: E402
 
 
 def one_body(body_id: int, wrist_x: float, status: int = 2) -> dict:
@@ -201,19 +201,42 @@ class BodyFeedTests(unittest.TestCase):
     def test_switches_only_when_the_followed_body_is_gone(self):
         self.assertTrue(self.send(several_bodies([one_body(3, 400.0)])))
         self.assertEqual(self.feed.body_id, 3)
+        # The person is missing from this frame. With someone else in shot, a
+        # switch now would move the skeleton onto them and back for one frame,
+        # so the follow waits.
+        self.assertTrue(self.send(several_bodies([one_body(7, -100.0)])))
+        self.assertEqual(self.feed.body_id, 3)
+        self.assertEqual(self.feed.hand("Left")[0], 400.0)
+        # Once the person has really gone, the other body is followed.
+        self.feed._last_seen -= BODY_GRACE + 0.01
         self.assertTrue(self.send(several_bodies([one_body(7, -100.0)])))
         self.assertEqual(self.feed.body_id, 7)
         self.assertEqual(self.feed.hand("Left")[0], -100.0)
+        self.assertTrue(self.feed.switched)
+
+    def test_a_one_frame_gap_does_not_move_the_skeleton(self):
+        self.assertTrue(self.send(several_bodies([one_body(3, 400.0)])))
+        self.assertFalse(self.feed.switched)
+        # The followed person is missing for a single frame; someone else is
+        # there. The skeleton must not jump to them and back.
+        self.assertTrue(self.send(several_bodies([one_body(7, -100.0)])))
+        self.assertEqual(self.feed.body_id, 3)
+        self.assertFalse(self.feed.switched)
+        self.assertEqual(self.feed.screens()[4], (304.0, 104.0), "still the pinned body")
+        self.assertTrue(self.send(several_bodies([one_body(3, 400.0)])))
+        self.assertEqual(self.feed.body_id, 3)
 
     def test_a_restarted_bridge_clears_the_pinned_id(self):
         self.assertTrue(self.send(several_bodies([one_body(7, -100.0)], session="one")))
         self.assertEqual(self.feed.body_id, 7)
         # New session, and now a lower id is present: it must be re-picked
-        # rather than the stale 7 being kept.
+        # rather than the stale 7 being kept. The preview has to be told, or it
+        # keeps drawing pixels from the skeleton the old bridge sent.
         self.assertTrue(
             self.send(several_bodies([one_body(7, -100.0), one_body(3, 400.0)], session="two"))
         )
         self.assertEqual(self.feed.body_id, 3)
+        self.assertTrue(self.feed.switched)
 
     def test_an_untracked_body_is_never_followed(self):
         bodies = [one_body(2, 50.0, status=1), one_body(9, -80.0)]

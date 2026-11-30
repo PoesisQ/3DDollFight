@@ -1,4 +1,4 @@
-"""Tests for the dollfight-hands-3 wire format."""
+"""Tests for the dollfight-hands-4 wire format."""
 
 from __future__ import annotations
 
@@ -41,12 +41,40 @@ class ProtocolTests(unittest.TestCase):
             length = sum(value * value for value in basis[axis * 3 : axis * 3 + 3]) ** 0.5
             self.assertAlmostEqual(length, 1.0, places=3)
 
-    def test_encode_marks_version_three(self):
+    def test_encode_marks_version_four(self):
         message = json.loads(protocol.encode("session", 7, 1234, [entry()]))
-        self.assertEqual(message["version"], 3)
+        self.assertEqual(message["version"], 4)
         self.assertEqual(message["sequence"], 7)
         self.assertEqual(len(message["hands"]), 1)
         self.assertEqual(len(message["hands"][0]["joints"]), 63)
+
+    def test_wrist_is_sent_when_it_is_a_position_in_the_room(self):
+        # The avatar has nothing else to aim the forearm at once the body
+        # tracker loses the wrist, so the hand packet carries it. Order is the
+        # sensor's own: x right, y up, z into the scene, millimetres.
+        points, palm, axes = skeleton.solve(straight_hand())
+        hand = protocol.hand_entry(
+            "Right",
+            0.9,
+            points,
+            palm * 1000.0,
+            [0.0] * 15,
+            basis=[value for axis in axes for value in axis],
+            wrist=(-212.4, 96.0, 1840.3),
+        )
+        self.assertEqual(hand["wrist"], [-212.4, 96.0, 1840.3])
+
+    def test_wrist_that_cannot_be_a_hand_is_left_out(self):
+        # Behind the lens, or a depth no room has: sending it would drag the
+        # arm somewhere the person is not, which is worse than the freeze this
+        # field exists to end.
+        points, palm, axes = skeleton.solve(straight_hand())
+        basis = [value for axis in axes for value in axis]
+        for bad in ((0.0, 0.0, 40.0), (0.0, 0.0, 9000.0), (float("nan"), 0.0, 1500.0)):
+            hand = protocol.hand_entry(
+                "Left", 0.9, points, palm * 1000.0, [0.0] * 15, basis=basis, wrist=bad
+            )
+            self.assertNotIn("wrist", hand)
 
     def test_coordinates_are_clipped_to_the_local_limit(self):
         points, palm, axes = skeleton.solve(straight_hand())

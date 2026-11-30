@@ -40,11 +40,13 @@ BONES = (
 
 BONE_COLOUR = (0, 165, 255)
 JOINT_COLOUR = (255, 255, 0)
-# Held joints: still drawn so the arm does not blink, but in a colour that says
-# the sensor has lost them. The picture is the diagnostic, so it has to admit
-# which parts of it are old.
-BONE_HELD_COLOUR = (120, 110, 95)
-JOINT_HELD_COLOUR = (170, 165, 150)
+# Held joints: still drawn so the arm does not blink, and only a shade off the
+# measured colour. They used to be drawn grey and a pixel smaller, which made a
+# joint that alternated between held and measured - one frame out of three on a
+# folded arm - flash on the screen. The state is worth knowing, but not at the
+# cost of the picture flickering; 20 frames of it go to the console instead.
+BONE_HELD_COLOUR = (0, 150, 235)
+JOINT_HELD_COLOUR = (235, 238, 20)
 
 
 class JointTrack:
@@ -138,7 +140,7 @@ def draw(
         cv2.circle(
             frame,
             _pixel(point),
-            2 if held else 3,
+            3,
             JOINT_HELD_COLOUR if held else JOINT_COLOUR,
             -1,
             cv2.LINE_AA,

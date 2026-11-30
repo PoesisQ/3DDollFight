@@ -1,11 +1,17 @@
-"""Builds ``dollfight-hands-3`` datagrams for the Unity receiver.
+"""Builds ``dollfight-hands-4`` datagrams for the Unity receiver.
 
-Version 3 adds the hand's own axes. The 21 joints are expressed *inside* the
+Version 4 adds where the wrist *is*, in the sensor's millimetres. Versions 1-3
+carried only the hand's own frame, which says how the palm is turned but not
+where in the room it sits; the avatar then had to take the wrist from the body
+tracker, and that tracker loses both wrists for as long as the hands are held in
+front of the chest - the arm froze mid-pose while the fingers kept moving. The
+position comes from the palm's pixel at the depth of the arm's own joints, so it
+is the picture's own answer and not another model's guess.
+
+Version 3 added the hand's own axes; the 21 joints are expressed *inside* the
 hand frame, so they say where the fingers are but not how the palm is rolled
-around the forearm; without that the avatar's wrist keeps whatever roll the
-body tracker happened to leave it with, and a raised palm reads as edge-on.
-Version 2 carried the skeleton only, version 1 only the 15 finger curls; the
-receiver still accepts all three.
+around the forearm. Version 2 carried the skeleton only, version 1 only the 15
+finger curls; the receiver still accepts all four.
 
 Kept separate from the tracker so the wire format can be asserted in tests
 without MediaPipe or a camera.
@@ -20,8 +26,8 @@ from collections.abc import Iterable, Mapping
 import numpy as np
 import skeleton
 
-VERSION = 3
-LEGACY_VERSIONS = (1, 2)
+VERSION = 4
+LEGACY_VERSIONS = (1, 2, 3)
 CURL_COUNT = 15
 JOINT_COUNT = skeleton.LANDMARK_COUNT
 COORD_COUNT = JOINT_COUNT * 3
@@ -67,6 +73,22 @@ def _clean_basis(axes) -> list[float]:
     return [round(float(value), 4) for value in normalised.reshape(-1)]
 
 
+def _clean_wrist(values) -> list[float] | None:
+    """The wrist's sensor position in millimetres, or ``None`` if unusable."""
+    if values is None:
+        return None
+    numbers = [float(value) for value in values]
+    if len(numbers) != 3 or any(not math.isfinite(value) for value in numbers):
+        return None
+    x, y, z = numbers
+    # 0.2 m to 8 m from the lens is the room this rig works in; anything
+    # outside it is a projection that went wrong, and a wrist half a metre
+    # behind the head is worse for the avatar than no wrist at all.
+    if z < 200.0 or z > 8000.0 or abs(x) > 4000.0 or abs(y) > 4000.0:
+        return None
+    return [round(x, 1), round(y, 1), round(z, 1)]
+
+
 def hand_entry(
     side: str,
     confidence: float,
@@ -75,10 +97,11 @@ def hand_entry(
     curls,
     gesture: str = "unknown",
     basis=None,
+    wrist=None,
 ) -> dict:
     if side not in SIDES:
         raise ValueError(f"side must be one of {SIDES}, got {side!r}")
-    return {
+    entry = {
         "side": side,
         "confidence": round(float(min(1.0, max(0.0, confidence))), 3),
         "gesture": gesture,
@@ -87,6 +110,10 @@ def hand_entry(
         "curls": _clean_curls(curls),
         "basis": _clean_basis(basis),
     }
+    cleaned = _clean_wrist(wrist)
+    if cleaned is not None:
+        entry["wrist"] = cleaned
+    return entry
 
 
 def encode(session: str, sequence: int, timestamp_ms: int, hands: Iterable[Mapping]) -> bytes:

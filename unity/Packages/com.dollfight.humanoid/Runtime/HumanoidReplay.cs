@@ -39,12 +39,38 @@ namespace DollFight
         public bool externallyDriven;
         [Tooltip("World-rotation smoothing for tracked finger bones, in 1/s.")]
         public float handSmoothing = 18f;
+        // A real wrist turn-over is 180 degrees in about a fifth of a second,
+        // so the ceiling has to be above 900 deg/s or the flip is the clamp and
+        // not the hand. It is only a ceiling: a target that moves slowly is
+        // followed at the speed it moves.
         [Tooltip("Limit on how fast the wrist may be turned, in degrees per second.")]
-        public float wristTurnRate = 720f;
+        public float wristTurnRate = 1100f;
         [Tooltip("A wrist target this far from the current pose has to hold before it is followed, in degrees.")]
         public float wristJumpDegrees = 100f;
+        // Two packets, at the 13-30 fps the camera delivers, is 66-154 ms: long
+        // enough that a single bad packet cannot clear it, short enough that a
+        // turn-over is not waiting once the hand has already gone over. The
+        // wait used to happen again on every frame of the turn itself, which is
+        // what made the flip take seconds - see the latch below.
         [Tooltip("How long a jumped wrist target has to stay put before it is followed, in seconds.")]
         public float wristJumpConfirm = 0.12f;
+        // A closed hand has no palm to measure. MediaPipe's palm frame is fitted
+        // through all 21 landmarks at once, and once four fingers fold onto the
+        // palm their estimate drags the normal with it: on the 2026-11-11
+        // thumbs-up clip the normal flipped 180 degrees between two frames of a
+        // hand that was not moving. A fist is that pose held still, so the jumps
+        // arrive exactly while the user is closing and opening their hand, which
+        // is the "right hand jumps once" of the 11-29 11:32 recording.
+        //
+        // So a wrist that is already turning is not allowed to jump while the
+        // fingers are closed, and it is not allowed to latch either - the latch
+        // is what makes a wrong target stick around. It keeps turning, at the
+        // fraction of the rate below, which is enough for the wrist rotation a
+        // fist really makes and too slow for a coin toss to read as a flip.
+        [Tooltip("Wrist turn rate as a fraction of the full one while the fingers are closed.")]
+        public float wristClosedRate = 0.3f;
+        [Tooltip("How closed the fingers have to be before a jumped wrist target is refused.")]
+        public float wristClosedGrip = 0.55f;
         [Tooltip("Set while live tracking owns the fingers, so the replay stops writing them.")]
         public bool handPoseOverridden;
         [Tooltip("Set while live tracking owns the wrists, so the replay stops writing them.")]
@@ -108,6 +134,12 @@ namespace DollFight
         readonly Quaternion[] wristPending = new Quaternion[2];
         readonly float[] wristPendingFor = new float[2];
         readonly bool[] wristPendingValid = new bool[2];
+        // A turn-over that has been confirmed. While this is set the hand keeps
+        // following that one target instead of re-arming the confirm on every
+        // frame it is still far from it - which is what made a 180 degree flip
+        // advance one wristTurnRate step per wristJumpConfirm and take seconds.
+        readonly Quaternion[] wristLatched = new Quaternion[2];
+        readonly bool[] wristLatch = new bool[2];
         readonly int[] wristHeld = new int[2];
         Transform[][] handBones;
         Vector3[][] handBindDirections;
@@ -592,14 +624,25 @@ namespace DollFight
         /// all three degrees of freedom instead of only the roll around the
         /// forearm.
         /// </param>
+        /// <param name="grip">
+        /// How closed the fingers are, 0 open to 1 a fist, from the curls in the
+        /// same packet. It is not used to pose anything - it says how much the
+        /// palm frame can be believed, because a closed hand hides the palm and
+        /// the fit then reports the normal from wherever the folded fingers
+        /// dragged it.
+        /// </param>
         public void ApplyHandSkeleton(bool isLeft, Vector3[] points,
-                                      Vector3 humanX, Vector3 humanY, Vector3 humanZ)
+                                      Vector3 humanX, Vector3 humanY, Vector3 humanZ,
+                                      float grip = 0f)
         {
             if (!HandsReady || points == null || points.Length < HandPointCount) return;
             int side = isLeft ? 0 : 1;
             Transform hand = handRoots[side];
             var bones = handBones[side];
             if (hand == null || bones == null || bones.Length == 0) return;
+            // A packet without curls cannot say, and "cannot say" has to behave
+            // like an open hand rather than like a fist.
+            if (grip < 0f) grip = 0f;
             float t = Mathf.Clamp01(1f - Mathf.Exp(-Mathf.Max(0.01f, handSmoothing) * Time.deltaTime));
             if (humanY.sqrMagnitude > 1e-6f && humanZ.sqrMagnitude > 1e-6f)
             {
@@ -637,29 +680,78 @@ namespace DollFight
                     // side on every frame and clears the wait in a tenth of a
                     // second; a noisy one alternates, never settles, and the hand
                     // stays where it is instead of spinning.
+                    //
+                    // Once it does clear, the answer is latched. The hand is still
+                    // most of a half turn from the target when it starts moving, so
+                    // the next frame sees the same jump again - and this block,
+                    // re-entered, used to hold it for another wristJumpConfirm for
+                    // a step of one frame's turn. 180 degrees that way is 0.12 s per
+                    // 12 degrees: the better part of three seconds to show a palm
+                    // that was turned over in a fifth of one. A latched target is
+                    // followed every frame until the hand has reached it.
                     bool follow = true;
-                    if (step > wristJumpDegrees)
+                    if (wristLatch[side])
+                    {
+                        // A latched turn gives way when the target is no longer the
+                        // one that was confirmed - a different pose, or the noise
+                        // that started it - and the decision starts again.
+                        if (Quaternion.Angle(wristLatched[side], target) > 60f)
+                        {
+                            wristLatch[side] = false;
+                            wristPendingValid[side] = false;
+                            wristPendingFor[side] = 0f;
+                            follow = false;
+                            wristHeld[side]++;
+                        }
+                        else if (step <= wristJumpDegrees * 0.5f)
+                        {
+                            // Arrived: back to ordinary following, so a slow turn
+                            // afterwards is not mistaken for the latched one.
+                            wristLatch[side] = false;
+                            wristPendingValid[side] = false;
+                        }
+                    }
+                    else if (step > wristJumpDegrees)
                     {
                         follow = false;
                         wristHeld[side]++;
-                        if (wristPendingValid[side] && Quaternion.Angle(wristPending[side], target) <= 45f)
-                            wristPendingFor[side] += Time.deltaTime;
+                        // A closed hand cannot be asked. Hold the wait open and do
+                        // not latch: what clears wristJumpConfirm here is not a
+                        // wrist that turned but four fingers folding onto the
+                        // palm, and latching that would park the hand on the wrong
+                        // side until the fingers opened again.
+                        if (grip >= wristClosedGrip)
+                        {
+                            wristPendingValid[side] = false;
+                            wristPendingFor[side] = 0f;
+                        }
                         else
                         {
-                            wristPending[side] = target;
-                            wristPendingFor[side] = 0f;
-                            wristPendingValid[side] = true;
-                        }
-                        if (wristPendingFor[side] >= wristJumpConfirm)
-                        {
-                            follow = true;
-                            wristPendingFor[side] = 0f;
+                            if (wristPendingValid[side] && Quaternion.Angle(wristPending[side], target) <= 45f)
+                                wristPendingFor[side] += Time.deltaTime;
+                            else
+                            {
+                                wristPending[side] = target;
+                                wristPendingFor[side] = 0f;
+                                wristPendingValid[side] = true;
+                            }
+                            if (wristPendingFor[side] >= wristJumpConfirm)
+                            {
+                                follow = true;
+                                wristPendingFor[side] = 0f;
+                                wristLatched[side] = target;
+                                wristLatch[side] = true;
+                                wristHeld[side] = 0;
+                            }
                         }
                     }
                     if (follow)
                     {
+                        float rate = wristTurnRate;
+                        if (grip > 0.2f)
+                            rate *= Mathf.Lerp(1f, wristClosedRate, Mathf.InverseLerp(0.2f, 0.9f, grip));
                         float allowed = step > 1e-4f
-                            ? Mathf.Max(wristTurnRate * Time.deltaTime, 0.01f) / step : 1f;
+                            ? Mathf.Max(rate * Time.deltaTime, 0.01f) / step : 1f;
                         hand.rotation = Quaternion.Slerp(hand.rotation, target, Mathf.Min(t, allowed));
                     }
                     handRolls[side] = Quaternion.Angle(hand.localRotation, handLocalBinds[side]);
@@ -748,7 +840,7 @@ namespace DollFight
         {
             for (int i = 0; i < handRolls.Length; i++) handRolls[i] = 0f;
             for (int i = 0; i < wristPendingValid.Length; i++)
-            { wristPendingValid[i] = false; wristPendingFor[i] = 0f; }
+            { wristPendingValid[i] = false; wristPendingFor[i] = 0f; wristLatch[i] = false; }
         }
 
         /// <summary>Eases one hand back to its bind pose when tracking is lost.</summary>

@@ -551,6 +551,65 @@ class MeasuredFrameTests(unittest.TestCase):
             "a fist turned the wrist over on the strength of a fold",
         )
 
+    def test_a_closed_hand_keeps_its_palm_where_the_knuckles_still_read(self):
+        """The fist the knuckle geometry cannot catch.
+
+        ``PALM_CROSS_MAX`` only refuses the *sign* once the knuckle row has
+        folded past 53 degrees off square, and a hand turned 148 degrees looks
+        the same way - so a fist spends most of its frames under that ceiling
+        with a determinant that is a coin toss. The chord ratios do not have
+        that problem: four fingers folded onto the palm cannot be mistaken for
+        four fingers pointing out of it, whatever angle the hand is at.
+
+        Both halves are asserted, because a gate that never opens is as wrong as
+        one that never closes: the same frame with an open hand is believed on
+        the frame it arrives.
+
+        The scenario is the one that actually happens. While the fingers close,
+        the picture flips which side it claims to see and the measured normal
+        flips with it - they are the same fit, read two ways. So an open hand
+        follows the picture over, and a closed one stays where it was.
+        """
+        plus = np.array([0.5, 0.0])
+        minus = np.array([-0.5, 0.0])
+        along = np.array([0.0, 1.0])
+        near = (np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, 1.0]))
+        far = (np.array([1.0, 0.0, 0.0]), np.array([0.0, 1.0, 0.0]), np.array([0.0, 0.0, -1.0]))
+
+        def settle(grip):
+            lift = hand3d.HandLift(aspect=1.0)
+            self.assertIsNotNone(lift._settle_basis("Right", near, plus, along, grip))
+            # The knuckle row now reads the other way round and the normal
+            # agrees with it, which is what a closing fist does to the fit.
+            return lift._settle_basis("Right", far, minus, along, grip)
+
+        open_hand = settle(0.0)
+        self.assertLess(float(open_hand[2][2]), 0.0, "an open palm was not believed")
+        closed = settle(1.0)
+        self.assertGreater(float(closed[2][2]), 0.0, "a closed hand turned the hand over")
+
+    def test_grip_reads_the_fingers_and_ignores_the_thumb(self):
+        """A fist is a fist, a relaxed hand is not, and the thumb is neither.
+
+        The number the gate consumes has to be the *fitted* curl, not a chord
+        ratio: a chord measured in the picture shrinks when the hand is tipped
+        towards the lens exactly as it does when the fingers close, and the
+        synthetic hand below reads 0.58 that way while its fingers are a quarter
+        down. So this drives real synthetic hands through ``solve`` and reads
+        the grip the gate would read on the next frame.
+        """
+        for curl, floor, ceiling in ((0.0, 0.0, 0.1), (0.4, 0.5, 0.7), (1.0, 0.95, 1.0)):
+            lift = hand3d.HandLift(aspect=1.0)
+            solved = lift.solve(project_tilted(build_hand(curl=curl), pitch=0.3), "Right")
+            self.assertIsNotNone(solved)
+            grip = lift.grip("Right")
+            self.assertGreaterEqual(grip, floor, f"curl {curl} read as {grip:.2f}")
+            self.assertLessEqual(grip, ceiling, f"curl {curl} read as {grip:.2f}")
+        # A hand tipped 40 degrees with its fingers out is not a fist.
+        tipped = hand3d.HandLift(aspect=1.0)
+        tipped.solve(project_tilted(build_hand(curl=0.0), pitch=0.7), "Right")
+        self.assertLess(tipped.grip("Right"), hand3d.GRIP_SEALED)
+
     def test_a_palm_turned_over_stays_turned_over(self):
         """The half turn the filter used to swallow, and never gave back.
 

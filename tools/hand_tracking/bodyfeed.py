@@ -20,6 +20,12 @@ RIGHT_HAND = 7
 LEFT_WRIST = 16
 RIGHT_WRIST = 17
 
+# How long the pinned person may be missing from the frame before another one
+# is followed instead. Two people are routinely in shot; picking the other one
+# for a single frame and picking back moves the whole skeleton onto them and
+# back, which reads as a second arm appearing beside the first.
+BODY_GRACE = 0.45
+
 
 class BodyFeed:
     """Non-blocking reader for the mirrored body datagrams."""
@@ -40,6 +46,12 @@ class BodyFeed:
         self.body_id = 0
         self.session = None
         self.body = None
+        # Set for the frame on which the followed person changed. The preview
+        # throws away held pixels when it sees this: those belong to the body
+        # that was followed before, and drawing them next to the new one is
+        # exactly what an extra limb looks like.
+        self.switched = False
+        self._last_seen = 0.0
         # How many people the SDK reported as tracked in the last frame. Shown
         # in the preview: with two people in shot, a skeleton that moves to the
         # other one is a selection problem, not a coordinate problem.
@@ -48,6 +60,10 @@ class BodyFeed:
     def poll(self) -> bool:
         """Drain the socket; return True when a new body frame arrived."""
         got = False
+        # One poll can carry several frames; a switch on any of them matters to
+        # the caller, so the flag accumulates until the next poll instead of
+        # being cleared by the frame that follows it.
+        self.switched = False
         while True:
             try:
                 datagram, _ = self.socket.recvfrom(65535)
@@ -64,10 +80,14 @@ class BodyFeed:
             if not isinstance(message.get("bodies"), list):
                 continue
             # A new session means the bridge restarted, so any id pinned from the
-            # previous one refers to nobody.
+            # previous one refers to nobody - and any pixel the preview is
+            # holding belongs to a skeleton that no longer exists.
             if message.get("session") != self.session:
+                if self.session is not None:
+                    self.switched = True
                 self.session = message.get("session")
                 self.body_id = 0
+                self.body = None
             self.frame = message
             self.body = self._select_body(message)
             self.updated_at = time.perf_counter()
@@ -82,26 +102,56 @@ class BodyFeed:
         return self.body if self.is_fresh() else None
 
     def _select_body(self, message):
-        """Pin one body for as long as it is tracked, the way Unity does.
+        """Pin one body for as long as it is there, the way Unity does.
 
-        The previous id wins while that person is still there. Only when they
-        are gone does another get chosen -- lowest id first, so the choice does
-        not depend on the order the SDK happened to list them in.
+        The previous id wins while that person is still tracked. While they are
+        missing - one frame, or a turn away from the camera - the last body is
+        kept for ``BODY_GRACE`` instead of jumping to whoever else is in shot:
+        a tracker that alternates between two people draws one skeleton that
+        teleports and another that grows an arm. Only when the person is really
+        gone is the one with the most confirmed joints followed, and the preview
+        is told the skeleton it holds no longer applies.
         """
         bodies = message.get("bodies") or []
         tracked = [
             body for body in bodies if isinstance(body, dict) and body.get("status") in (2, 3)
         ]
         self.tracked_count = len(tracked)
-        for body in tracked:
-            if self.body_id and self._id_of(body) == self.body_id:
-                return body
+        now = time.perf_counter()
+        if self.body_id:
+            for body in tracked:
+                if self._id_of(body) == self.body_id:
+                    self._last_seen = now
+                    return body
+            if self.body is not None and now - self._last_seen < BODY_GRACE:
+                return self.body
         if not tracked:
             self.body_id = 0
+            self.body = None
             return None
-        chosen = min(tracked, key=self._id_of)
+        chosen = max(tracked, key=self._presence)
+        previous = self.body_id
         self.body_id = self._id_of(chosen)
+        if previous and previous != self.body_id:
+            self.switched = True
+        self._last_seen = now
         return chosen
+
+    def _presence(self, body) -> tuple[int, float, int]:
+        """Prefer the person with the most confirmed joints, then the nearest.
+
+        The player stands in front of the camera; a flatmate behind them is
+        smaller, more occluded and further away, so this picks the player when
+        the id that was being followed disappears. The id is the last key only
+        so that two identical candidates do not depend on the order the SDK
+        happened to list them in.
+        """
+        joints = [j for j in body.get("joints") or [] if isinstance(j, dict)]
+        sure = sum(1 for j in joints if int(j.get("status") or 0) >= 2)
+        depths = [float((j.get("position") or {}).get("z") or 0.0) for j in joints]
+        depths = [z for z in depths if z > 1.0]
+        mean_z = sum(depths) / len(depths) if depths else float("inf")
+        return sure, -mean_z, -self._id_of(body)
 
     @staticmethod
     def _id_of(body) -> int:
@@ -109,6 +159,128 @@ class BodyFeed:
             return int(body.get("id") or 0)
         except (TypeError, ValueError):
             return 0
+
+    def tracked_bodies(self) -> list[dict]:
+        """Every body the SDK is tracking right now, selection aside.
+
+        ``screens`` gives the one body this feed pinned. When the skeleton is
+        drawn somewhere the player is not, the first question is whether the
+        sensor reported a second person - a reflection in a window, a chair the
+        depth image reads as a torso, or the same body twice while a track
+        starts. That question cannot be answered from the selected body alone,
+        so this exposes the whole list.
+        """
+        frame = self.frame if self.is_fresh() else None
+        if frame is None:
+            return []
+        return [
+            body
+            for body in frame.get("bodies") or []
+            if isinstance(body, dict) and body.get("status") in (2, 3)
+        ]
+
+    def summary(self) -> list[dict]:
+        """One flat row per tracked body, for tracing what the preview drew.
+
+        World position in millimetres and the SDK's own pixel are both here on
+        purpose: with the two in the same row, "is the projection or the data
+        wrong" is arithmetic instead of opinion.
+        """
+        rows = []
+        for body in self.tracked_bodies():
+            joints = {}
+            for joint in body.get("joints") or []:
+                if isinstance(joint, dict):
+                    try:
+                        joints[int(joint.get("type"))] = joint
+                    except (TypeError, ValueError):
+                        continue
+            usable = [
+                j
+                for j in joints.values()
+                if int(j.get("status") or 0) >= 2
+                and isinstance(j.get("position"), dict)
+                and j["position"].get("z")
+            ]
+            if not usable:
+                rows.append(
+                    dict(
+                        id=self._id_of(body),
+                        status=body.get("status"),
+                        joints=0,
+                        mean_z=0.0,
+                        mean_x=0.0,
+                        torso=None,
+                    )
+                )
+                continue
+            mean_z = sum(float(j["position"]["z"]) for j in usable) / len(usable)
+            mean_x = sum(float(j["position"]["x"]) for j in usable) / len(usable)
+            torso = joints.get(8)
+            entry = dict(
+                id=self._id_of(body),
+                status=body.get("status"),
+                joints=len(usable),
+                mean_z=mean_z,
+                mean_x=mean_x,
+                torso=None,
+            )
+            if torso and isinstance(torso.get("position"), dict):
+                screen = torso.get("screen") or {}
+                entry["torso"] = dict(
+                    x=float(torso["position"].get("x", 0.0)),
+                    y=float(torso["position"].get("y", 0.0)),
+                    z=float(torso["position"].get("z", 0.0)),
+                    u=float(screen.get("x", 0.0)) if screen.get("ok") else None,
+                    v=float(screen.get("y", 0.0)) if screen.get("ok") else None,
+                )
+            rows.append(entry)
+        return rows
+
+    def joint_rows(self) -> list[dict]:
+        """One row per joint of the pinned body, exactly as it arrived.
+
+        ``summary`` answers "which body is this"; this answers "which joint is
+        moving". Both the pixel and the 3D position are kept because they fail
+        differently: a joint whose *position* spikes but whose pixel stays put
+        was drawn from a different source than one whose pixel jumps with it.
+        ``status`` is the sensor's own confidence, so a joint that blinks can be
+        blamed on the tracker instead of on the drawing code.
+        """
+        body = self._tracked_body()
+        if body is None:
+            return []
+        rows = []
+        for joint in body.get("joints") or []:
+            if not isinstance(joint, dict):
+                continue
+            try:
+                kind = int(joint.get("type"))
+            except (TypeError, ValueError):
+                continue
+            screen = joint.get("screen") or {}
+            ok = isinstance(screen, dict) and bool(screen.get("ok"))
+            # The sensor's own pixel, next to the one the bridge drew. When the
+            # two disagree about how much a joint moved, the drawing is not the
+            # thing that moved.
+            depth = joint.get("depth") or {}
+            depth_ok = isinstance(depth, dict) and bool(depth.get("ok"))
+            position = joint.get("position") or {}
+            rows.append(
+                dict(
+                    id=self._id_of(body),
+                    type=kind,
+                    status=int(joint.get("status") or 0),
+                    u=float(screen["x"]) if ok else None,
+                    v=float(screen["y"]) if ok else None,
+                    du=float(depth["x"]) if depth_ok else None,
+                    dv=float(depth["y"]) if depth_ok else None,
+                    x=float(position.get("x", 0.0)),
+                    y=float(position.get("y", 0.0)),
+                    z=float(position.get("z", 0.0)),
+                )
+            )
+        return rows
 
     def screen_size(self) -> tuple[int, int]:
         """Pixel size of the image the joints were projected into.
@@ -135,9 +307,10 @@ class BodyFeed:
 
         ``min_status`` is the confidence a joint needs to count. The default
         keeps low-confidence joints, which is what the receiver in Unity uses.
-        The preview asks for 2 instead: a joint the sensor is guessing at is
-        drawn from its model rather than from the picture, and that is the arm
-        that flies out to the side when a real arm rests against the body.
+        The preview asks for both lists and hands them to ``overlay.JointTrack``:
+        the confident pixels are drawn as measurements, and the low-confidence
+        ones - the tracker's own body model, which is what the arm flies out to
+        the side on - are drawn dimmer but still where the model puts them.
         """
         body = self._tracked_body()
         if body is None:

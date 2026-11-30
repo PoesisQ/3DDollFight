@@ -16,7 +16,19 @@ namespace AstraUnity
         // panel drawing on top of the first and a second UDP receiver fighting
         // over port 7001 — the loser reports "Cannot listen for Astra data" and
         // the two retargeters overwrite each other's pose.
-        private static AstraLivePlayer live;
+        //
+        // One slot per fighter: the two-camera match runs two of these on
+        // purpose (7001 -> P1, 7002 -> P2), and a single slot made the second
+        // one destroy itself in Awake. A duplicate *within* a slot is still a
+        // reload artefact and still goes away.
+        private static readonly AstraLivePlayer[] live = new AstraLivePlayer[2];
+
+        [Tooltip("Which fighter this camera drives: 0 = P1, 1 = P2.")]
+        [Range(0, 1)] public int playerIndex = 0;
+        [Tooltip("Two cameras: one full single-camera rig per player - bridge on 7001/7002, preview + hands on 7011/7021, colour from each camera's UVC interface.")]
+        public bool dualCamera = false;
+        [Tooltip("Which UVC camera each preview opens, in player order. Empty = \"1,2\". Fill \"2,1\" if the windows show the other player's camera.")]
+        public string previewCameras = "";
 
         public AstraSkeletonReceiver receiver;
         public AstraHandReceiver handReceiver;
@@ -92,6 +104,10 @@ namespace AstraUnity
         // knees, and a missing knee used to fail calibration outright, which
         // also stopped the hands and the wrist roll from ever being applied.
         private const int RequiredSegmentCount = 8;
+        // Hand datagrams land on 7011 for P1 and 7021 for P2 - the same +10
+        // offset the preview commands use. Two rigs means two ports, not one
+        // shared socket: the datagram carries no player id.
+        private const int DefaultHandPort = 7011;
         // MediaPipe hand chains: wrist, MCP, PIP, DIP, TIP.
         private static readonly int[][] handChains = {
             new[] { 0, 1, 2, 3, 4 }, new[] { 0, 5, 6, 7, 8 }, new[] { 0, 9, 10, 11, 12 },
@@ -101,6 +117,29 @@ namespace AstraUnity
         private float[] handCurls;
         private Vector3[] handPoints;
         private System.Diagnostics.Process sender;
+        /// <summary>
+        /// Second camera, second process. The body tracker binds to one device
+        /// per process: with both stream sets inside one bridge the SDK kept
+        /// sending body frames but reported an empty body list for both
+        /// cameras, which is indistinguishable from "nobody in front of the
+        /// camera". Two processes make this literally two single-camera rigs.
+        /// </summary>
+        private System.Diagnostics.Process sender2;
+        /// <summary>
+        /// Raised when a bridge prints its <c>LIVE ASTRA</c> banner, i.e. the
+        /// depth stream is actually running. The preview windows must not open
+        /// a UVC camera before that: opening one while the stream is still
+        /// coming up resets the composite device and the bridge never gets past
+        /// <c>Frame 0</c> - both cameras, no packets, no error.
+        /// </summary>
+        private volatile bool p1Live, p2Live;
+        /// <summary>
+        /// P1's preview: <c>tools/hand_tracking/run.py --preview</c>, the same
+        /// program the single-camera game runs. Killing the bridge closes it.
+        /// </summary>
+        private System.Diagnostics.Process preview;
+        /// <summary>P2's preview, a second run.py on its own ports.</summary>
+        private System.Diagnostics.Process preview2;
         /// <summary>
         /// The match starts the camera by itself, because the panel that used to
         /// hold the button is now hidden. This process is <c>run.py</c>, which in
@@ -122,8 +161,42 @@ namespace AstraUnity
         private readonly object messageLock = new object();
         private string senderMessage = "未启动";
         private string senderError;
+        /// <summary>
+        /// Set when this slot's own bridge never reached the camera.
+        ///
+        /// The badge at the bottom of the screen used to say "没识别到人" for a
+        /// camera that never opened at all, which sends the player off to step
+        /// back from a sensor that is not streaming in the first place. Two
+        /// cameras on one USB hub is the usual cause: one of them wins the
+        /// controller and the other cannot even send the control request that
+        /// starts body tracking (<c>set_joint_features failed, status 5</c>).
+        /// </summary>
+        private string bridgeFault;
+        /// <summary>
+        /// Bumped by <see cref="StopSender"/>. A preview coroutine that is still
+        /// waiting for its bridge compares this before opening a window, so a
+        /// stop during the wait cannot bring a preview back from the dead.
+        /// </summary>
+        private int previewGeneration;
         private const float CalibrationInterval = 5f;
+        /// <summary>
+        /// How often the T-pose is looked for while unbound.
+        ///
+        /// The interval above is for *re-checking* a session that is already
+        /// bound: once every five seconds is plenty to notice the person
+        /// standing in the pose again. Using it as the polling rate for the
+        /// first bind made the wait a lottery - the check only looked at one
+        /// frame in five seconds, so a person who held the T-pose for two
+        /// seconds was likely to be missed entirely, and the two players bound
+        /// seconds apart although they stood in the pose together (16:12
+        /// recording: P1 bound on its first poll, P2 stood in the T-pose for
+        /// thirteen seconds and never got a poll that landed inside it).
+        /// Looking five times a second cannot miss a held pose, and the check
+        /// itself is four joint lookups.
+        /// </summary>
+        private const float CalibrationPollInterval = 0.2f;
         private float nextCalibrationAt = -1f;
+        private float nextCalibrateAttemptAt = -1f;
         // A session that never holds the T-pose used to sit on the replay clip
         // forever while the hands worked, which reads as "the body is bound and
         // the character stands wrong" - the clip's own stance, including a pair
@@ -214,6 +287,20 @@ namespace AstraUnity
         /// </summary>
         private SkeletonFrame lastBodyFrame;
         private float lastBodyFrameAt = -100f;
+        // The body this frame was posed from, kept for the hand pass that runs
+        // after it: a wrist the body has lost is replaced by the hand's own
+        // measured one, and the shoulder is the anchor that conversion needs.
+        private SkeletonBody lastBody;
+        private float lastBodyAt = -100f;
+        // When each wrist was last reported as missing, so a wrist that comes and
+        // goes between packets does not swap the forearm's target every frame.
+        private readonly float[] wristMissingSince = { -1f, -1f };
+        // Which way each elbow last bent, as the direction out of the
+        // shoulder-to-wrist line. A two-bone solve needs that side and the
+        // sensor never gives it while the elbow itself is lost, so the last
+        // tracked arm has to lend it - otherwise the elbow is as likely to
+        // solve backwards through the chest as forwards.
+        private readonly Vector3[] armBend = new Vector3[2];
         private bool handsDriving;
         private float lastHandApplyAt = -100f;
         // Per hand, not per pair: one hand leaving the packet says nothing about
@@ -260,47 +347,385 @@ namespace AstraUnity
             lock (messageLock) senderError = message.Length > 160 ? message.Substring(0, 160) : message;
         }
 
-        public void StartSender(bool simulated)
+        public void StartSender(bool simulated) { StartSender(simulated, dualCamera); }
+
+        public void StartSender(bool simulated, bool dual)
         {
+            if (dual) { StartDualSenders(simulated); return; }
             if (sender != null && !sender.HasExited) { SetSenderMessage("发送程序已运行，请先停止后切换模式。"); return; }
             if (sender != null) { sender.Dispose(); sender = null; }
             lock (messageLock) senderError = null;
             var exe = BridgePath();
             if (!File.Exists(exe)) { SetSenderMessage("找不到发送程序，请先运行 Build-Bridge.cmd。"); return; }
             string args = simulated ? "--simulate --warmup 6" : "";
+            args = AppendLicense(args, simulated);
+            if (args == null) return;
+            sender = LaunchBridge(exe, args, "摄像头");
+            if (sender != null) SetSenderMessage(simulated ? "模拟数据启动中…" : "摄像头启动中…");
+        }
+
+        /// <summary>
+        /// Two cameras, two processes, exactly like two single-camera rigs.
+        ///
+        /// Opening both stream sets in one process does not work for body
+        /// tracking: the tracker bound to a single device, so the bridge kept
+        /// publishing body frames with an empty body list on *both* cameras
+        /// (status file: <c>frames=5602 withBody=0</c>). Nothing in the log said
+        /// so — the only symptom was "no person recognised" in a picture that
+        /// plainly had a person in it.
+        /// </summary>
+        void StartDualSenders(bool simulated)
+        {
+            if (sender != null && !sender.HasExited) { SetSenderMessage("发送程序已运行，请先停止后切换模式。"); return; }
+            StopSender();
+            if (simulated) { sender = LaunchBridge(BridgePath(), "--simulate --warmup 6 --label P1", "P1"); return; }
+            lock (messageLock) senderError = null;
+            bridgeFault = null;
+            var exe = BridgePath();
+            if (!File.Exists(exe)) { SetSenderMessage("找不到发送程序，请先运行 Build-Bridge.cmd。"); return; }
+            string prefix = AppendLicense("", false);
+            if (prefix == null) return;
+            // sensor0/sensor1 are the two cameras in SDK enumeration order. If
+            // the two people come out swapped, swap the USB plugs, not the code.
+            // Port map, one full single-camera rig per fighter:
+            //   P1  body 7001  mirrored body 7012  hands 7011
+            //   P2  body 7002  mirrored body 7022  hands 7021
+            // No --color-port: two SDK colour streams do not fit on one USB 2.0
+            // bus, and the second one comes back all-zero even at 320x240. That
+            // is also why --project-world is here: with no colour stream the SDK
+            // has no depth-to-colour calibration to project a joint through and
+            // its own depthPosition lands a hundred pixels off the player, so
+            // the bridge builds the pixel from the joint's 3D position and the
+            // depth camera's field of view instead.
+            sender = LaunchBridge(exe, ("--device device/sensor0 --port 7001 --mirror-port 7012 --project-world --label P1 --log P1.log" + prefix).Trim(), "P1");
+            // The second process waits before it touches the SDK. Two cameras
+            // enumerated and opened in the same instant compete for the USB
+            // controller, and the loser ends up with "Failed to send a USB
+            // control request" - a failure that reads like a dead camera.
+            sender2 = LaunchBridge(exe, ("--device device/sensor1 --port 7002 --mirror-port 7022 --project-world --start-delay 1200 --label P2 --log P2.log" + prefix).Trim(), "P2");
+            if (sender == null || sender2 == null)
+            {
+                StopSender();
+                SetSenderMessage("双摄发送程序未能启动，请检查两台相机是否都在线。");
+                return;
+            }
+            // Previews wait for both bridges to report they are streaming. Opening
+            // the UVC interfaces two seconds after launch - while the depth
+            // streams are still coming up - knocked both bridges back to Frame 0.
+            StopPreview();
+            if (isActiveAndEnabled) StartCoroutine(StartDualPreviewsWhenLive());
+            SetSenderMessage("双摄发送程序启动中…（P1/P2 两个进程）");
+        }
+
+        /// <summary>
+        /// Opens the two preview windows one after another, each as soon as its
+        /// own bridge is streaming. Two UVC cameras opened in the same instant
+        /// is what broke the depth streams; three seconds apart is enough on
+        /// this machine.
+        /// </summary>
+        private System.Collections.IEnumerator StartDualPreviewsWhenLive()
+        {
+            p1Live = p2Live = false;
+            // Snapshot both handles: StopSender clears the fields, and a coroutine
+            // that reads them after that would call HasExited on a disposed
+            // process. One camera failing must not cost the other its preview -
+            // that is exactly what happened when P1 could not open on a shared
+            // hub: both windows stayed shut and the screen said nothing.
+            var first = sender;
+            var second = sender2;
+            int gen = previewGeneration;
+            yield return StartCoroutine(StartPreviewWhenLive(0, first, () => p1Live, gen));
+            if (gen != previewGeneration) yield break;
+            // Six seconds apart: the second window has to wait until the first
+            // one has finished its MediaPipe warm-up. Opening both while the
+            // depth streams are still settling is what left a window black or
+            // killed it on the spot.
+            yield return new WaitForSeconds(6f);
+            if (gen != previewGeneration) yield break;
+            yield return StartCoroutine(StartPreviewWhenLive(1, second, () => p2Live, gen));
+        }
+
+        /// <summary>
+        /// Opens one preview window as soon as that camera's own bridge is
+        /// streaming, and gives up on that window only.
+        /// </summary>
+        private System.Collections.IEnumerator StartPreviewWhenLive(int slot, System.Diagnostics.Process bridge, Func<bool> live, int gen)
+        {
+            string who = slot == 0 ? "P1" : "P2";
+            float deadline = Time.realtimeSinceStartup + 25f;
+            while (!live())
+            {
+                if (gen != previewGeneration) yield break;
+                if (BridgeDead(bridge))
+                {
+                    string note = who + " 相机没有打开，这个预览窗口起不来";
+                    SetSenderError(note);
+                    UnityEngine.Debug.LogError("Astra " + note +
+                        "。另一路不受影响；点「重启摄像头」重试，或把两台相机插到机箱后面不同的 USB 口。");
+                    yield break;
+                }
+                if (Time.realtimeSinceStartup >= deadline)
+                {
+                    SetSenderError(who + " 25 秒内没有开始推流，预览窗口没有启动");
+                    UnityEngine.Debug.LogError("Astra " + who + " 25 秒内没有开始推流，预览窗口没有启动。");
+                    yield break;
+                }
+                yield return null;
+            }
+            if (gen != previewGeneration) yield break;
+            // The banner is printed as the stream starts; the USB link still needs
+            // a moment before another process opens the colour interface.
+            // The bridge is still settling its USB link when it first says LIVE;
+            // give the camera a moment before another process claims the UVC
+            // interface, which is what reset both streams when they were opened
+            // in the same instant.
+            yield return new WaitForSeconds(slot == 0 ? 2.5f : 0f);
+            if (gen != previewGeneration) yield break;
+            StartPreviewSlot(slot);
+            SetSenderMessage(who + " 预览窗口已启动");
+        }
+
+        /// <summary>True when a bridge handle is gone, exited, or unreadable.</summary>
+        static bool BridgeDead(System.Diagnostics.Process bridge)
+        {
+            if (bridge == null) return true;
+            try { return bridge.HasExited; }
+            catch (Exception) { return true; }
+        }
+
+        /// <summary>Adds the body-tracking license, if one is configured. Returns null when a configured file is missing.</summary>
+        string AppendLicense(string args, bool simulated)
+        {
+            if (simulated) return args;
             var license = Environment.GetEnvironmentVariable("ASTRA_BODY_LICENSE");
             var lab = Environment.GetEnvironmentVariable("ASTRA_LAB_ENV");
-            if (!simulated && string.IsNullOrEmpty(license) && !string.IsNullOrEmpty(lab))
+            if (string.IsNullOrEmpty(license) && !string.IsNullOrEmpty(lab))
             {
                 var candidate = Path.Combine(lab, "astra-body-license.txt");
                 if (File.Exists(candidate)) license = candidate;
             }
-            if (!simulated && !string.IsNullOrEmpty(license))
-            {
-                if (!File.Exists(license)) { SetSenderMessage("授权文件不存在，请检查 ASTRA_BODY_LICENSE。"); return; }
-                args += " --license \"" + license + "\"";
-            }
+            if (string.IsNullOrEmpty(license)) return args;
+            if (!File.Exists(license)) { SetSenderMessage("授权文件不存在，请检查 ASTRA_BODY_LICENSE。"); return null; }
+            return args + " --license \"" + license + "\"";
+        }
+
+        System.Diagnostics.Process LaunchBridge(string exe, string args, string who)
+        {
             try
             {
-                sender = new System.Diagnostics.Process();
-                sender.StartInfo = new ProcessStartInfo(exe, args) {
+                var process = new System.Diagnostics.Process();
+                process.StartInfo = new ProcessStartInfo(exe, args) {
                     WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false,
-                    CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+                    CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+                    // This pipe is the stop button. The bridge reads stdin and
+                    // shuts down on EOF, closing its streamset and terminating
+                    // the SDK. Process.Kill would skip all of that and leave the
+                    // Astra firmware mid-stream, which is why the camera used to
+                    // need a physical unplug after every session.
+                    RedirectStandardInput = true
                 };
-                sender.OutputDataReceived += (s, e) => SetSenderMessage(e.Data);
-                sender.ErrorDataReceived += (s, e) => SetSenderError(e.Data);
-                sender.Start(); sender.BeginOutputReadLine(); sender.BeginErrorReadLine();
-                SetSenderMessage(simulated ? "模拟数据启动中…" : "摄像头启动中…");
+                process.OutputDataReceived += (s, e) =>
+                {
+                    SetSenderMessage(e.Data);
+                    // "LIVE ASTRA -> ..." is printed right after the streams start.
+                    if (e.Data == null || e.Data.IndexOf("LIVE ASTRA", StringComparison.Ordinal) < 0) return;
+                    if (who == "P1") p1Live = true;
+                    else if (who == "P2") p2Live = true;
+                };
+                process.ErrorDataReceived += (s, e) => SetSenderError(e.Data);
+                process.Start(); process.BeginOutputReadLine(); process.BeginErrorReadLine();
+                return process;
             }
-            catch (Exception e) { SetSenderMessage("启动失败：" + e.Message); if (sender != null) sender.Dispose(); sender = null; }
+            catch (Exception e)
+            {
+                SetSenderMessage(who + " 启动失败：" + e.Message);
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// Two preview windows, one per camera - each one exactly the
+        /// single-camera pipeline it always was.
+        ///
+        /// This used to launch <c>dual_preview.py</c>, a bare OpenCV view of
+        /// both UVC feeds. That script exists because the SDK publishes pixels
+        /// for only one of two colour streams opened in the *same* process, so
+        /// republishing both from one bridge showed a black rectangle for
+        /// sensor0. It fixed the picture and dropped everything else: no body
+        /// skeleton, no hand landmarks, no fps line, no "no person detected"
+        /// hint. Two processes with one camera each never had that limit, so
+        /// each rig now runs the full pipeline and gets its own window.
+        /// </summary>
+        /// <summary>
+        /// Starts one preview window (slot 0 = P1, 1 = P2).
+        ///
+        /// The two are started separately, seconds apart, because opening both
+        /// UVC cameras at the same instant takes the depth streams down with it.
+        /// </summary>
+        void StartPreviewSlot(int slot)
+        {
+            var python = PipelinePython();
+            var root = Path.GetFullPath(Path.Combine(Application.dataPath, "../.."));
+            var script = Path.Combine(root, "tools", "hand_tracking", "run.py");
+            if (!File.Exists(python))
+            {
+                SetSenderMessage("缺少 Python 环境，预览窗口未启动（tools\\hand_tracking\\install.cmd）");
+                return;
+            }
+            if (!File.Exists(script))
+            {
+                SetSenderMessage("找不到 tools\\hand_tracking\\run.py，预览窗口未启动");
+                return;
+            }
+            // No --start-bridge: Unity owns both bridges. The picture comes from
+            // each camera's UVC interface - the only colour source that works on
+            // both cameras at once. The SDK colour stream runs for 2.5 s at
+            // start-up only, to load the camera's depth-to-colour calibration,
+            // and these windows open after it is gone; run.py rides out the
+            // reset that stopping it causes.
+            var order = string.IsNullOrWhiteSpace(previewCameras)
+                ? new[] { "1", "2" }
+                : previewCameras.Split(',');
+            string uvc1 = order.Length > 0 && order[0].Trim().Length > 0 ? order[0].Trim() : "1";
+            string uvc2 = order.Length > 1 && order[1].Trim().Length > 0 ? order[1].Trim() : "2";
+            if (slot == 0)
+            {
+                if (preview != null && !preview.HasExited) return;
+                StopPreviewProcess(ref preview);
+                preview = LaunchPreview(python, script,
+                    "--uvc-ordinal " + uvc1 + " --hand-port 7011 --body-port 7012 --label P1"
+                    + " --preview --trace P1-trace.csv", "P1");
+            }
+            else
+            {
+                if (preview2 != null && !preview2.HasExited) return;
+                StopPreviewProcess(ref preview2);
+                preview2 = LaunchPreview(python, script,
+                    "--uvc-ordinal " + uvc2 + " --hand-port 7021 --body-port 7022 --label P2"
+                    + " --preview --trace P2-trace.csv", "P2");
+            }
+        }
+
+        /// <summary>
+        /// Starts one preview window and pipes its console into the F1 panel.
+        /// The label goes to run.py, which puts it in the window title: OpenCV
+        /// treats an identical title as the same window, so two unnamed rigs
+        /// would draw over each other.
+        /// </summary>
+        System.Diagnostics.Process LaunchPreview(string python, string script, string args, string who)
+        {
+            try
+            {
+                var process = new System.Diagnostics.Process();
+                process.StartInfo = new ProcessStartInfo(python, "-u \"" + script + "\" " + args)
+                {
+                    WorkingDirectory = Path.GetDirectoryName(script),
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                process.OutputDataReceived += (s, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) SetSenderMessage("[" + who + " 预览] " + e.Data); };
+                process.ErrorDataReceived += (s, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) SetSenderError("[" + who + " 预览] " + e.Data); };
+                process.Start();
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                return process;
+            }
+            catch (Exception e)
+            {
+                SetSenderMessage(who + " 预览启动失败：" + e.Message);
+                return null;
+            }
+        }
+
+        /// <summary>Closes both preview windows.</summary>
+        void StopPreview()
+        {
+            StopPreviewProcess(ref preview);
+            StopPreviewProcess(ref preview2);
+        }
+
+        /// <summary>
+        /// Ends a preview window. Unlike the bridge it holds nothing that needs
+        /// unwinding - the camera belongs to the bridge, and its colour socket
+        /// closes with the process - so it is killed instead of asked to leave.
+        /// </summary>
+        static void StopPreviewProcess(ref System.Diagnostics.Process process)
+        {
+            if (process == null) return;
+            try
+            {
+                if (!process.HasExited) { process.Kill(); process.WaitForExit(1000); }
+            }
+            catch (InvalidOperationException) { }
+            catch (Exception) { }
+            try { process.Dispose(); } catch (Exception) { }
+            process = null;
         }
 
         public void StopSender()
         {
-            if (sender == null) return;
-            try { if (!sender.HasExited) sender.Kill(); }
+            StopPreview();
+            // Any preview coroutine still waiting on a bridge must not open a
+            // window after this point.
+            previewGeneration++;
+            bridgeFault = null;
+            bool had = sender != null || sender2 != null;
+            KillBridge(ref sender);
+            KillBridge(ref sender2);
+            if (!had) return;
+            lock (messageLock) senderError = null;
+            SetSenderMessage("已停止本程序启动的数据源");
+        }
+
+        /// <summary>How long a bridge gets to close its streams before it is killed.</summary>
+        const int StopGraceMs = 3000;
+
+        /// <summary>
+        /// Stops a bridge the way it wants to be stopped: close its stdin, let it
+        /// release the camera, and only kill what is still alive after that.
+        ///
+        /// Process.Kill is TerminateProcess - no destructor, no stream_stop, no
+        /// streamset_close. The Astra firmware keeps streaming, Windows keeps the
+        /// USB interface claimed, and the next session dies on "Failed to send a
+        /// USB control request" until the camera gets unplugged. A few seconds of
+        /// patience here is what removes that unplug.
+        /// </summary>
+        static void KillBridge(ref System.Diagnostics.Process process)
+        {
+            if (process == null) return;
+            try
+            {
+                if (!process.HasExited)
+                {
+                    try { process.StandardInput.Close(); }
+                    catch (Exception) { }
+                    if (!process.WaitForExit(StopGraceMs))
+                    {
+                        UnityEngine.Debug.LogWarning(
+                            "Astra 数据源未在 " + (StopGraceMs / 1000) + " 秒内退出，强制结束；相机若报 USB 错误请拔插一次。");
+                        try { process.Kill(); process.WaitForExit(1500); }
+                        catch (Exception) { }
+                    }
+                }
+            }
             catch (InvalidOperationException) { }
-            finally { sender.Dispose(); sender = null; lock (messageLock) senderError = null; SetSenderMessage("已停止本程序启动的数据源"); }
+            catch (Exception) { }
+            try { process.Dispose(); } catch (Exception) { }
+            process = null;
+        }
+
+        static bool Exited(System.Diagnostics.Process process, ref int code)
+        {
+            if (process == null) return false;
+            try
+            {
+                if (!process.HasExited) return false;
+                code = process.ExitCode;
+                return true;
+            }
+            catch (InvalidOperationException) { return true; }
         }
 
         /// <summary>Path of the interpreter that runs <c>run.py</c>.</summary>
@@ -319,6 +744,23 @@ namespace AstraUnity
         public void StartPipeline()
         {
             if (pipeline != null && !pipeline.HasExited) return;
+            // Only P1 owns the camera chain. Letting both start one would make
+            // the second StopOrphanedPipeline kill the first one's bridge, and
+            // two run.py instances cannot share a camera anyway.
+            if (Slot != 0) return;
+            if (dualCamera)
+            {
+                // Two cameras, body only: the bridge opens device/sensor0 and
+                // device/sensor1 and publishes 7001 and 7002. There is no colour
+                // stream in this mode, so no run.py and no hands.
+                StopSender();
+                StopOrphanedPipeline(PipelinePython());
+                StartSender(false, true);
+                pipelineMessage = sender != null && sender2 != null
+                    ? "已启动两个单摄发送程序（7001/7002）"
+                    : "双摄发送程序未能启动";
+                return;
+            }
             var root = Path.GetFullPath(Path.Combine(Application.dataPath, "../.."));
             var folder = Path.Combine(root, "tools", "hand_tracking");
             var python = PipelinePython();
@@ -394,13 +836,32 @@ namespace AstraUnity
             pipeline = null;
             pipelineStarted = false;
             pipelineMessage = "已停止";
+            if (dualCamera) StopSender();
             // run.py can already be gone while the bridge it spawned lives on,
             // and then there is no tree left to walk. Sweep by identity too.
-            StopOrphanedPipeline(PipelinePython());
+            // P2 never owned a pipeline: sweeping from there would kill P1's feed.
+            if (Slot == 0) StopOrphanedPipeline(PipelinePython());
         }
 
         void WatchPipeline()
         {
+            if (dualCamera)
+            {
+                // Two bridges, one per camera. Say which one died: "P2 发送
+                // 程序已退出" is actionable, "发送程序已退出" is not.
+                int code = 0;
+                string dead = null;
+                if (Exited(sender, ref code)) { dead = "P1"; KillBridge(ref sender); }
+                else if (Exited(sender2, ref code)) { dead = "P2"; KillBridge(ref sender2); }
+                if (dead == null) return;
+                pipelineMessage = dead + " 发送程序已退出（代码 " + code + "）";
+                // Only this slot's own camera earns a badge. The other player
+                // runs its own bridge and must not be told its camera died.
+                if ((dead == "P1") == (Slot == 0))
+                    bridgeFault = dead + " 相机没打开（两台相机别插同一个集线器）";
+                UnityEngine.Debug.LogError("Astra " + pipelineMessage + "。按 F1 查看状态，或点「重启摄像头」。");
+                return;
+            }
             if (pipeline == null) return;
             try
             {
@@ -464,8 +925,11 @@ namespace AstraUnity
                         bool ours;
                         try { ours = string.Equals(process.MainModule.FileName, exe, StringComparison.OrdinalIgnoreCase); }
                         // A path that cannot be read is most likely one of ours
-                        // anyway, so fall back to the port it would be blocking.
-                        catch (Exception) { ours = ColourPortTaken(); }
+                        // anyway: there is a single build of this exe on the
+                        // machine, and leaving an orphan alive costs the camera
+                        // for the whole session. Dual mode has no colour port to
+                        // probe any more, so guessing "ours" is the safe side.
+                        catch (Exception) { ours = true; }
                         if (ours) KillProcess(process);
                     }
                     catch (Exception) { }
@@ -510,17 +974,42 @@ namespace AstraUnity
             catch (Exception) { }
         }
 
+        /// <summary>Index into <see cref="live"/>, clamped so a bad inspector value cannot throw.</summary>
+        int Slot { get { return Mathf.Clamp(playerIndex, 0, live.Length - 1); } }
+
+        /// <summary>"P1" / "P2", for the panel and the status file.</summary>
+        string PlayerTag { get { return "P" + (Slot + 1); } }
+
         void Awake()
         {
             // A duplicate only makes sense to drop when the survivor is still
             // alive. A disabled or destroyed survivor must not block the new one,
             // otherwise a failed reload leaves no panel at all.
-            if (live != null && live != this && live.isActiveAndEnabled)
+            var survivor = live[Slot];
+            if (survivor != null && survivor != this && survivor.isActiveAndEnabled)
             { enabled = false; Destroy(gameObject); return; }
-            live = this;
+            live[Slot] = this;
             if (receiver == null) receiver = GetComponent<AstraSkeletonReceiver>();
             if (handReceiver == null) handReceiver = GetComponent<AstraHandReceiver>();
+            // Dual mode used to skip this because its bridge had no colour feed
+            // at all. Each player now owns a full single-camera pipeline, colour
+            // and hands included, so both need a receiver - on different ports,
+            // 7011 and 7021, which is why the registry is keyed by port.
             if (handReceiver == null) handReceiver = gameObject.AddComponent<AstraHandReceiver>();
+            // AddComponent runs OnEnable immediately, on the default 7011, so
+            // the second player finds that port taken and disables itself. Put
+            // it on its own port and toggle enabled to run OnEnable again -
+            // that path resets the error and binds cleanly.
+            if (dualCamera)
+            {
+                int wanted = Slot == 0 ? DefaultHandPort : DefaultHandPort + 10;
+                if (handReceiver.port != wanted || !handReceiver.enabled)
+                {
+                    handReceiver.port = wanted;
+                    handReceiver.enabled = false;
+                    handReceiver.enabled = true;
+                }
+            }
             game = FindFirstObjectByType<DollFightDemo>();
             DontDestroyOnLoad(gameObject);
             if (receiver == null) { status = "缺少 AstraSkeletonReceiver 组件"; return; }
@@ -546,10 +1035,10 @@ namespace AstraUnity
                 }
                 if (game == null) return;
             }
-            if (game == null || !game.Ready || game.Actors == null || game.Actors[0] == null) return;
-            if (actor != game.Actors[0])
+            if (game == null || !game.Ready || game.Actors == null || game.Actors[Slot] == null) return;
+            if (actor != game.Actors[Slot])
             {
-                actor = game.Actors[0]; Calibrated = false;
+                actor = game.Actors[Slot]; Calibrated = false;
                 initialHip = actor.Bones[0].position;
                 initialAnkleY = Mathf.Min(actor.Bones[13].position.y, actor.Bones[17].position.y);
                 playerWorldCamera = playerBodyCamera = null;
@@ -602,10 +1091,11 @@ namespace AstraUnity
             if (Calibrated && (body.id != CalibratedBodyId || calibratedSession != frame.session))
             { Calibrated = false; nextCalibrationAt = -1f; }
             if (bodySeenSince < 0f) bodySeenSince = Time.unscaledTime;
-            if (nextCalibrationAt < 0) nextCalibrationAt = Time.unscaledTime + CalibrationInterval;
+            float interval = Calibrated ? CalibrationInterval : CalibrationPollInterval;
+            if (nextCalibrationAt < 0) nextCalibrationAt = Time.unscaledTime + interval;
             if (Time.unscaledTime >= nextCalibrationAt)
             {
-                nextCalibrationAt = Time.unscaledTime + CalibrationInterval;
+                nextCalibrationAt = Time.unscaledTime + interval;
                 bool tpose = IsCalibrationPose(body);
                 bool stance = !Calibrated && Time.unscaledTime - bodySeenSince >= StanceBindDelay;
                 // Only re-run the check when it can change the answer: while
@@ -617,15 +1107,25 @@ namespace AstraUnity
                 if (!Calibrated || tpose)
                 {
                     string reason = CalibrationIssue(body);
-                    if (reason == null && (tpose || stance) && Calibrate(body, tpose))
+                    // A refused attempt costs a RestoreBindPose, and the bind
+                    // pose snapping back five times a second is worse than a
+                    // second of waiting: failures are retried at most once a
+                    // second even though the pose is looked for five times.
+                    bool allowed = Time.unscaledTime >= nextCalibrateAttemptAt;
+                    bool attempt = reason == null && (tpose || stance) && allowed;
+                    if (attempt && Calibrate(body, tpose))
                     { calibrationMessage = null; calibrationMessageUntil = 0; }
                     else if (!Calibrated)
                     {
+                        if (attempt) nextCalibrateAttemptAt = Time.unscaledTime + 1f;
                         float wait = Mathf.Max(0f, StanceBindDelay - (Time.unscaledTime - bodySeenSince));
                         calibrationMessage = reason != null ? "自动校准失败：" + reason
+                            : tpose ? "正在校准…"
                             : stance ? "站姿绑定失败，请全身入镜"
                             : "双臂平举可校准，" + Mathf.CeilToInt(wait) + " 秒后按当前站姿绑定";
-                        calibrationMessageUntil = nextCalibrationAt;
+                        // The badge has to outlive one poll now that a poll is
+                        // every 0.2 s; it used to last exactly until the next one.
+                        calibrationMessageUntil = Time.unscaledTime + 1.5f;
                     }
                 }
             }
@@ -725,6 +1225,12 @@ namespace AstraUnity
             ankleBindings[0] = Quaternion.Inverse(bones[12].rotation) * bones[13].rotation;
             ankleBindings[1] = Quaternion.Inverse(bones[16].rotation) * bones[17].rotation;
             previousFacing = Quaternion.identity;
+            // The elbow's side and the wrist's stopwatch both describe the
+            // session that just ended: a re-bind can be a different person
+            // standing somewhere else, and a bend learned across one camera
+            // would aim the elbow through the chest on the other.
+            armBend[0] = armBend[1] = Vector3.zero;
+            wristMissingSince[0] = wristMissingSince[1] = -1f;
             baseHip = anchor;
             liveHip = baseHip;
             sensorHip = receiver.ToWorldPosition(hip.position);
@@ -762,7 +1268,7 @@ namespace AstraUnity
             Calibrated = true; bodySeenSince = -1f;
             calibrateNote = null;
             stanceBound = !useRestPose; calibratedAt = Time.unscaledTime;
-            status = useRestPose ? "Live P1; replay combat paused" : "Live P1 (站姿绑定); replay combat paused";
+            status = useRestPose ? "Live " + PlayerTag + "; replay combat paused" : "Live " + PlayerTag + " (站姿绑定); replay combat paused";
             return true;
         }
 
@@ -859,10 +1365,14 @@ namespace AstraUnity
         bool DirectionToOpponent(Vector3 position, out Vector3 direction)
         {
             direction = Vector3.zero;
-            if (game == null || game.Actors == null || game.Actors.Length < 2 ||
-                game.Actors[1] == null || game.Actors[1].Bones == null || game.Actors[1].Bones[0] == null)
+            // The fighter on the other side, not "index 1": P2 asking index 1
+            // would ask about itself and get a zero vector, so its avatar would
+            // never turn.
+            int other = 1 - Slot;
+            if (game == null || game.Actors == null || game.Actors.Length <= other ||
+                game.Actors[other] == null || game.Actors[other].Bones == null || game.Actors[other].Bones[0] == null)
                 return false;
-            direction = game.Actors[1].Bones[0].position - position;
+            direction = game.Actors[other].Bones[0].position - position;
             direction.y = 0;
             if (direction.sqrMagnitude < 0.0001f) return false;
             direction.Normalize();
@@ -918,6 +1428,17 @@ namespace AstraUnity
             return null;
         }
 
+        // A hand joint the tracker answered with its default pose - the hand
+        // hanging by the hip while the real one is up - is not part of this
+        // arm. Drawn, the wrist-to-hand bone becomes a second arm running from
+        // the hand down the front of the body.
+        static bool HandOnArm(Vector2[] points, bool[] visible, int elbow, int wrist, int hand)
+        {
+            float reach = (points[hand] - points[wrist]).magnitude;
+            float fore = visible[elbow] ? (points[wrist] - points[elbow]).magnitude : 0f;
+            return reach <= Mathf.Max(28f, 1.25f * fore);
+        }
+
         void DrawPreview(Rect area, SkeletonBody body)
         {
             GUI.Box(area, "实时骨架正面投影（非摄像头画面）");
@@ -958,6 +1479,10 @@ namespace AstraUnity
             {
                 int a = previewBones[i,0], b = previewBones[i,1];
                 if (!visible[a] || !visible[b]) continue;
+                if ((a == 16 && b == 4) || (a == 4 && b == 16))
+                { if (!HandOnArm(points, visible, 3, 16, 4)) continue; }
+                if ((a == 17 && b == 7) || (a == 7 && b == 17))
+                { if (!HandOnArm(points, visible, 6, 17, 7)) continue; }
                 var d = points[b] - points[a]; var matrix = GUI.matrix;
                 GUIUtility.RotateAroundPivot(Mathf.Atan2(d.y,d.x)*Mathf.Rad2Deg, points[a]);
                 GUI.color = new Color(1f, 0.72f, 0.2f);
@@ -1050,7 +1575,7 @@ namespace AstraUnity
                 if (candidate.id == CalibratedBodyId && receiver.LatestFrame.session == calibratedSession)
                     body = candidate;
             }
-            if (body != null) ApplyBodyPose(body);
+            if (body != null) { lastBody = body; lastBodyAt = Time.unscaledTime; ApplyBodyPose(body); }
             else PlantClipFeet();
             ApplyHands();
         }
@@ -1412,7 +1937,16 @@ namespace AstraUnity
                         hx = Vector3.Cross(hy, hz).normalized;
                     float offset = PalmOffset(hz);
                     if (offset >= 0f) { palmSum += offset; palmCount++; }
-                    actor.ApplyHandSkeleton(hand.IsLeft, handPoints, hx, hy, hz);
+                    // The body tracker drops both wrists for as long as the hands
+                    // are held in front of the chest - the depth image cannot
+                    // separate a forearm from the torso - and an arm with no
+                    // wrist to aim at keeps its last rotation, which is the pose
+                    // it happened to be in when the hands were last seen: the
+                    // arm freezes with the hand up by the head while the fingers
+                    // carry on. The hand packet knows where the wrist is in the
+                    // room, so point the forearm at it.
+                    if (hand.HasWrist) AimArm(hand.Wrist, hand.IsLeft);
+                    actor.ApplyHandSkeleton(hand.IsLeft, handPoints, hx, hy, hz, hand.Grip);
                     if (hand.HasBasis) measured = true;
                     if (hand.IsLeft) { left = true; lastLeftHandAt = Time.unscaledTime; }
                     else { right = true; lastRightHandAt = Time.unscaledTime; }
@@ -1498,6 +2032,142 @@ namespace AstraUnity
         }
 
         /// <summary>
+        /// Poses the whole arm from the hand tracker's wrist.
+        ///
+        /// Used only when the body tracker has no wrist for this arm at all. With
+        /// one, the segment table's own aim is the same measurement and better
+        /// placed. Without one every segment of that arm keeps its last
+        /// rotation, and with the hands held in front of the chest that is the
+        /// pose they were last seen in - the arm freezes with the hand up beside
+        /// the head while the fingers carry on moving, which is what the 11-29
+        /// 10:43 recording shows for fifteen seconds at a time.
+        ///
+        /// The elbow goes with the wrist: in the 11-29 P1 capture it was
+        /// untracked on 33 of the 33 frames the right wrist was, and 39 of the
+        /// left's 49, so turning the forearm about a frozen elbow would have
+        /// left exactly the jolt of a shove-from-the-shoulder that reads as
+        /// "the arm is not mine". Two lengths and the wrist fix the elbow to a
+        /// circle; the side of that circle is the last one this elbow bent to.
+        /// </summary>
+        void AimArm(Vector3 wristMm, bool isLeft)
+        {
+            if (actor == null || receiver == null || lastBody == null) return;
+            if (Time.unscaledTime - lastBodyAt > 0.3f) return;
+            if (sourceRight.sqrMagnitude < 0.5f) return;
+            int side = isLeft ? 0 : 1;
+            var wrist = lastBody.Joint(isLeft ? JointType.LeftWrist : JointType.RightWrist);
+            var shoulder = lastBody.Joint(isLeft ? JointType.LeftShoulder : JointType.RightShoulder);
+            if (wrist == null || shoulder == null || shoulder.status < 1) return;
+            var bones = actor.Bones;
+            int shoulderBone = isLeft ? 5 : 8, foreBone = isLeft ? 6 : 9, handBone = isLeft ? 7 : 10;
+            if (bones == null || bones.Length <= handBone) return;
+            if (bones[shoulderBone] == null || bones[foreBone] == null || bones[handBone] == null) return;
+            // Both ends through the receiver, the way the body path converts its
+            // own joints: ToWorldPosition is what carries millimetres into the
+            // metres the bones live in. Subtracting the two millimetre
+            // positions and adding that straight to a bone put the target a
+            // thousand times too far away, where the reach check dropped every
+            // solve in silence - a hand-off that never handed anything over.
+            Vector3 target = bones[shoulderBone].position +
+                             MapSensorOffset(receiver.ToWorldPosition(wristMm) -
+                                             receiver.ToWorldPosition(shoulder.position));
+            Vector3 shoulderAt = bones[shoulderBone].position;
+            Vector3 elbow = bones[foreBone].position;
+            // Lengths are the rig's, constant every frame, and the same two the
+            // real arm has: a target further away than their sum did not come
+            // from a hand.
+            float upper = (elbow - shoulderAt).magnitude;
+            float lower = (bones[handBone].position - elbow).magnitude;
+            if (upper < 1e-4f || lower < 1e-4f) return;
+            var elbowJoint = lastBody.Joint(isLeft ? JointType.LeftElbow : JointType.RightElbow);
+            if (wrist.status > 0)
+            {
+                // Tracked: the segment table aims this arm better than anything
+                // here can, but the elbow's side is worth remembering for the
+                // frames where it will not. Both ends measured, so the bend is
+                // the arm's own and not a mixture of the rig with the sensor.
+                if (elbowJoint != null && elbowJoint.status > 0)
+                    RememberBend(side,
+                        MapSensorOffset(receiver.ToWorldPosition(elbowJoint.position) -
+                                        receiver.ToWorldPosition(shoulder.position)),
+                        MapSensorOffset(receiver.ToWorldPosition(wrist.position) -
+                                        receiver.ToWorldPosition(shoulder.position)));
+                wristMissingSince[side] = -1f;
+                return;
+            }
+            // Two packets of a missing wrist before taking over. The tracker
+            // alternates between "no wrist" and "unsure" around the edges of a
+            // folded arm, and switching target on those frames shakes the arm
+            // as surely as the freeze did.
+            if (wristMissingSince[side] < 0f) wristMissingSince[side] = Time.unscaledTime;
+            else if (Time.unscaledTime - wristMissingSince[side] < 0.15f) return;
+            Vector3 span = target - shoulderAt;
+            float distance = span.magnitude;
+            if (distance < 0.15f * (upper + lower) || distance > 1.05f * (upper + lower)) return;
+            bool elbowTracked = elbowJoint != null && elbowJoint.status > 0;
+            // A tracked elbow is a measurement and beats anything solved here,
+            // so the upper arm is left where the segment table put it and only
+            // the forearm turns - it is the segment whose far end is missing.
+            if (elbowTracked)
+            {
+                Vector3 held = bones[foreBone].position;
+                Vector3 from = bones[handBone].position - held;
+                Vector3 to = target - held;
+                if (from.sqrMagnitude < 1e-8f || to.sqrMagnitude < 1e-8f) return;
+                bones[foreBone].rotation = Quaternion.FromToRotation(from, to) * bones[foreBone].rotation;
+                liveRotations[foreBone] = bones[foreBone].rotation;
+                return;
+            }
+            // Two-bone solve: the elbow sits on the circle the two lengths
+            // allow, and the one thing the lengths cannot say is which way round
+            // that circle it goes. The sensor never says either while the elbow
+            // is the joint it has lost - and it is lost on every frame the
+            // wrist is, in the 11-29 capture - so the side comes from the last
+            // arm this side had. An arm that has not moved is not a different
+            // pose.
+            float reach = Mathf.Clamp(distance, Mathf.Abs(upper - lower) + 1e-3f, upper + lower - 1e-3f);
+            Vector3 axis = span / distance;
+            float along = (upper * upper - lower * lower + reach * reach) / (2f * reach);
+            float outOfLine = Mathf.Sqrt(Mathf.Max(0f, upper * upper - along * along));
+            Vector3 bend = armBend[side];
+            bend -= axis * Vector3.Dot(bend, axis);
+            if (bend.sqrMagnitude < 1e-4f) bend = Vector3.Cross(axis, modelDepth);
+            if (bend.sqrMagnitude < 1e-4f) return;
+            bend.Normalize();
+            Vector3 wantedElbow = shoulderAt + axis * along + bend * outOfLine;
+            // The upper arm carries the elbow, so it is the one that has to
+            // move: turning the forearm alone left the elbow frozen where the
+            // arm was last seen and the hand stretched off it like a hose.
+            bones[shoulderBone].rotation = Quaternion.FromToRotation(elbow - shoulderAt, wantedElbow - shoulderAt)
+                                           * bones[shoulderBone].rotation;
+            liveRotations[shoulderBone] = bones[shoulderBone].rotation;
+            Vector3 placed = bones[foreBone].position;
+            Vector3 current = bones[handBone].position - placed;
+            Vector3 wanted = target - placed;
+            if (current.sqrMagnitude < 1e-8f || wanted.sqrMagnitude < 1e-8f) return;
+            bones[foreBone].rotation = Quaternion.FromToRotation(current, wanted) * bones[foreBone].rotation;
+            // Keep the accumulated rotation in step, or the next frame the body
+            // solver blends from the old one and the arm snaps back.
+            liveRotations[foreBone] = bones[foreBone].rotation;
+        }
+
+        /// <summary>
+        /// Stores which side of the shoulder-to-wrist line this elbow bends out
+        /// on, both offsets measured from the same shoulder and in the model's
+        /// own frame. Only an elbow the tracker still has can say, and only a
+        /// bend with some width to it: a straight arm has no side, and taking
+        /// its noise as one would flip the next solve through the chest.
+        /// </summary>
+        void RememberBend(int side, Vector3 elbow, Vector3 wrist)
+        {
+            if (elbow.sqrMagnitude < 1e-6f || wrist.sqrMagnitude < 1e-6f) return;
+            Vector3 line = wrist.normalized;
+            Vector3 bend = elbow - line * Vector3.Dot(elbow, line);
+            if (bend.magnitude < 0.05f * elbow.magnitude) return;
+            armBend[side] = bend.normalized;
+        }
+
+        /// <summary>
         /// Aims a shin straight down from its knee. Only for a leg whose ankle
         /// was never tracked at calibration - a tracked one is aimed at the
         /// measured ankle by the segment table, which keeps the knee angle the
@@ -1513,14 +2183,25 @@ namespace AstraUnity
 
         void UpdatePlayerView(SkeletonBody body)
         {
+            // This player's own two layers, not "Player 1"'s. With the names
+            // hard-coded, both retargeters moved P1's cameras: as soon as P2
+            // calibrated, P1's player view was re-seated at P2's head - inside
+            // P2's clothes - and P1's own-body overlay was drawn from there.
+            // That is the "the character view turns blank after the pose binds"
+            // report, and it is why only P1's inset broke.
+            if (game != null)
+            {
+                playerWorldCamera = game.PlayerWorldCamera(Slot);
+                playerBodyCamera = game.PlayerBodyCamera(Slot);
+            }
             if (playerWorldCamera == null)
             {
-                var obj = GameObject.Find("Player 1 opponent");
+                var obj = GameObject.Find($"Player {Slot + 1} opponent");
                 if (obj != null) playerWorldCamera = obj.GetComponent<Camera>();
             }
             if (playerBodyCamera == null)
             {
-                var obj = GameObject.Find("Player 1 body");
+                var obj = GameObject.Find($"Player {Slot + 1} body");
                 if (obj != null) playerBodyCamera = obj.GetComponent<Camera>();
             }
             if (playerWorldCamera == null || playerBodyCamera == null) return;
@@ -1593,6 +2274,7 @@ namespace AstraUnity
             {
                 string text =
                     "time=" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "\n" +
+                    "player=" + PlayerTag + " dual=" + dualCamera + "\n" +
                     "scene=" + UnityEngine.SceneManagement.SceneManager.GetActiveScene().name + "\n" +
                     "body.listening=" + receiver.IsListening + " receiving=" + receiver.IsReceiving +
                     " frames=" + receiver.AcceptedFrames + " error=" + (receiver.LastError ?? "-") + "\n" +
@@ -1632,16 +2314,29 @@ namespace AstraUnity
                     " legNote=" + (legNote ?? "-") + "\n" +
                     "calibNote=" + (calibrateNote ?? "-") + "\n" +
                     "status=" + status + "\n";
-                File.WriteAllText(Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Library", "AstraLiveStatus.txt")), text);
+                var name = Slot == 0 ? "AstraLiveStatus.txt" : "AstraLiveStatus-P" + (Slot + 1) + ".txt";
+                File.WriteAllText(Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Library", name)), text);
             }
             catch (Exception) { }
         }
+
+        /// <summary>
+        /// True when this slot's own camera never opened. The badge has to show
+        /// for this even with no data arriving - otherwise the one case where
+        /// the camera is the problem is the one case with no message.
+        /// </summary>
+        bool BridgeFailed => bridgeFault != null && !(Slot == 0 ? p1Live : p2Live);
 
         bool ShowBareStatus
         {
             get
             {
-                if (game == null || !game.Ready || game.SelectionOpen || actor == null || receiver == null)
+                if (receiver == null) return false;
+                // Say it before the game even loads: a dead camera is worth one
+                // line at any point, and the player may press Play and walk off
+                // before the arena is up.
+                if (BridgeFailed) return true;
+                if (game == null || !game.Ready || game.SelectionOpen || actor == null)
                     return false;
                 if (!Calibrated) return receiver.IsReceiving;
                 // A stance bind follows, but it keeps the clip's guard as the
@@ -1659,7 +2354,12 @@ namespace AstraUnity
                 ? StanceBindDelay
                 : Mathf.Max(0f, StanceBindDelay - (Time.unscaledTime - bodySeenSince));
             bool hint = Calibrated && stanceBound;
-            if (hint)
+            // A camera that never opened is not "no person in frame": saying so
+            // sent the player backing away from a sensor that is not streaming.
+            bool faulted = BridgeFailed;
+            if (faulted)
+                text = "Astra：" + bridgeFault + " · 点「重启摄像头」重试";
+            else if (hint)
                 text = "Astra：已按当前站姿绑定 · 面向摄像头双臂平举 1 秒可精确校准";
             else if (receiver.LatestFrame.bodies.Length == 0)
                 text = "Astra：没识别到人 · 退到 1.5–3 米，全身入镜";
@@ -1679,14 +2379,57 @@ namespace AstraUnity
             }
             // Bottom centre: the top of the screen is the health bars and the
             // middle is the fight. The floor band there is empty until the
-            // arena logo comes up.
-            var area = new Rect(0f, Screen.height - 96f, Screen.width, 22f);
+            // arena logo comes up. P2's line sits one row above it, and says
+            // which fighter it belongs to, so two cameras never read as one.
+            var area = new Rect(0f, Screen.height - 96f - 26f * Slot, Screen.width, 22f);
+            if (Slot != 0) text = PlayerTag + " · " + text;
             Color old = GUI.color;
             GUI.color = new Color(0f, 0f, 0f, 0.6f);
             GUI.Label(new Rect(area.x, area.y + 1f, area.width, area.height), text, badgeStyle);
-            GUI.color = hint ? new Color(0.55f, 1f, 0.6f, 0.95f) : new Color(1f, 0.86f, 0.35f, 0.95f);
+            GUI.color = faulted ? new Color(1f, 0.45f, 0.4f, 0.98f)
+                : hint ? new Color(0.55f, 1f, 0.6f, 0.95f)
+                : new Color(1f, 0.86f, 0.35f, 0.95f);
             GUI.Label(area, text, badgeStyle);
             GUI.color = old;
+        }
+
+        /// <summary>
+        /// P2's half of the F1 panel. The full panel is laid out in absolute
+        /// pixels for one player; rebuilding it around an origin is not worth it
+        /// yet, so P2 gets the four lines that answer "is this camera feeding my
+        /// fighter": source, socket, bodies, calibration.
+        /// </summary>
+        void DrawPeerPanel()
+        {
+            if (uiFont == null) uiFont = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", 16);
+            Font oldFont = GUI.skin.font;
+            if (uiFont != null) GUI.skin.font = uiFont;
+            float width = Mathf.Min(360f, Screen.width - 24f);
+            float x = Screen.width - width - 12f;
+            GUI.Box(new Rect(x, 12, width, 158), PlayerTag + " 控制 / 状态检查");
+            if (receiver == null)
+            {
+                GUI.Label(new Rect(x + 12, 40, width - 24, 40), "缺少 AstraSkeletonReceiver 组件");
+                GUI.skin.font = oldFont;
+                return;
+            }
+            string source = sender != null || sender2 != null ? null : (receiver.IsReceiving ? "P1 启动的双摄桥" : "-");
+            if (source == null) lock (messageLock) source = senderError ?? senderMessage ?? "-";
+            string connection = receiver.IsReceiving ?
+                (receiver.LatestFrame.simulated ? "已收到模拟数据" : "已收到摄像头数据") :
+                !receiver.IsListening ? "UDP " + receiver.port + " 未绑定（端口被占用）" : "已监听 " + receiver.port + "，等待数据";
+            string bodyState = !receiver.IsReceiving ? "等待数据" :
+                receiver.LatestFrame.bodies.Length == 0 ? "未识别到人：请全身入镜" : "已识别 1 人，编号 " + receiver.SelectedBodyId;
+            GUI.Label(new Rect(x + 12, 40, width - 24, 22), "数据源：" + source);
+            GUI.Label(new Rect(x + 12, 64, width - 24, 22), "连接：" + connection);
+            GUI.Label(new Rect(x + 12, 88, width - 24, 22), "人体：" + bodyState);
+            GUI.Label(new Rect(x + 12, 112, width - 24, 22), "控制：" + (Calibrated ? "已校准，控制 " + PlayerTag : status));
+            GUI.Label(new Rect(x + 12, 136, width - 24, 22), "手部：" + (
+                handReceiver == null ? "未接入" :
+                handReceiver.IsReceiving ? "UDP " + handReceiver.port + " 接收中" :
+                handReceiver.IsListening ? "UDP " + handReceiver.port + " 已监听，无数据" :
+                "UDP " + handReceiver.port + " 未绑定"));
+            GUI.skin.font = oldFont;
         }
 
         void OnGUI()
@@ -1700,9 +2443,10 @@ namespace AstraUnity
             // Off by default: this panel is 590 px wide and sits on top of the
             // fight. F1 brings it back when something needs diagnosing.
             if (!showDebugPanel) return;
+            if (Slot != 0) { DrawPeerPanel(); return; }
             if (receiver == null)
             {
-                GUI.Label(new Rect(20, 20, 420, 40), "Astra Live P1 缺少 AstraSkeletonReceiver 组件");
+                GUI.Label(new Rect(20, 20, 420, 40), "Astra Live " + PlayerTag + " 缺少 AstraSkeletonReceiver 组件");
                 return;
             }
             if (uiFont == null) uiFont = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", 16);
@@ -1711,13 +2455,18 @@ namespace AstraUnity
             if (uiFont != null) GUI.skin.font = uiFont;
             GUI.skin.label.wordWrap = true;
             float width = Mathf.Min(590, Screen.width - 24);
-            GUI.Box(new Rect(12, 12, width, 266), "单摄像头 P1 控制 / 状态检查");
+            GUI.Box(new Rect(12, 12, width, 266), (dualCamera ? "双摄 " : "单摄像头 ") + PlayerTag + " 控制 / 状态检查");
             string source;
             lock (messageLock) source = senderError ?? senderMessage;
-            bool active = sender != null && !sender.HasExited;
-            if (!active && sender == null && receiver.IsReceiving)
+            int exitCode = 0;
+            bool localSender = sender != null || sender2 != null;
+            bool active = localSender && !Exited(sender, ref exitCode) && !Exited(sender2, ref exitCode);
+            if (!active && !localSender && receiver.IsReceiving)
                 source = "外部数据源（命令行里的 run.cmd 或发送程序）";
-            if (!active && sender != null && !source.StartsWith("ERROR", StringComparison.OrdinalIgnoreCase)) source = "发送程序已退出，请检查摄像头或授权。";
+            if (!active && localSender && !source.StartsWith("ERROR", StringComparison.OrdinalIgnoreCase))
+                source = Exited(sender, ref exitCode) ? "P1 发送程序已退出，请检查摄像头或授权。"
+                       : Exited(sender2, ref exitCode) ? "P2 发送程序已退出，请检查摄像头或授权。"
+                       : "发送程序已退出，请检查摄像头或授权。";
             GUI.Label(new Rect(25, 40, width - 24, 25), "数据源：" + source);
             string connection = receiver.IsReceiving ?
                 (receiver.LatestFrame.simulated ? "已收到模拟数据" : "已收到摄像头数据") :
@@ -1734,7 +2483,7 @@ namespace AstraUnity
             GUI.Label(new Rect(25, 90, width - 24, 25), "人体：" + bodyState);
             string pose = game == null || !game.Ready ? "等待游戏人物加载" : game.SelectionOpen ?
                 "请先完成选角和场地选择" :
-                Calibrated ? (legNote == null ? "已校准，控制 P1"
+                Calibrated ? (legNote == null ? "已校准，控制 " + PlayerTag
                     : "已校准（" + legNote + "未追踪，腿部保持站立）") +
                     (Mathf.Abs(soleLift) > 0.003f
                         ? "，鞋底修正 " + (soleLift >= 0f ? "+" : "-") +
@@ -1744,8 +2493,8 @@ namespace AstraUnity
                 : "双臂平举等待校准；手指不需要校准，已在工作";
             GUI.Label(new Rect(25, 115, width - 24, 25), "控制：" + pose);
             string handState = handReceiver == null ? "未接入" :
-                !handReceiver.IsListening ? "UDP 7011 未绑定" :
-                !handReceiver.IsReceiving ? "已监听 7011，未收到数据（tools\\hand_tracking\\run.cmd）" :
+                !handReceiver.IsListening ? "UDP " + handReceiver.port + " 未绑定" :
+                !handReceiver.IsReceiving ? "已监听 " + handReceiver.port + "，未收到数据（tools\\hand_tracking\\run.cmd）" :
                 handReceiver.LatestFrame.hands.Length == 0 ? "已连接，画面中无手" :
                 actor == null || !actor.HandsReady ? "收到 " + handReceiver.LatestFrame.hands.Length + " 只手，但角色没有可用指骨" :
                 (handsDriving ? "正在驱动 " : "已接入 ") + handReceiver.LatestFrame.hands.Length + " 只手（21 点骨架 + 腕部旋转，" +
@@ -1794,7 +2543,7 @@ namespace AstraUnity
 
         void OnDestroy()
         {
-            if (live == this) live = null;
+            if (live[Slot] == this) live[Slot] = null;
             StopSender();
             StopPipeline();
             if (uiFont != null) Destroy(uiFont);
@@ -1803,7 +2552,7 @@ namespace AstraUnity
         // Exiting Play mode must not leave the bridge this panel started running:
         // an orphan bridge used to keep the UDP ports pinned after the editor was
         // gone, which made every later Play fail to bind.
-        void OnDisable() { if (live == this) { StopSender(); StopPipeline(); } }
+        void OnDisable() { if (live[Slot] == this) { StopSender(); StopPipeline(); } }
 
         void OnApplicationQuit() { StopSender(); StopPipeline(); }
     }

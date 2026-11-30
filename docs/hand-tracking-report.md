@@ -25,7 +25,7 @@ hand3d.HandLift.solve(2D, side, basis=world)          tracker.image_frame(world)
    └ 21 个关节在手自身坐标系里
         │
         ▼
-protocol dollfight-hands-3 (UDP 7011, JSON)
+protocol dollfight-hands-4 (UDP 7011, JSON)
         │
         ▼
 AstraHandReceiver → AstraLivePlayer.ApplyHands
@@ -61,7 +61,7 @@ HumanoidReplay.ApplyHandSkeleton
 | `tools/hand_tracking/tracker.py` | MediaPipe 封装与坐标约定 |
 | `tools/hand_tracking/skeleton.py` | 关节索引、掌面正交基、合理性判据 |
 | `tools/hand_tracking/curls.py` | 兼容路径的 15 个弯曲度与分类 |
-| `tools/hand_tracking/protocol.py` | `dollfight-hands-3` 编解码 |
+| `tools/hand_tracking/protocol.py` | `dollfight-hands-4` 编解码 |
 | `unity/Assets/AstraUnity/Runtime/AstraHandReceiver.cs` | UDP 7011 接收与校验 |
 | `unity/Assets/AstraUnity/Runtime/HandFrame.cs` | 报文结构 |
 | `unity/Packages/com.dollfight.humanoid/Runtime/HumanoidReplay.cs` | 手骨绑定与驱动 |

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -42,9 +43,14 @@ namespace AstraUnity
         private UdpClient client;
         private Thread worker;
         private volatile bool running;
-        // Same guard as AstraSkeletonReceiver: a duplicate would steal the hand
-        // frames from the receiver that is actually driving the avatar.
-        private static AstraHandReceiver bound;
+        // A duplicate instance would bind the same UDP port and take the frames
+        // away from the live one, so only the first enabled receiver listens.
+        //
+        // The registry is per port. It used to be a single static slot, which
+        // silently disabled the second receiver of the dual-camera scene: it saw
+        // "another receiver exists" and stopped itself, even though the two
+        // listen on 7011 and 7021 and never collide.
+        private static readonly Dictionary<int, AstraHandReceiver> owners = new Dictionary<int, AstraHandReceiver>();
         private float nextBindAttempt;
 
         [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
@@ -58,14 +64,15 @@ namespace AstraUnity
 
         private void OnEnable()
         {
-            if (bound != null && bound != this)
+            AstraHandReceiver owner;
+            if (owners.TryGetValue(port, out owner) && owner != null && owner != this)
             {
                 running = false;
                 LastError = "另一个手部接收器已占用 UDP " + port + "，本实例已停用。";
                 enabled = false;
                 return;
             }
-            bound = this;
+            owners[port] = this;
             LatestFrame = null; AcceptedFrames = 0; LastError = null; lastAcceptedTicks = 0;
             lock (gate) { pending = null; workerError = null; }
             TryBind(true);
@@ -115,7 +122,8 @@ namespace AstraUnity
         public void Reconnect()
         {
             CloseSocket();
-            if (bound == null || bound == this) bound = this;
+            AstraHandReceiver owner;
+            if (!owners.TryGetValue(port, out owner) || owner == null) owners[port] = this;
             nextBindAttempt = 0f;
             if (enabled) TryBind(true);
         }
@@ -164,7 +172,8 @@ namespace AstraUnity
 
         private void OnDisable()
         {
-            if (bound == this) bound = null;
+            AstraHandReceiver owner;
+            if (owners.TryGetValue(port, out owner) && owner == this) owners.Remove(port);
             CloseSocket();
             LatestFrame = null;
             lock (gate) pending = null;

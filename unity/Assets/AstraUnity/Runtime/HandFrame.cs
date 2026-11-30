@@ -6,12 +6,17 @@ namespace AstraUnity
     /// <summary>
     /// One hand from a ``dollfight-hands-*`` datagram.
     ///
-    /// Version 3 carries the hand skeleton plus the hand's own axes. The 21
-    /// joints live *inside* the hand frame, so they cannot say how the palm is
-    /// rolled around the forearm; ``basis`` supplies that missing turn and
-    /// keeps a raised palm from rendering edge-on. Unity rebuilds the joints on
-    /// the avatar's hand bone, which sits at the end of the tracked forearm.
-    /// ``curls`` is kept so version 1 senders still drive the fingers.
+    /// Version 4 adds where the wrist is, in the sensor's millimetres. The 21
+    /// joints live *inside* the hand frame, so they cannot say where the hand
+    /// sits in the room; the body tracker answers that, and it drops both wrists
+    /// for as long as the hands are held in front of the chest. Without this
+    /// field the arm had nothing to aim at and froze mid-pose while the fingers
+    /// kept moving.
+    ///
+    /// Version 3 carries the hand skeleton plus the hand's own axes. They supply
+    /// the turn around the forearm that the joints cannot, so a raised palm does
+    /// not render edge-on; ``basis`` is what drives the wrist in three degrees of
+    /// freedom. ``curls`` is kept so version 1 senders still drive the fingers.
     /// </summary>
     [Serializable]
     public sealed class HandEntry
@@ -28,12 +33,49 @@ namespace AstraUnity
         public float[] joints;
         public float[] curls;
         public float[] basis;
+        /// <summary>Wrist position in sensor millimetres: x right, y up, z into the scene.</summary>
+        public float[] wrist;
 
         public bool IsLeft { get { return side == "Left"; } }
 
         public bool HasSkeleton { get { return joints != null && joints.Length == CoordinateCount; } }
 
         public bool HasBasis { get { return basis != null && basis.Length == AxisCount; } }
+
+        public bool HasWrist
+        {
+            get
+            {
+                if (wrist == null || wrist.Length != 3) return false;
+                foreach (float value in wrist) if (!Finite(value)) return false;
+                return wrist[2] > 200f && wrist[2] < 8000f;
+            }
+        }
+
+        /// <summary>
+        /// How closed the fingers are: 0 open, 1 a fist, -1 when the packet
+        /// carries no curl. It poses nothing - the joints already say where the
+        /// fingers are. It says how much the palm's own frame can be believed,
+        /// because a closed hand hides the palm the frame is fitted from.
+        /// </summary>
+        public float Grip
+        {
+            get
+            {
+                if (curls == null || curls.Length == 0) return -1f;
+                float sum = 0f;
+                int count = 0;
+                foreach (float curl in curls)
+                {
+                    if (curl < 0f || curl > 1.5f) continue;
+                    sum += curl;
+                    count++;
+                }
+                return count == 0 ? -1f : sum / count;
+            }
+        }
+
+        public Vector3 Wrist { get { return HasWrist ? new Vector3(wrist[0], wrist[1], wrist[2]) : Vector3.zero; } }
 
         /// <summary>Wrist -> middle knuckle, the axis the fingers extend along.</summary>
         public Vector3 BaseY { get { return HasBasis ? new Vector3(basis[3], basis[4], basis[5]) : Vector3.up; } }
@@ -99,7 +141,7 @@ namespace AstraUnity
 
         public bool IsValid()
         {
-            if (version < 1 || version > 3) return false;
+            if (version < 1 || version > 4) return false;
             if (string.IsNullOrEmpty(session) || session.Length > 128) return false;
             if (sequence < 0 || timestampMs < 0) return false;
             if (hands == null || hands.Length > 2) return false;
