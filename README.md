@@ -4,7 +4,7 @@
 
 3D 视觉课程的双人体感格斗项目。我们负责骨骼处理与动作识别，以及 VRM 皮套与全身动作映射。**DollFight Unity v0.10** 接入原生引擎，**Motion Lab v0.9** 保留为浏览器算法实验与对照入口。
 
-**双 Astra 现场动作复盘（12 月 2 日）**。两台相机从不同角度拍同一人，金发和紫衣各由一路独立驱动。视频前约 24 秒并排慢放进退步、跳跃、出拳和连续踢腿，随后原速播放整段 96.7 秒的 Unity 对战画面。 [观看本次 Unity 对照](data/avatars/experiments/dollfight-live-field-review.mp4) · [逐段测量和本机复现](docs/live-motion-validation.md)
+**双 Astra 实测回放**。先看前后脚站稳、左右手举起和近身接触的改前改后慢放，再看“左脚上步、右手出拳”的真人动捕复验。最后保留整段 117.7 秒的 Unity 原速对战。金发和紫衣分别跟随两台摄像头观察到的同一人。 [观看本次 Unity 对照](data/avatars/experiments/dollfight-step-and-support.mp4) · [现场测量和本机复现](docs/live-motion-validation.md)
 
 Unity 现有街机美术升级：工业擂台、角色补光与接触阴影、面部头像、双色斜切 HUD、分段防守槽、开场/KO 演出及重赛界面；普通场地与教堂共用新版 UI，新增材质、字体和接触音效均本地加载。实现与素材来源见[对战画面说明](docs/combat-presentation.md)。
 

@@ -189,6 +189,7 @@ namespace AstraUnity
                 if (frame.session != sessionSeen) { sessionSeen = frame.session; ++SessionsSeen; }
                 bool hasBody = HasTrackedBody(frame);
                 if (!Accept(frame, hasBody)) return;
+                frame.NormalizeAnatomy();
                 if (LatestFrame == null || frame.session != LatestFrame.session) SelectedBodyId = 0;
                 SelectOneBody(frame);
                 LatestFrame = frame; lastAcceptedTicks = message.ticks; ++AcceptedFrames; LastError = null;

@@ -26,6 +26,34 @@ RIGHT_WRIST = 17
 # back, which reads as a second arm appearing beside the first.
 BODY_GRACE = 0.45
 
+OPPOSITE = {
+    a: b
+    for left, right in ((2, 5), (3, 6), (4, 7), (10, 13), (11, 14), (12, 15), (16, 17))
+    for a, b in ((left, right), (right, left))
+}
+
+
+def normalize_anatomy(message):
+    convention = message.get("jointSides")
+    size = message.get("screen") or {}
+    legacy_native = (
+        not convention
+        and message.get("simulated") is False
+        and isinstance(size, dict)
+        and all(
+            isinstance(size.get(axis), (int, float)) and size[axis] > 0
+            for axis in ("width", "height")
+        )
+    )
+    if convention == "astraSdk" or legacy_native:
+        for body in message["bodies"]:
+            if not isinstance(body, dict) or not isinstance(body.get("joints"), list):
+                continue
+            for joint in body["joints"]:
+                if isinstance(joint, dict) and isinstance(joint.get("type"), int):
+                    joint["type"] = OPPOSITE.get(joint["type"], joint["type"])
+        message["jointSides"] = "anatomical"
+
 
 class BodyFeed:
     """Non-blocking reader for the mirrored body datagrams."""
@@ -82,6 +110,7 @@ class BodyFeed:
                 continue
             if self.on_packet is not None:
                 self.on_packet(datagram)
+            normalize_anatomy(message)
             # A new session means the bridge restarted, so any id pinned from the
             # previous one refers to nobody - and any pixel the preview is
             # holding belongs to a skeleton that no longer exists.

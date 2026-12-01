@@ -558,6 +558,75 @@ def assign_sides(detected: list[dict], body: BodyFeed | None) -> bool:
     return True
 
 
+class AnatomicalHands:
+    """Associate visible palms in both image axes, including when wrists cross."""
+
+    def __init__(self):
+        self.previous = {}
+        self.conflict_since = None
+
+    def pair(self, hands, anchors, size, colour, now):
+        hands = [h for h in hands if h.get("screen") is not None][:2]
+        if not hands:
+            self.conflict_since = None
+            return []
+        costs = np.full((len(hands), 2), 0.5)
+        for i, hand in enumerate(hands):
+            point = hand["screen"][0]
+            for s, side in enumerate(("Left", "Right")):
+                terms = []
+                if colour and colour["pose"]["score"][4 + s] >= 0.62:
+                    terms.append((colour["pixels"][4 + s], 3.0))
+                for j, w in ((16 + s, 1.35), (4 + 3 * s, 0.8), (3 + 3 * s, 0.28)):
+                    if j in anchors:
+                        terms.append((np.asarray(anchors[j]) / size, w))
+                if side in self.previous:
+                    pos, stamp = self.previous[side]
+                    if now - stamp < 0.23:
+                        terms.append((pos, 1.4 * (1 - (now - stamp) / 0.23)))
+                if terms:
+                    costs[i, s] = sum(np.linalg.norm(point - p) * w for p, w in terms) / sum(
+                        w for _, w in terms
+                    )
+                costs[i, s] += 0.012 * (hand["side"] != side)
+        options = [(0,), (1,)] if len(hands) == 1 else [(0, 1), (1, 0)]
+        options.sort(key=lambda order: sum(costs[i, s] for i, s in enumerate(order)))
+        best, other = options
+        margin = sum(
+            costs[i, t] - costs[i, s] for i, (s, t) in enumerate(zip(best, other, strict=True))
+        )
+        if margin < 0.022 or any(costs[i, s] > 0.24 for i, s in enumerate(best)):
+            self.conflict_since = None
+            return []  # leave the previous pose to the bounded hold/release path
+        # A detector can relabel a palm while both hands overlap. For a
+        # recent pair, a large discontinuity needs a second observation that
+        # contradicts their old trajectories before either hand can change.
+        names = ("Left", "Right")
+        recent = all(s in self.previous and now - self.previous[s][1] < 0.23 for s in names)
+        if recent:
+
+            def travel(i, s):
+                return np.linalg.norm(hands[i]["screen"][0] - self.previous[names[s]][0])
+
+            excess = sum(
+                travel(i, s) - travel(i, t)
+                for i, (s, t) in enumerate(zip(best, other, strict=True))
+            )
+            if excess > 0.09:
+                if self.conflict_since is None:
+                    self.conflict_since = now
+                if now - self.conflict_since < 0.085:
+                    return []
+            else:
+                self.conflict_since = None
+        for i, s in enumerate(best):
+            side = ("Left", "Right")[s]
+            hands[i]["side"] = side
+            self.previous[side] = (hands[i]["screen"][0].copy(), now)
+        self.conflict_since = None
+        return hands
+
+
 WRIST_FROM_PALM = ((16, 3, 2), (17, 6, 5))  # (wrist joint, its elbow, its shoulder)
 # How far a palm may sit from the shoulder it is nearest, in upper arms.
 #
@@ -1097,7 +1166,7 @@ def main() -> int:
         started = previous
         first_index = None
         last_send = 0.0
-        paired = False
+        hand_pairing = AnatomicalHands()
         missing = {"Left": None, "Right": None}
         held: dict[str, tuple[dict, float]] = {}
         # Every joint the bridge reports is drawn; the ones it has no report
@@ -1120,7 +1189,7 @@ def main() -> int:
             print(f"人体坐标逐步写入 {args.trace}")
         if args.trace_joints:
             joints_trace = open(args.trace_joints, "w", encoding="utf-8", newline="")
-            joints_trace.write("t,id,type,status,u,v,du,dv,x,y,z\n")
+            joints_trace.write("t,id,type,status,u,v,du,dv,x,y,z,jointSides\n")
             print(f"关节坐标逐步写入 {args.trace_joints}")
             wire_trace = motion_packets.MotionWriter(
                 Path(args.trace_joints).with_suffix(".dollmotion")
@@ -1182,6 +1251,9 @@ def main() -> int:
             if body is not None:
                 body.poll()
                 if body.switched:
+                    hand_pairing.previous.clear()
+                    hand_pairing.conflict_since = None
+                    held.clear()
                     # A new person is a new skeleton: pixels held from the last
                     # one would draw a second arm next to the first.
                     joints_kept.reset()
@@ -1201,14 +1273,14 @@ def main() -> int:
                 )
                 for kind, point in body_screens.items()
             }
-            leg = None
+            cues = None
             if colour_legs is not None:
                 shoulders = (
                     np.array([live_screens[2], live_screens[5]]) / body.screen_size()
                     if 2 in sure_screens and 5 in sure_screens
                     else None
                 )
-                leg = colour_legs.sample(image, now, body.body_id, shoulders)
+                cues = colour_legs.sample(image, now, body.body_id, shoulders)
             if trace is not None and body is not None:
                 for row in body.summary():
                     torso = row.get("torso") or {}
@@ -1238,15 +1310,19 @@ def main() -> int:
                         f"{'' if joint['v'] is None else format(joint['v'], '.1f')},"
                         f"{'' if joint['du'] is None else format(joint['du'], '.1f')},"
                         f"{'' if joint['dv'] is None else format(joint['dv'], '.1f')},"
-                        f"{joint['x']:.1f},{joint['y']:.1f},{joint['z']:.1f}\n"
+                        f"{joint['x']:.1f},{joint['y']:.1f},{joint['z']:.1f},anatomical\n"
                     )
                 joints_trace.flush()
             detected = tracker.process(image, int((now - started) * 1000))
-            if assign_sides(detected, body) and not paired:
-                paired = True
-                print("左右手已按身体骨架的手腕位置配对，不再依赖 MediaPipe 标签。")
-            # No-op whenever the line above gave the two hands different sides.
-            split_shared_sides(detected)
+            if body is not None:
+                anchors = {k: live_screens[k] for k in sure_screens}
+                detected = (
+                    hand_pairing.pair(detected, anchors, body.screen_size(), cues, now)
+                    if body.is_fresh()
+                    else []
+                )
+            else:
+                split_shared_sides(detected)
 
             entries = []
             seen = set()
@@ -1320,8 +1396,15 @@ def main() -> int:
                     lift.reset(side)
 
             # Keep a steady heartbeat so Unity can fall back when hands leave the view.
-            if entries or leg is not None or now - last_send > 0.2:
-                payload = protocol.encode(session, sequence, int(now * 1000), entries, leg=leg)
+            if entries or cues is not None or now - last_send > 0.2:
+                payload = protocol.encode(
+                    session,
+                    sequence,
+                    int(now * 1000),
+                    entries,
+                    leg=cues and cues["leg"],
+                    pose=cues and cues["pose"],
+                )
                 sink.sendto(payload, (args.host, args.hand_port))
                 if wire_trace is not None:
                     wire_trace.write(motion_packets.HAND, payload)

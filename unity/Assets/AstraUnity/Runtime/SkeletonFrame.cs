@@ -39,6 +39,9 @@ namespace AstraUnity
     }
 
     [Serializable]
+    public sealed class SensorScreen { public int width, height; }
+
+    [Serializable]
     public sealed class SkeletonFrame
     {
         public int version;
@@ -49,6 +52,26 @@ namespace AstraUnity
         public bool simulated;
         public string units;
         public SkeletonBody[] bodies;
+        public string jointSides;
+        public SensorScreen screen;
+        [NonSerialized] public bool ConvertedAstraSides;
+
+        // Old native DATAGRAMS include the projection size. Gemini and the
+        // anatomical simulation have different provenance but share the enum.
+        public void NormalizeAnatomy()
+        {
+            if (jointSides != "astraSdk" && !(string.IsNullOrEmpty(jointSides) &&
+                !simulated && screen != null && screen.width > 0 && screen.height > 0)) return;
+            foreach (var body in bodies)
+                foreach (var j in body.joints)
+                    j.type = j.type switch {
+                        2 or 3 or 4 or 10 or 11 or 12 => j.type + 3,
+                        5 or 6 or 7 or 13 or 14 or 15 => j.type - 3,
+                        16 => 17, 17 => 16, _ => j.type
+                    };
+            jointSides = "anatomical";
+            ConvertedAstraSides = true;
+        }
 
         public bool IsValid()
         {

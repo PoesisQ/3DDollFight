@@ -171,14 +171,14 @@ namespace DollFight
             return new Vector3(home.x, position.y, home.z) + axis * advance + lateral * side;
         }
 
-        public static Vector3 KeepOverSupport(Vector3 hip, Vector3 first, Vector3 second, float strength)
+        public static Vector3 KeepOverSupport(Vector3 hip, Vector3 first, Vector3 second, float strength, float radius = .22f)
         {
             Vector3 a = new Vector3(first.x, hip.y, first.z);
             Vector3 b = new Vector3(second.x, hip.y, second.z);
             Vector3 span = b - a;
             float contact = Vector3.Dot(hip - a, span) / Mathf.Max(span.sqrMagnitude, 1e-6f);
             Vector3 closest = a + span * Mathf.Clamp01(contact);
-            return Vector3.Lerp(hip, closest + Vector3.ClampMagnitude(hip - closest, .22f), strength);
+            return Vector3.Lerp(hip, closest + Vector3.ClampMagnitude(hip - closest, radius), strength);
         }
     }
 
@@ -244,7 +244,227 @@ namespace DollFight
         }
     }
 
-    public enum LiveMove { None, Straight, Hook, FrontKick, SideKick }
+    public enum LiveMove { None, Straight, Hook, FrontKick, SideKick, StepStraight }
+
+    // Match whole knee/ankle chains in a pelvis-relative frame. A true
+    // crossover is continuous even when its projected horizontal order flips.
+    public sealed class LiveLegIdentity
+    {
+        readonly Vector3[] knees = new Vector3[2], feet = new Vector3[2], velocity = new Vector3[2];
+        bool ready;
+        float unseen;
+        public bool Swapped { get; private set; }
+        public bool Ambiguous { get; private set; }
+        public void Reset() { ready = Swapped = Ambiguous = false; unseen = 0; }
+
+        public void Observe(Vector3 k0, Vector3 a0, Vector3 k1, Vector3 a1, Vector3 hip0, Vector3 hip1,
+            bool complete, float dt, Vector3 rgbGap, bool colour)
+        {
+            Ambiguous = false;
+            if (!complete)
+            {
+                unseen += dt;
+                if (unseen > .32f) ready = false;
+                return;
+            }
+            Vector3 center = (hip0 + hip1) * .5f;
+            k0 -= center; k1 -= center; a0 -= center; a1 -= center;
+            float Cost(Vector3 k, Vector3 a, int side)
+            {
+                float temporal = ready ? Vector3.Distance(a, feet[side] + velocity[side]*dt) +
+                    .65f * Vector3.Distance(k, knees[side]) : 0;
+                float thigh = Vector3.Distance(k, (side == 0 ? hip0 : hip1) - center);
+                return temporal + Mathf.Max(0, thigh - .50f) * .8f;
+            }
+            float same = Cost(k0,a0,0) + Cost(k1,a1,1);
+            float other = Cost(k1,a1,0) + Cost(k0,a0,1);
+            if (colour)
+            {
+                // RGB supplies independent anatomical ordering. Normalise the
+                // span so monocular scale cannot stretch the metric skeleton.
+                Vector3 gap = a0-a1;
+                float weight = .48f * Mathf.Min(.65f, Mathf.Min(gap.magnitude, rgbGap.magnitude));
+                float alignment = Vector3.Dot(gap.normalized, rgbGap.normalized);
+                same -= weight * alignment; other += weight * alignment;
+            }
+            if (!ready && !colour) Swapped = false;
+            else if (Mathf.Abs(same - other) > .085f) Swapped = other < same;
+            Ambiguous = ready && (a0-a1).magnitude < .115f && Mathf.Abs(same-other) < .07f;
+            if (Swapped) { (a0,a1) = (a1,a0); (k0,k1) = (k1,k0); }
+            for (int s = 0; s < 2; s++)
+            {
+                Vector3 a = s == 0 ? a0 : a1;
+                velocity[s] = ready && unseen < .10f ? Vector3.Lerp(velocity[s],
+                    Vector3.ClampMagnitude((a-feet[s])/Mathf.Max(.012f, dt), 3f), .5f) : Vector3.zero;
+                feet[s] = a; knees[s] = s == 0 ? k0 : k1;
+            }
+            ready = true; unseen = 0;
+        }
+    }
+
+    public sealed class LiveStepContext
+    {
+        float low, high, age, gap, leftStart, rightStart;
+        bool ready;
+        int lead = -1;
+        public int RecentLead => age <= .64f ? lead : -1;
+        public void Reset() { ready = false; lead = -1; age = gap = 0; }
+        public void Observe(float leftForward, float rightForward, bool seen, float dt)
+        {
+            age += dt;
+            if (!seen) { gap += dt; if (gap > .16f) ready = false; return; }
+            float d = leftForward - rightForward;
+            if (!ready) { low = high = d; leftStart = leftForward; rightStart = rightForward; ready = true; gap = 0; return; }
+            gap = 0;
+            low = Mathf.Min(d, Mathf.MoveTowards(low, d, dt * .22f));
+            high = Mathf.Max(d, Mathf.MoveTowards(high, d, dt * .22f));
+            leftStart = Mathf.Min(leftForward, Mathf.MoveTowards(leftStart,leftForward,dt*.20f));
+            rightStart = Mathf.Min(rightForward, Mathf.MoveTowards(rightStart,rightForward,dt*.20f));
+            if (leftForward-leftStart > .065f && d-low > .085f)
+            { lead = 0; age = 0; low = d; leftStart = leftForward; }
+            if (rightForward-rightStart > .065f && high-d > .085f)
+            { lead = 1; age = 0; high = d; rightStart = rightForward; }
+        }
+    }
+
+    public sealed class LiveSoleWitness
+    {
+        Vector2 previous;
+        long stamp = -1;
+        float quiet, moving;
+        public bool Planted { get; private set; }
+        public void Reset() { stamp = -1; quiet = moving = 0; Planted = false; }
+        public void Observe(Vector2 uv, long now, bool extendedBelowHip)
+        {
+            if (stamp == now) return;
+            float dt = (now-stamp)*.001f;
+            float distance = Vector2.Distance(uv,previous);
+            if (!extendedBelowHip || stamp < 0 || dt is <= 0 or > .19f || distance > .012f + .40f*dt)
+            { quiet = moving = 0; Planted = false; }
+            else if (distance > .004f + .115f*dt)
+            { quiet = 0; moving += dt; if (moving >= .115f) Planted = false; }
+            else { quiet += dt; moving = 0; if (quiet >= .11f) Planted = true; }
+            previous = uv; stamp = now;
+        }
+    }
+
+    public sealed class LiveArmIdentity
+    {
+        Vector3 left, right, leftSpeed, rightSpeed;
+        bool ready;
+        float lost;
+        int confirmations;
+        public bool Swapped { get; private set; }
+        public bool Pending { get; private set; }
+        public void Reset() { ready = Swapped = Pending = false; confirmations = 0; lost = 0; }
+        public bool ColourContinuous(Vector3 a, Vector3 b, float dt)
+        {
+            if (!ready || lost > .12f) return true;
+            Vector3 l = left+leftSpeed*dt, r = right+rightSpeed*dt;
+            return Vector3.Distance(a,l)+Vector3.Distance(b,r) <=
+                Vector3.Distance(a,r)+Vector3.Distance(b,l)+.19f;
+        }
+
+        // All points are torso-relative. A continuous crossing can change
+        // horizontal order without exchanging the anatomical trajectories.
+        public void Observe(Vector3 a, Vector3 b, bool observed, float dt,
+            Vector3 rgbLeft, Vector3 rgbRight, bool bothInColour)
+        {
+            Pending = false;
+            if (!observed) { lost += dt; confirmations = 0; if (lost > .28f) Reset(); return; }
+            Vector3 l = left + leftSpeed*dt, r = right + rightSpeed*dt;
+            float cost = ready ? Vector3.Distance(a,l)+Vector3.Distance(b,r) : 0;
+            float alternate = ready ? Vector3.Distance(a,r)+Vector3.Distance(b,l) : 0;
+            if (bothInColour)
+            {
+                cost += .75f * (Vector3.Distance(a,rgbLeft)+Vector3.Distance(b,rgbRight));
+                alternate += .75f * (Vector3.Distance(b,rgbLeft)+Vector3.Distance(a,rgbRight));
+            }
+            float margin = (Swapped ? alternate-cost : cost-alternate);
+            if (margin > .13f && (a-b).sqrMagnitude > .011f)
+            {
+                if (++confirmations < 2) { Pending = true; return; }
+                Swapped = !Swapped;
+            }
+            confirmations = 0;
+            if (Swapped) (a,b) = (b,a);
+            leftSpeed = ready && lost < .1f ? Vector3.Lerp(leftSpeed, Vector3.ClampMagnitude((a-left)/dt,3f), .45f) : Vector3.zero;
+            rightSpeed = ready && lost < .1f ? Vector3.Lerp(rightSpeed, Vector3.ClampMagnitude((b-right)/dt,3f), .45f) : Vector3.zero;
+            left = a; right = b; ready = true; lost = 0;
+        }
+    }
+
+    public static class LiveBodySurface
+    {
+        // Clearance is measured perpendicular to the axis of a bone capsule.
+        // For the opponent retain the near surface even when one sample jumps
+        // completely through the volume. A grazing trajectory keeps its tangent.
+        public static Vector3 Outside(Vector3 point, Vector3 a, Vector3 b, float radius,
+            Vector3 approach, bool nearSurface)
+        {
+            Vector3 axis = b-a;
+            float t = Mathf.Clamp01(Vector3.Dot(point-a,axis) / Mathf.Max(.000001f,axis.sqrMagnitude));
+            Vector3 center = a+t*axis, offset = point-center;
+            Vector3 normal = t is > 0 and < 1 ? Vector3.ProjectOnPlane(approach,axis) : approach;
+            if (normal.sqrMagnitude < .0001f) normal = Vector3.forward;
+            normal.Normalize();
+            float depth = Vector3.Dot(offset,normal);
+            Vector3 tangent = offset-normal*depth;
+            if (tangent.sqrMagnitude >= radius*radius) return point;
+            if (!nearSurface && offset.sqrMagnitude >= radius*radius) return point;
+            float shell = Mathf.Sqrt(Mathf.Max(0,radius*radius-tangent.sqrMagnitude));
+            return point + normal*Mathf.Max(0,shell-depth);
+        }
+    }
+
+    public static class LiveStanceKnee
+    {
+        // Let the measured knee bend in the hip/foot sagittal plane while the
+        // sole carries weight. The swing knee can still turn freely in a kick.
+        public static Vector3 Pole(Vector3 observed, Vector3 hipToAnkle, Vector3 toe,
+            Vector3 forward, float support)
+        {
+            if (support <= .01f) return observed;
+            Vector3 heading = Vector3.Slerp(forward, toe.sqrMagnitude > .001f ? toe.normalized : forward,.5f);
+            Vector3 plane = Vector3.ProjectOnPlane(heading,hipToAnkle);
+            Vector3 hint = Vector3.ProjectOnPlane(observed,hipToAnkle);
+            if (plane.sqrMagnitude < .002f) return observed;
+            plane.Normalize();
+            if (hint.sqrMagnitude < .001f) return plane;
+            Vector3 bounded = Vector3.RotateTowards(plane,hint.normalized,22f*Mathf.Deg2Rad,0);
+            return Vector3.Slerp(hint.normalized,bounded,Mathf.Clamp01(support));
+        }
+    }
+
+    public sealed class LiveColourReach
+    {
+        Vector3 start;
+        long previous = -1, armed, lastAction;
+        public void Reset() { previous = -1; armed = lastAction = -10000; }
+        // One update per optical exposure. Repeated copies in a hand packet do
+        // not add confirmation. A vertical reach or two outstretched arms do
+        // not satisfy the shoulder-relative direction and extension tests.
+        public LiveMove Observe(Vector3 ray, long stamp)
+        {
+            if (stamp == previous) return LiveMove.None;
+            if (previous < 0 || stamp-previous is > 180 or <= 0) { armed = -10000; start = ray; }
+            previous = stamp;
+            Vector3 travel = ray-start;
+            bool forward = travel.z > .23f && ray.z > .46f && ray.z >= Mathf.Abs(ray.x)*.60f;
+            bool sweep = -travel.x > .38f && start.x > .19f && ray.z > .30f;
+            if (stamp-armed is >= 55 and <= 320 && stamp-lastAction > 410 &&
+                ray.y is > -.52f and < .44f && ray.magnitude > .72f && (forward || sweep) &&
+                (ray.magnitude-start.magnitude > .115f || sweep) && Mathf.Abs(travel.y) < .53f)
+            {
+                lastAction = stamp; armed = -10000;
+                return sweep && !forward ? LiveMove.Hook : LiveMove.Straight;
+            }
+            if (ray.magnitude < .79f && ray.y > -.68f &&
+                (stamp-armed > 320 || ray.magnitude < start.magnitude + .015f))
+            { start = ray; armed = stamp; }
+            return LiveMove.None;
+        }
+    }
 
     // A fist moving towards a pinhole camera grows along both palm axes.
     // Normalize out torso movement, and refuse a shape change along only one

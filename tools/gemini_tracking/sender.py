@@ -39,6 +39,7 @@ def body_packet(
         "sourceFrame": int(source_frame),
         "timestampMs": int(timestamp_ms),
         "simulated": False,
+        "jointSides": "anatomical",
         "units": "mm",
         "bodies": [
             {

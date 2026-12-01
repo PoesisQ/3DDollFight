@@ -29,6 +29,7 @@ namespace DollFight
         public int Serial { get; private set; }
         public int Side => clip?.side ?? -1;
         public bool IsKick => clip?.move == nameof(LiveMove.FrontKick) || clip?.move == nameof(LiveMove.SideKick);
+        public bool IsStep => clip?.move == nameof(LiveMove.StepStraight);
         public bool ActiveWindow { get; private set; }
         public float Weight { get; private set; }
         public float Extension { get; private set; }
@@ -126,6 +127,7 @@ namespace DollFight
                 nameof(LiveMove.Hook) => "摆拳", nameof(LiveMove.FrontKick) => "前踢",
                 nameof(LiveMove.SideKick) => "侧踹", _ => "直拳"
             });
+            if (IsStep) Name = (action.side == 1 ? "左脚上步·" : "右脚上步·") + Name;
         }
 
         // Live pose is laid down first. The blend weight and its derivative
@@ -167,7 +169,7 @@ namespace DollFight
                 if (i is 7 or 10) continue; // The final forearm and live palm solve own the wrists.
                 float mask = i switch { 3 or 4 => .32f, 0 or 1 or 2 => .86f, _ => 1f };
                 if (i >= 11)
-                    mask = IsKick && (i < 15 ? 0 : 1) == Side ? 1f : .56f;
+                    mask = IsKick && (i < 15 ? 0 : 1) == Side ? 1f : IsStep ? .82f : .56f;
                 // Recover the small proximal lead that live endpoint IK tends
                 // to erase. The observed wrist or ankle retains its own clock.
                 float lead = i == 0 ? .030f : i == 1 ? .020f : i == 2 ? .010f : 0;

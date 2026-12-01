@@ -36,6 +36,7 @@ def several_bodies(bodies: list[dict], session: str = "s") -> bytes:
             "version": 1,
             "session": session,
             "sequence": 1,
+            "jointSides": "anatomical",
             "sourceFrame": 1,
             "timestampMs": 10,
             "simulated": False,
@@ -87,6 +88,7 @@ def body_packet(
         "version": 1,
         "session": "s",
         "sequence": 3,
+        "jointSides": "anatomical",
         "sourceFrame": 3,
         "timestampMs": 10,
         "simulated": False,
@@ -114,6 +116,33 @@ class BodyFeedTests(unittest.TestCase):
     def test_reads_wrist_positions(self):
         self.assertTrue(self.send(body_packet()))
         self.assertEqual(self.feed.hand("Left")[0], -230.0)
+        self.assertEqual(self.feed.hand("Right")[0], 230.0)
+
+    def test_native_labels_and_old_recordings_map_once_at_ingress(self):
+        for sender in (None, "astraSdk"):
+            packet = json.loads(body_packet())
+            if sender is None:
+                del packet["jointSides"]
+            else:
+                packet["jointSides"] = sender
+            self.send(json.dumps(packet).encode())
+            self.assertEqual(self.feed.hand("Right")[0], -230.0)
+            self.assertEqual(self.feed.screens()[4], (307.0, 107.0))
+            self.send(json.dumps(self.feed.frame).encode())
+            self.assertEqual(self.feed.hand("Right")[0], -230.0)
+
+    def test_native_conversion_skips_empty_body_slots(self):
+        packet = json.loads(body_packet())
+        del packet["jointSides"]
+        packet["bodies"].insert(0, None)
+        self.assertTrue(self.send(json.dumps(packet).encode()))
+        self.assertEqual(self.feed.hand("Right")[0], -230.0)
+
+    def test_simulation_keeps_anatomical_labels_even_with_projection(self):
+        packet = json.loads(body_packet())
+        del packet["jointSides"]
+        packet["simulated"] = True
+        self.send(json.dumps(packet).encode())
         self.assertEqual(self.feed.hand("Right")[0], 230.0)
 
     def test_ignores_untracked_bodies(self):

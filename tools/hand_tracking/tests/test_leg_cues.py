@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from leg_cues import leg_cue  # noqa: E402
+from leg_cues import body_cues, leg_cue  # noqa: E402
 
 
 class LegCueTests(unittest.TestCase):
@@ -25,6 +25,14 @@ class LegCueTests(unittest.TestCase):
 
     def cue(self, shoulders):
         return leg_cue(self.uv, self.world, self.q, shoulders, 37, 1000)
+
+    def test_optical_pose_uses_anatomical_shoulders_and_masks_individual_offscreen_joints(self):
+        shoulders = self.uv[[11, 12]]
+        self.uv[15, 1] = -0.10
+        result = body_cues(self.uv, self.world, self.q, shoulders, 37, 1000)
+        self.assertEqual(result["pose"]["score"][4:6], [0, 1])
+        self.assertEqual(result["pose"]["ankleUV"], self.uv[[27, 28]].flatten().tolist())
+        self.assertIsNone(body_cues(self.uv, self.world, self.q, shoulders[::-1], 37, 1000))
 
     def test_raised_leg_uses_the_depth_skeletons_side_labels(self):
         shoulders = self.uv[[11, 12]]

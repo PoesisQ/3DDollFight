@@ -146,6 +146,30 @@ namespace AstraUnity
         static bool Unit(float[] v) => v?.Length == 3 && new Vector3(v[0],v[1],v[2]).sqrMagnitude is > .96f and < 1.04f;
     }
 
+    [Serializable]
+    public sealed class ColourPose
+    {
+        public int bodyId;
+        public long capturedMs;
+        // Left/right pairs: shoulder, elbow, wrist, hip, knee, ankle.
+        public float[] points, score, ankleUV;
+
+        public bool Matches(int person, long packetMs, double age)
+        {
+            return person == bodyId && person > 0 && capturedMs >= 0 && capturedMs <= packetMs &&
+                age + (packetMs - capturedMs) * .001 < .18 && points?.Length == 36 && score?.Length == 12;
+        }
+
+        public bool TryVector(int from, int to, float threshold, out Vector3 ray)
+        {
+            ray = default;
+            if (!(score[from] >= threshold && score[to] >= threshold)) return false;
+            int a = from * 3, b = to * 3;
+            ray = new Vector3(points[b] - points[a], points[b+1] - points[a+1], points[b+2] - points[a+2]);
+            return ray.sqrMagnitude is > .0004f and < 1.5f;
+        }
+    }
+
     /// <summary>
     /// Hand payload kept deliberately separate from the 19 joint body frame, as
     /// required by docs/contracts.md: fingers extend through a new versioned
@@ -160,6 +184,32 @@ namespace AstraUnity
         public long timestampMs;
         public HandEntry[] hands;
         public ColourLeg leg;
+        public ColourPose pose;
+        public string jointSides;
+
+        public void NormalizeLegacySides(SkeletonFrame frame, SkeletonBody body)
+        {
+            if (!string.IsNullOrEmpty(jointSides) || !frame.ConvertedAstraSides) return;
+            jointSides = "anatomical";
+            if (leg != null && leg.side is 0 or 1) leg.side = 1 - leg.side;
+            if (hands.Length == 1)
+            {
+                var h = hands[0];
+                var l = body.Joint(JointType.LeftWrist);
+                var r = body.Joint(JointType.RightWrist);
+                if (h.HasWrist && l?.status == 2 && r?.status == 2)
+                {
+                    float dl = Vector3.Distance(h.Wrist, l.position), dr = Vector3.Distance(h.Wrist, r.position);
+                    if (Mathf.Min(dl, dr) < 170 && Mathf.Abs(dl-dr) > 85)
+                    { h.side = dl < dr ? "Left" : "Right"; return; }
+                }
+                // Historical single palm labels were supplied by the hand
+                // detector when the body could not disambiguate them.
+                h.stale = true;
+                return;
+            }
+            foreach (var h in hands) h.side = h.IsLeft ? "Right" : "Left";
+        }
 
         public bool IsValid()
         {

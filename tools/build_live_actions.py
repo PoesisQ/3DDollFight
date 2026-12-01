@@ -66,6 +66,23 @@ def main():
     # A bent elbow with inward wrist travel in CMU 14_01 at each selected
     # instant. These are authored hook-like excerpts, not dataset labels.
     p, q = normalized_clip("cmu_boxing")
+    # Separate performances in 14_01. Over the preceding 17 frames the
+    # opposite shoe advances 0.38 / 0.48 m along the extended wrist's heading.
+    for side, peak in enumerate((5.07, 18.07)):
+        clips.append(
+            bake(
+                "StepStraight",
+                side,
+                p,
+                q,
+                peak - 0.43,
+                peak - 0.065,
+                peak + 0.055,
+                peak + 0.32,
+                "CMU 14_01 / opposite-foot step",
+                0,
+            )
+        )
     for side, peak in enumerate((19.85, 6.73)):
         clips.append(
             bake(

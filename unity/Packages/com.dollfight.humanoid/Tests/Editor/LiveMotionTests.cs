@@ -8,11 +8,103 @@ namespace DollFight.Tests
         const float Sample = 1f / 30f;
 
         [Test]
+        public void ARealCrossoverAndAnSdkLegSwapHaveDifferentContinuity()
+        {
+            var pair = new LiveLegIdentity();
+            for (int i = 0; i <= 24; i++)
+            {
+                float x = Mathf.Lerp(-.16f, .15f, i / 24f);
+                Vector3 a = new Vector3(x,-.76f,.15f), b = new Vector3(-x,-.76f,-.13f);
+                bool swapped = i is >= 10 and < 18;
+                Vector3 x0 = swapped ? b : a, x1 = swapped ? a : b;
+                pair.Observe(x0*.58f,x0,x1*.58f,x1,Vector3.left*.13f,Vector3.right*.13f,
+                    true,Sample,default,false);
+                Assert.That(pair.Swapped,Is.EqualTo(swapped), "frame " + i);
+            }
+        }
+
+        [Test]
+        public void FootLeadIsRelativeToTheOtherFootAndExpires()
+        {
+            var steps = new LiveStepContext();
+            for (int i=0;i<10;i++) steps.Observe(i*.024f,i*.024f,true,Sample);
+            Assert.That(steps.RecentLead,Is.EqualTo(-1));
+            for (int i=0;i<10;i++) steps.Observe(.24f+i*.023f,.24f,true,Sample);
+            Assert.That(steps.RecentLead,Is.EqualTo(0));
+            for (int i=0;i<20;i++) steps.Observe(0,0,false,Sample);
+            Assert.That(steps.RecentLead,Is.EqualTo(-1));
+        }
+
+        [Test]
+        public void ColourArmNeedsDistinctExposuresAndDirectedExtension()
+        {
+            var cue = new LiveColourReach(); cue.Reset();
+            var compact = new Vector3(.12f,-.2f,.38f);
+            Assert.That(cue.Observe(compact,1000),Is.EqualTo(LiveMove.None));
+            Assert.That(cue.Observe(Vector3.forward*.91f,1000),Is.EqualTo(LiveMove.None));
+            Assert.That(cue.Observe(Vector3.forward*.91f,1070),Is.EqualTo(LiveMove.Straight));
+            cue.Reset(); cue.Observe(compact,2000);
+            Assert.That(cue.Observe(new Vector3(.1f,.83f,.13f),2070),Is.EqualTo(LiveMove.None));
+        }
+
+        [Test]
+        public void StationaryShoeNeedsFreshExposuresBelowHip()
+        {
+            var sole = new LiveSoleWitness(); var uv = new Vector2(.65f,.79f);
+            for (int i=0;i<9;i++) sole.Observe(uv,1000,true);
+            Assert.That(sole.Planted,Is.False);
+            sole.Observe(uv,1067,true); sole.Observe(uv,1134,true);
+            Assert.That(sole.Planted,Is.True);
+            sole.Observe(uv+Vector2.up*.045f,1201,true);
+            Assert.That(sole.Planted,Is.False);
+            for (int i=0;i<6;i++) sole.Observe(uv,1300+67*i,false);
+            Assert.That(sole.Planted,Is.False);
+        }
+
+        [Test]
+        public void OneSwappedArmFrameCannotHandOneWristToTheOtherSide()
+        {
+            var pair=new LiveArmIdentity();
+            Vector3 l=new Vector3(.12f,.22f,-.31f),r=new Vector3(-.04f,-.05f,-.19f);
+            pair.Observe(l,r,true,Sample,l,r,true);
+            pair.Observe(r,l,true,Sample,l,r,true);
+            Assert.That(pair.Pending,Is.True);
+            Assert.That(pair.Swapped,Is.False);
+            pair.Observe(l,r,true,Sample,l,r,true);
+            Assert.That(pair.Pending,Is.False);
+            Assert.That(pair.ColourContinuous(r,l,Sample),Is.False);
+            for(int i=0;i<2;i++) pair.Observe(r,l,true,Sample,l,r,true);
+            Assert.That(pair.Swapped,Is.True);
+        }
+
+        [Test]
+        public void GloveStopsAtNearSurfaceAndKeepsItsGrazingDirection()
+        {
+            Vector3 a=Vector3.zero,b=Vector3.up,approach=Vector3.back;
+            var tip=new Vector3(.06f,.6f,.27f);
+            var visible=LiveBodySurface.Outside(tip,a,b,.18f,approach,true);
+            Assert.That(visible.x,Is.EqualTo(tip.x).Within(.0001f));
+            Assert.That(visible.z,Is.LessThan(-.16f));
+            Assert.That(Vector3.Distance(visible,Vector3.up*.6f),Is.EqualTo(.18f).Within(.0001f));
+            var bystander=new Vector3(.25f,.6f,.15f);
+            Assert.That(LiveBodySurface.Outside(bystander,a,b,.18f,approach,true),Is.EqualTo(bystander));
+        }
+
+        [Test]
         public void LegSpanPreservesTheHumanBendOnDifferentAvatarProportions()
         {
             Assert.That(LiveBalance.LegSpan(Vector3.down, Vector3.down, .45f, .35f), Is.EqualTo(.80f).Within(.001f));
             Assert.That(LiveBalance.LegSpan(Vector3.down, Vector3.forward, .45f, .35f),
                 Is.EqualTo(Mathf.Sqrt(.45f * .45f + .35f * .35f)).Within(.001f));
+        }
+
+        [Test]
+        public void BearingKneeCannotFoldInwardWhileSwingStillFollowsTheActor()
+        {
+            var hint = Vector3.left;
+            var loaded = LiveStanceKnee.Pole(hint,Vector3.down,Vector3.forward,Vector3.forward,1);
+            Assert.That(Vector3.Angle(loaded,Vector3.forward),Is.LessThan(22.1f));
+            Assert.That(LiveStanceKnee.Pole(hint,Vector3.down,Vector3.forward,Vector3.forward,0),Is.EqualTo(hint));
         }
 
         [Test]

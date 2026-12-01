@@ -925,6 +925,37 @@ class SideAssignmentTests(unittest.TestCase):
     one to fall back to its bind pose.
     """
 
+    def test_crossed_and_occluded_palms_use_anatomical_anchors(self):
+        from run import AnatomicalHands
+
+        left = {"side": "Right", "screen": np.tile([0.40, 0.32], (21, 1))}
+        right = {"side": "Right", "screen": np.tile([0.62, 0.52], (21, 1))}
+        anchors = {16: (256, 154), 17: (397, 250)}
+        solver = AnatomicalHands()
+        result = solver.pair([right, left], anchors, (640, 480), None, 1.0)
+        self.assertEqual([h["side"] for h in result], ["Right", "Left"])
+        self.assertEqual(solver.pair([left], anchors, (640, 480), None, 1.07)[0]["side"], "Left")
+        left["screen"][:] = [0.50, 0.42]
+        self.assertEqual(
+            solver.pair([left], {16: (320, 202), 17: (320, 202)}, (640, 480), None, 1.6), []
+        )
+
+    def test_missing_observation_interrupts_confirmation_of_a_side_change(self):
+        from run import AnatomicalHands
+
+        hands = [
+            {"side": side, "screen": np.tile([x, 0.5], (21, 1))}
+            for side, x in (("Left", 0.40), ("Right", 0.60))
+        ]
+        size = (640, 480)
+        solver = AnatomicalHands()
+        standing = {16: (256, 240), 17: (384, 240)}
+        self.assertEqual(len(solver.pair(hands, standing, size, None, 1.0)), 2)
+        crossed = {16: (384, 240), 4: (384, 240), 17: (256, 240), 7: (256, 240)}
+        self.assertEqual(solver.pair(hands, crossed, size, None, 1.07), [])
+        self.assertEqual(solver.pair([], crossed, size, None, 1.10), [])
+        self.assertEqual(solver.pair(hands, crossed, size, None, 1.17), [])
+
     def test_two_hands_with_one_label_are_split_by_where_they_are(self):
         """Both hands labelled Right is a tenth of the thumbs-up recording.
 

@@ -129,7 +129,7 @@ def hand_entry(
 
 
 def encode(
-    session: str, sequence: int, timestamp_ms: int, hands: Iterable[Mapping], leg=None
+    session: str, sequence: int, timestamp_ms: int, hands: Iterable[Mapping], leg=None, pose=None
 ) -> bytes:
     message = {
         "version": VERSION,
@@ -137,7 +137,10 @@ def encode(
         "sequence": int(sequence),
         "timestampMs": int(timestamp_ms),
         "hands": list(hands),
+        "jointSides": "anatomical",
     }
     if leg is not None:
         message["leg"] = leg
+    if pose is not None:
+        message["pose"] = pose
     return json.dumps(message, separators=(",", ":")).encode("utf-8")

@@ -39,6 +39,8 @@ def recorded(path, slot):
                 for row in rows
             ]
             packet = body_packet("astra-recording", 0, [], set(), False)
+            packet["jointSides"] = rows[0].get("jointSides") or "astraSdk"
+            packet["simulated"] = False
             if any(j["status"] for j in joints):
                 packet["bodies"] = [dict(id=int(rows[0]["id"]), status=2, joints=joints)]
             yield elapsed, 7001 + slot, packet
@@ -54,6 +56,61 @@ def optical_points(p):
         line = mapped[wrist] - mapped[elbow]
         mapped[hand] += line / max(0.001, np.linalg.norm(line)) * 0.065
     return mapped
+
+
+def compound_check():
+    """Repeat two measured performances, then blank the body and try footwork alone."""
+    boxing, _ = normalized_clip("cmu_boxing")
+    packets = []
+    # P1 uses a different right-handed performance from the runtime clip.
+    # The left wrist stays compact while the left shoe passes the right one.
+    for slot, peak in enumerate((21.73, 5.07)):
+        side = 1 - slot
+        i = round(peak * FPS)
+        ray = boxing[i, 7 + 3 * side] - boxing[i, 5 + 3 * side]
+        ray[1] = 0
+        forward = ray / np.linalg.norm(ray)
+        right = np.cross([0, 1, 0], forward)
+        begin = i - 34
+        origin = boxing[begin, 0].copy()
+        source = boxing[begin : i + 21].copy()
+        # Camera X points to the image right, Z away from its lens. Use one
+        # fixed camera basis and one metric origin for the complete take.
+        source -= origin
+        source = source @ np.stack((right, [0, 1, 0], -forward), axis=1)
+        source += [0, 0, 2.4]
+        tpose = np.asarray(points(0, slot)[0]) * [-1, 1, 1]
+
+        def mapped(p):
+            a = p[[4, 2, 5, 6, 7, 8, 9, 10, 1, 0, 11, 12, 13, 15, 16, 17, 7, 10, 3]].copy()
+            a[1] = (p[5] + p[8]) * 0.5
+            for palm, elbow, wrist in ((4, 3, 16), (7, 6, 17)):
+                v = a[wrist] - a[elbow]
+                a[palm] += v / max(0.001, np.linalg.norm(v)) * 0.065
+            return a
+
+        for n in range(15 * FPS):
+            t = n / FPS
+            cycle = 0 if t < 5 else 1 if t < 10 else 2
+            phase = t - 5 * cycle
+            sample = min(len(source) - 1, max(0, round((phase - 2.4) * FPS)))
+            body = mapped(source[sample])
+            blend = np.clip((phase - 1.45) / 0.5, 0, 1)
+            if cycle == 2:
+                rest = mapped(source[0])
+                for shoulder, elbow, palm, wrist in ((2, 3, 4, 16), (5, 6, 7, 17)):
+                    body[[elbow, palm, wrist]] = (
+                        body[shoulder] + rest[[elbow, palm, wrist]] - rest[shoulder]
+                    )
+            body = tpose + (body - tpose) * (blend * blend * (3 - 2 * blend))
+            visible = phase < 4.45
+            joints = set()
+            if cycle == 1 and 3.37 <= phase <= 3.77:
+                joints.add(3 + side * 3)  # omit the striking elbow, keep measured wrist evidence
+            packet = body_packet("cmu-step-review", n, body, joints, visible)
+            packet["jointSides"] = "anatomical"
+            packets.append((t, 7001 + slot, json.dumps(packet, separators=(",", ":")).encode()))
+    return sorted(packets, key=lambda e: e[0])
 
 
 def schedule(traces):
@@ -98,15 +155,24 @@ def schedule(traces):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--session", type=Path, help="Replay a dual-camera Record Motion Session directory"
+    )
+    mode.add_argument(
+        "--step-check",
+        action="store_true",
+        help="15 s CMU left/right step, elbow loss, and footwork-only control",
     )
     for slot in (1, 2):
         parser.add_argument(
             f"--p{slot}", type=Path, default=ROOT / f"tools/hand_tracking/P{slot}-joints.csv"
         )
     args = parser.parse_args()
-    packets = session_packets(args.session) if args.session else schedule([args.p1, args.p2])
+    if args.step_check:
+        packets = compound_check()
+    else:
+        packets = session_packets(args.session) if args.session else schedule([args.p1, args.p2])
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
         start = time.perf_counter()
         for t, port, payload in packets:

@@ -91,6 +91,7 @@ namespace DollFight
         readonly bool[] liveSlots = new bool[2];
         readonly Vector3[] liveHomes = new Vector3[2];
         public LiveDuel CameraDuel { get; private set; }
+        public event Action ResolveLiveContacts;
         public Camera MainCamera { get; private set; }
         /// <summary>
         /// The two layered cameras that composite one player's view.
@@ -313,8 +314,10 @@ namespace DollFight
             seekPending = false;
             if (jumped) hud.Reset(CurrentFrame);
             for (int i = 0; i < 2; i++)
-            {
                 if (!liveSlots[i]) Actors[i].Apply(time);
+            if (CameraDuel != null) ResolveLiveContacts?.Invoke();
+            for (int i = 0; i < 2; i++)
+            {
                 cloth[i]?.UpdateGuide();
                 if (jumped) { Actors[i].ResetSecondary(); cloth[i]?.ResetSimulation(); }
                 Actors[i].ProcessSecondary();

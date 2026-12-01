@@ -58,6 +58,7 @@ namespace AstraUnity
         public int CalibratedBodyId { get; private set; }
         private string calibratedSession;
         private DollFightDemo game;
+        private DollFightDemo contactGame;
         private HumanoidReplay actor;
         private readonly Quaternion[] bindRotations = new Quaternion[19];
         // Toe bone relative to its foot, as the model was built. The shoe is one
@@ -1015,6 +1016,12 @@ namespace AstraUnity
                 game = FindFirstObjectByType<DollFightDemo>();
             }
             if (game == null || !game.Ready || receiver == null || game.Actors?[Slot] == null) return;
+            if (contactGame != game)
+            {
+                if (contactGame != null) contactGame.ResolveLiveContacts -= FinishLiveContacts;
+                contactGame = game;
+                contactGame.ResolveLiveContacts += FinishLiveContacts;
+            }
             game.SetCameraDriver(Slot, true);
             if (actor != game.Actors[Slot])
             {
@@ -1025,6 +1032,7 @@ namespace AstraUnity
                 initialHip = actor.Bones[0].position;
                 initialAnkleY = Mathf.Min(actor.Bones[13].position.y, actor.Bones[17].position.y);
                 ResetStablePose();
+                hasRenderedPose = trackingHeld = false;
                 PlantClipFeet();
             }
             if (game.SelectionOpen) return;
@@ -1037,14 +1045,20 @@ namespace AstraUnity
             float now = Time.unscaledTime;
             var frame = receiver.IsReceiving ? receiver.LatestFrame : null;
             var body = frame?.bodies.Length > 0 ? frame.bodies[0] : null;
-            if (body == null)
+            if (body == null || receiver.AgeSeconds > .16 || body.Joint(JointType.BaseSpine)?.status < 1 ||
+                body.Joint(JointType.ShoulderSpine)?.status < 1)
             {
+                HoldTracking();
                 if (now - lastBodySeenAt > .7f) bodySeenSince = -1;
                 status = hasStablePose ? "Tracking interrupted; holding the last stable pose" : "Waiting for tracked person";
                 return;
             }
 
+            if (handReceiver != null && handReceiver.IsReceiving)
+                handReceiver.LatestFrame?.NormalizeLegacySides(frame, body);
             bool sameBody = body.id == CalibratedBodyId;
+            if (Calibrated && (!sameBody || calibratedSession != frame.session) && !trackingHeld) HoldTracking();
+            if (trackingHeld && !ReturnOfBody(frame, body, now)) return;
             if (Calibrated && (!sameBody || calibratedSession != frame.session || now - lastBodySeenAt > .65f))
             {
                 Vector3 hip = Measure(body, JointType.BaseSpine, out int quality);
@@ -1182,6 +1196,10 @@ namespace AstraUnity
             liveFacing = Quaternion.identity;
             sensorToModel = Quaternion.LookRotation(modelDepth, Vector3.up) *
                             Quaternion.Inverse(Quaternion.LookRotation(sourceDepth, Vector3.up));
+            // A person facing the lens has anatomical right towards camera
+            // left. Depth still increases away from the lens after relabelling.
+            if (Vector3.Dot(sourceDepth, stationDepth) < 0)
+                sourceDepth = -sourceDepth;
             for (int i = 0; i < segments.GetLength(0); i++)
             {
                 int bone = segments[i,0]; Vector3 v;
@@ -1210,38 +1228,11 @@ namespace AstraUnity
 
         Vector3 MapSensorOffset(Vector3 offset)
         {
-            // Two senders, two conventions, and they are not the same one.
-            //
-            // The hand sender builds its axes in the *camera* frame and converts
-            // them on the way out (`run.py: WIRE_TO_UNITY`), which was measured
-            // against the avatar's own knuckle frame and lands on 0 degrees. The
-            // body skeleton does not: it is the Astra SDK's joint positions passed
-            // through untouched (`axisSigns` is 1,1,1), and that frame is the
-            // sensor's, not Unity's.
-            //
-            // Which is why this map and `sensorToModel` are allowed to disagree
-            // about depth. `sensorToModel` is the rotation that carries the
-            // *hand*'s frame onto the model's; taking it for the body as well
-            // (the 2026-11-11 15:20 commit) sends the arms behind the torso the
-            // moment they reach forward, and reads on the 16:07 recording as "the
-            // hand runs backwards and the arms fold in when I open them". The
-            // torso and the hips barely move in depth in a standing session,
-            // which is why only the arms showed it.
-            //
-            // So the body keeps its own map: right onto right, up onto up, and
-            // the sensor's depth onto the model's *reversed*. Written as a
-            // matrix that is a reflection (determinant minus one) - and it has to
-            // be, because the two frames are mirror images of each other for the
-            // body channel. A reflection maps directions correctly but would
-            // mirror anything with a handedness, which is exactly why the palm
-            // basis must not come through here.
-            //
-            // `flipArmDepth` exists because this is the kind of claim that is
-            // cheaper to settle on the real camera than in a comment: press it
-            // while reaching forward and the panel records which way was right.
-            if (flipArmDepth) return sensorToModel * offset;
+            // Body offsets have two independently calibrated axes. Player-right
+            // maps to rig-right. Moving towards the lens maps towards the rival.
+            // Palm bases are rotations and use sensorToModel separately.
             return modelRight * Vector3.Dot(offset, sourceRight) +
-                   Vector3.up * offset.y - modelDepth * Vector3.Dot(offset, sourceDepth);
+                   Vector3.up * offset.y + modelDepth * (flipArmDepth ? 1 : -1) * Vector3.Dot(offset, sourceDepth);
         }
 
         bool DirectionToOpponent(Vector3 position, out Vector3 direction)
@@ -1438,7 +1429,19 @@ namespace AstraUnity
         void LateUpdate()
         {
             if (game == null || actor == null || game.SelectionOpen) return;
-            if (hasStablePose) RenderStablePose(Time.unscaledTime);
+            if (hasRenderedPose && (trackingHeld || !Calibrated))
+            {
+                RestoreHeldPose(0);
+                game.CameraDuel?.SetTracking(Slot, false);
+            }
+            else if (hasStablePose)
+            {
+                float now = Time.unscaledTime;
+                RenderStablePose(now);
+                if (hasRenderedPose && now < blendUntil)
+                    RestoreHeldPose(Mathf.SmoothStep(0, 1, 1 - (blendUntil-now)/ReturnBlend));
+                else if (game.CameraDuel == null) SaveRenderedPose();
+            }
             else
             {
                 game.CameraDuel?.SetTracking(Slot, false);
@@ -2191,7 +2194,12 @@ namespace AstraUnity
         // Exiting Play mode must not leave the bridge this panel started running:
         // an orphan bridge used to keep the UDP ports pinned after the editor was
         // gone, which made every later Play fail to bind.
-        void OnDisable() { if (live[Slot] == this) { StopSender(); StopPipeline(); } }
+        void OnDisable()
+        {
+            if (contactGame != null) contactGame.ResolveLiveContacts -= FinishLiveContacts;
+            contactGame = null;
+            if (live[Slot] == this) { StopSender(); StopPipeline(); }
+        }
 
         void OnApplicationQuit() { StopSender(); StopPipeline(); }
     }

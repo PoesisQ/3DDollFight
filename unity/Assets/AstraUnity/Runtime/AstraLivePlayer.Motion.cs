@@ -17,11 +17,11 @@ namespace AstraUnity
         {
             public readonly LiveFootPlant contact = new LiveFootPlant();
             public Vector3 sourceHome, modelHome, lastMeasured, target, bend, stepDirection;
-            public Vector3 stepFrom, stepTo, toeOffset;
+            public Vector3 stepFrom, stepTo, toeOffset, solvedPole;
             public Quaternion facing;
             public bool hadSample;
             public float lift, reach, upperLength, lowerLength, legSpan, lastSeen, stepTime, regain, roll, pivot;
-            public float swingSpan;
+            public float swingSpan, quietFoot;
             public int swingSerial = -1;
             public bool measuredBend;
             public bool hidden, stepping;
@@ -71,6 +71,77 @@ namespace AstraUnity
         int previousColourSide, colourIntent;
         readonly float[] lastKickAt = new float[2];
         int sampledStrike = -1, publishedStrike = -1;
+        const float ReturnBlend = .18f;
+        readonly Quaternion[] heldRotations = new Quaternion[19];
+        Vector3 heldRoot, returnHip;
+        bool hasRenderedPose, trackingHeld;
+        float blendUntil;
+        int returnId, returnCount;
+        long returnSeq;
+        string returnSession;
+        ColourPose colourPose;
+        Vector3 balanceOffset;
+        float crossTime;
+        readonly LiveLegIdentity legIdentity = new LiveLegIdentity();
+        readonly LiveArmIdentity armIdentity = new LiveArmIdentity();
+        readonly LiveSoleWitness[] soleWitness = { new LiveSoleWitness(), new LiveSoleWitness() };
+        readonly float[] soleMissing = new float[2];
+        readonly LiveStepContext footwork = new LiveStepContext();
+        readonly bool[] opticalArm = new bool[2];
+        readonly Vector3[] opticalRay = new Vector3[2];
+        readonly LiveColourReach[] colourReach = { new LiveColourReach(), new LiveColourReach() };
+        readonly LiveMove[] armMove = new LiveMove[2];
+        readonly float[] sampledReach = new float[2], lastArmAction = { -100, -100 };
+
+        void SaveRenderedPose()
+        {
+            var b = actor.Bones;
+            heldRoot = b[0].position;
+            for (int i = 0; i < heldRotations.Length; i++) heldRotations[i] = b[i].localRotation;
+            hasRenderedPose = true;
+        }
+
+        void RestoreHeldPose(float liveWeight)
+        {
+            var b = actor.Bones;
+            b[0].position = Vector3.Lerp(heldRoot, b[0].position, liveWeight);
+            for (int i = 0; i < heldRotations.Length; i++)
+                b[i].localRotation = Quaternion.Slerp(heldRotations[i], b[i].localRotation, liveWeight);
+        }
+
+        void HoldTracking()
+        {
+            returnCount = 0;
+            if (!hasRenderedPose || trackingHeld) return;
+            if (Time.unscaledTime < blendUntil) SaveRenderedPose();
+            trackingHeld = true;
+            movePlayer.Reset();
+            legIdentity.Reset();
+            armIdentity.Reset();
+            footwork.Reset();
+            for (int s = 0; s < 2; s++)
+            {
+                armIntent[s].Reset(); legIntent[s].Reset(); colourReach[s].Reset();
+                soleWitness[s].Reset();
+                palmDepth[s].Reset(); grip[s] = -1; lastWristAt[s] = -100;
+            }
+        }
+
+        bool ReturnOfBody(SkeletonFrame frame, SkeletonBody body, float now)
+        {
+            var pelvis = Measure(body, JointType.BaseSpine, out int q);
+            if (q != 2) { returnCount = 0; return false; }
+            if (returnCount != 0 && (returnSession != frame.session || returnId != body.id ||
+                Vector3.Distance(pelvis, returnHip) > .14f)) returnCount = 0;
+            if (returnCount == 0 || frame.sequence != returnSeq)
+            {
+                returnCount++;
+                returnId = body.id; returnSession = frame.session; returnSeq = frame.sequence; returnHip = pelvis;
+            }
+            if (returnCount < 3) return false;
+            trackingHeld = false; blendUntil = now + ReturnBlend;
+            return true;
+        }
 
         static LiveJointFilter[] CreateFilters()
         {
@@ -107,8 +178,14 @@ namespace AstraUnity
             sampleSession = null;
             lastSampleAt = lastRenderStateAt = -100;
             sampledStrike = publishedStrike = -1;
+            legIdentity.Reset(); footwork.Reset();
+            armIdentity.Reset();
+            crossTime = 0; balanceOffset = Vector3.zero;
             for (int i = 0; i < 2; i++)
             {
+                colourReach[i].Reset();
+                soleWitness[i].Reset();
+                lastArmAction[i] = -100;
                 armIntent[i].Reset();
                 legIntent[i].Reset();
                 palmDepth[i].Reset();
@@ -178,6 +255,7 @@ namespace AstraUnity
                 support.lastSeen = support.hadSample ? Time.unscaledTime : -100f;
                 support.hidden = support.stepping = false;
                 support.stepTime = support.regain = support.roll = support.pivot = 0;
+                support.quietFoot = 0;
                 support.bend = modelDepth;
                 support.facing = Quaternion.identity;
                 support.stepDirection = Vector3.zero;
@@ -272,6 +350,7 @@ namespace AstraUnity
             sampleSession = frame.session;
             lastSampleAt = now;
 
+            PrepareColourAndLegs(body, dt);
             SampleColourLeg(body, dt);
             for (int side = 0; side < 2; side++)
             {
@@ -298,7 +377,7 @@ namespace AstraUnity
                     if (q < 2 || reach > sourceArmLength[side] * 1.32f)
                     {
                         if (shoulderQ == 0 && Joint(Shoulders[side]).Initialized) shoulder = Point(Shoulders[side]);
-                        Vector3 palm = Measure(body, Palms[side], out int palmQuality);
+                        Vector3 palm = LegObservation(body, Palms[side], out int palmQuality);
                         Vector3 armDirection = palm - shoulder;
                         if (handReady && handConfidence >= .70f) { point = proxy; confidence = handConfidence; }
                         else if (palmQuality == 2 && armDirection.magnitude > .15f &&
@@ -310,7 +389,17 @@ namespace AstraUnity
                         else if (handReady) { point = proxy; confidence = handConfidence; }
                         else if (q == 2) confidence = 0;
                     }
+                    if (opticalArm[side] && shoulderQ == 2)
+                    {
+                        Vector3 seen = shoulder + opticalRay[side];
+                        float difference = Vector3.Distance(point, seen);
+                        float w = confidence >= .7f ? Mathf.Lerp(.12f, .76f,
+                            Mathf.InverseLerp(.075f, .25f, difference)) : .94f;
+                        point = confidence > 0 ? Vector3.Lerp(point, seen, w) : seen;
+                        confidence = Mathf.Max(confidence, .79f);
+                    }
                 }
+                if (arm && armIdentity.Pending) confidence = 0;
                 if (type is JointType.LeftKnee or JointType.RightKnee)
                 {
                     int leg = type == JointType.LeftKnee ? 0 : 1;
@@ -330,7 +419,11 @@ namespace AstraUnity
 
             UpdateVerticalEvidence(dt);
             Vector3 root = DesiredHip();
-            if (colourIntent >= 0)
+            bool canAct = now >= blendUntil && Calibrated;
+            Vector3 leftFoot = Point(Ankles[0]), rightFoot = Point(Ankles[1]);
+            footwork.Observe(-Vector3.Dot(leftFoot-sensorHip, stationDepth), -Vector3.Dot(rightFoot-sensorHip, stationDepth),
+                Joint(Ankles[0]).Measured && Joint(Ankles[1]).Measured && !jumpEvidence && !legIdentity.Ambiguous, dt);
+            if (canAct && colourIntent >= 0)
             {
                 Vector3 direction = IntentAxes(MapSensorOffset(colourAnkle - colourHip), colourIntent);
                 var move = Mathf.Abs(direction.x) > Mathf.Abs(direction.z) * 1.20f ? LiveMove.SideKick : LiveMove.FrontKick;
@@ -356,8 +449,80 @@ namespace AstraUnity
                 }
                 var intent = armIntent[side].Step(IntentAxes(relative, side) / sourceArmLength[side],
                     seen, false, dt, grip[side], elbowReach: armReach);
-                movePlayer.Trigger(intent, side, now, relative.magnitude / sourceArmLength[side]);
+                if (opticalArm[side] && !armIdentity.Pending)
+                {
+                    Vector3 ray = IntentAxes(MapSensorOffset(opticalRay[side]), side) / sourceArmLength[side];
+                    var opticalIntent = colourReach[side].Observe(ray, colourPose.capturedMs);
+                    if (opticalIntent != LiveMove.None) intent = opticalIntent;
+                    if (ray.y > .54f || (ray.z < .08f && Mathf.Abs(ray.x) > .63f)) intent = LiveMove.None;
+                }
+                armMove[side] = now-lastArmAction[side] > .39f ? intent : LiveMove.None;
+                sampledReach[side] = relative.magnitude / sourceArmLength[side];
             }
+            if (!canAct) return;
+            // Simultaneous ambiguous evidence never gives the first enumerated
+            // hand priority simply because the loop happened to start on it.
+            if (armMove[0] != LiveMove.None && armMove[1] != LiveMove.None &&
+                Mathf.Abs(sampledReach[0]-sampledReach[1]) < .14f) return;
+            int winner = armMove[1] != LiveMove.None &&
+                (armMove[0] == LiveMove.None || sampledReach[1] > sampledReach[0]) ? 1 : 0;
+            var selected = armMove[winner];
+            if (selected != LiveMove.None)
+            {
+                if (selected == LiveMove.Straight && footwork.RecentLead == 1-winner) selected = LiveMove.StepStraight;
+                movePlayer.Trigger(selected, winner, now, sampledReach[winner]);
+                lastArmAction[winner] = now;
+            }
+        }
+
+        Vector3 CameraVector(Vector3 v) => receiver.transform.TransformDirection(receiver.ToLocalDirection(v));
+
+        void PrepareColourAndLegs(SkeletonBody body, float dt)
+        {
+            var packet = handReceiver != null && handReceiver.IsReceiving ? handReceiver.LatestFrame : null;
+            colourPose = packet?.pose;
+            if (colourPose != null && !colourPose.Matches(body.id, packet.timestampMs, handReceiver.AgeSeconds)) colourPose = null;
+            for (int s = 0; s < 2; s++)
+            {
+                if (colourPose?.ankleUV?.Length == 4 &&
+                    colourPose.TryVector(6+s,10+s,.67f,out var down) &&
+                    colourPose.TryVector(7-s,11-s,.55f,out var opposite))
+                {
+                    var uv = new Vector2(colourPose.ankleUV[s*2],colourPose.ankleUV[s*2+1]);
+                    bool weightPossible = down.y < -.46f && down.normalized.y < -.72f && down.y < opposite.y+.135f;
+                    soleWitness[s].Observe(uv,colourPose.capturedMs,weightPossible);
+                    soleMissing[s] = 0;
+                }
+                else if ((soleMissing[s] += dt) > .145f) soleWitness[s].Reset();
+                opticalArm[s] = false;
+                if (colourPose == null || !colourPose.TryVector(s, 4+s, .63f, out var ray)) continue;
+                float chain = .51f;
+                if (colourPose.TryVector(s, 2+s, .50f, out var upper) &&
+                    colourPose.TryVector(2+s, 4+s, .50f, out var fore))
+                    chain = Mathf.Clamp(upper.magnitude+fore.magnitude, .40f, .67f);
+                if (ray.magnitude > chain*1.09f) continue;
+                opticalRay[s] = CameraVector(ray) * (sourceArmLength[s]/chain);
+                opticalArm[s] = true;
+            }
+            Vector3 origin = Measure(body, JointType.ShoulderSpine, out int core);
+            Vector3 wl = Measure(body,Wrists[0],out int lq)-origin;
+            Vector3 wr = Measure(body,Wrists[1],out int rq)-origin;
+            Vector3 ol = Measure(body,Shoulders[0],out _) + opticalRay[0]-origin;
+            Vector3 oright = Measure(body,Shoulders[1],out _) + opticalRay[1]-origin;
+            if (opticalArm[0] && opticalArm[1] && !armIdentity.ColourContinuous(ol,oright,dt))
+                opticalArm[0] = opticalArm[1] = false;
+            armIdentity.Observe(wl,wr,core > 0 && lq==2 && rq==2,dt,ol,oright,opticalArm[0] && opticalArm[1]);
+            var k0 = Measure(body, Knees[0], out int q0); var a0 = Measure(body, Ankles[0], out int q1);
+            var k1 = Measure(body, Knees[1], out int q2); var a1 = Measure(body, Ankles[1], out int q3);
+            var h0 = Measure(body, Hips[0], out int q4); var h1 = Measure(body, Hips[1], out int q5);
+            Vector3 cue = default;
+            bool seen = colourPose != null && colourPose.TryVector(11, 10, .68f, out cue);
+            legIdentity.Observe(k0,a0,k1,a1,h0,h1, q0==2 && q1==2 && q2==2 && q3==2 && q4>0 && q5>0,
+                dt, CameraVector(cue), seen);
+            float across = Vector3.Dot((a1-a0)*(legIdentity.Swapped ? -1 : 1), sourceRight);
+            bool crosses = q1==2 && q3==2 && across < -.035f &&
+                (!seen || Vector3.Dot(CameraVector(-cue),sourceRight) < -.02f);
+            crossTime = Mathf.Clamp(crossTime + (crosses ? dt : -2*dt), 0, .24f);
         }
 
         void SampleColourLeg(SkeletonBody body, float dt)
@@ -403,7 +568,17 @@ namespace AstraUnity
 
         Vector3 LegObservation(SkeletonBody body, JointType type, out int quality)
         {
-            Vector3 observed = Measure(body, type, out quality);
+            JointType source = type;
+            if (armIdentity.Swapped)
+                source = type switch { JointType.LeftWrist => JointType.RightWrist, JointType.RightWrist => JointType.LeftWrist,
+                    JointType.LeftElbow => JointType.RightElbow, JointType.RightElbow => JointType.LeftElbow,
+                    JointType.LeftHand => JointType.RightHand, JointType.RightHand => JointType.LeftHand, _ => type };
+            if (legIdentity.Swapped)
+                source = type switch { JointType.LeftKnee => JointType.RightKnee, JointType.RightKnee => JointType.LeftKnee,
+                    JointType.LeftFoot => JointType.RightFoot, JointType.RightFoot => JointType.LeftFoot, _ => source };
+            Vector3 observed = Measure(body, source, out quality);
+            if (legIdentity.Ambiguous && (type == Ankles[0] || type == Ankles[1]))
+                quality = Mathf.Min(quality, 1);
             if (colourSide < 0 || (type != Knees[colourSide] && type != Ankles[colourSide])) return observed;
             Vector3 colour = type == Knees[colourSide] ? colourKnee : colourAnkle;
             if (quality == 0 && colourBlend < .45f) return observed;
@@ -517,6 +692,7 @@ namespace AstraUnity
             }
             if (!observed)
             {
+                support.quietFoot = 0;
                 legIntent[side].Step(default, false, true, dt);
                 if (now - support.lastSeen >= .12f)
                     SupportMissingFoot(side, limited, dt);
@@ -533,13 +709,32 @@ namespace AstraUnity
             }
             Vector3 modelDelta = StationOffset(ankle.Position - support.sourceHome);
             support.lift = Mathf.Clamp(AnkleLift(side), -.045f, sourceLegLength * 1.45f);
+            bool onFloor = !jumpEvidence && soleWitness[side].Planted &&
+                !(side == colourSide && colourBlend > .43f) && !(movePlayer.IsKick && movePlayer.Side == side);
             Vector3 step = Vector3.ProjectOnPlane(ankle.Position - support.lastMeasured, Vector3.up);
             float speed = step.magnitude / dt;
+            bool quietStance = !jumpEvidence && !coherentLift[side] && support.measuredBend &&
+                speed < .23f && Mathf.Abs(ankle.Position.y - support.lastMeasured.y) < dt * .26f &&
+                Point(Hips[side]).y-ankle.Position.y > sourceLegLength * .74f &&
+                Mathf.Abs(AnkleLift(side)-AnkleLift(1-side)) < .18f;
+            support.quietFoot = quietStance ? support.quietFoot+dt : 0;
+            onFloor |= colourPose == null && support.quietFoot >= .19f &&
+                !(movePlayer.IsKick && movePlayer.Side == side);
+            if (onFloor) support.lift = 0;
             if (ankle.Measured && speed > .16f)
                 support.stepDirection = Vector3.Lerp(support.stepDirection, StationOffset(step / dt), .38f);
             support.lastMeasured = ankle.Position;
-            Vector3 boundaryShift = Vector3.ProjectOnPlane(limited - root, Vector3.up);
-            support.target = support.modelHome + modelDelta * legScale + boundaryShift;
+            // The pelvis owns arena travel. Feet move relative to it in the
+            // current facing frame, including after the opponent moves sideways.
+            Vector3 pelvis = Point(JointType.BaseSpine);
+            Vector3 stance = support.modelHome - baseHip + modelDelta * legScale -
+                StationOffset(pelvis-sensorHip)*legScale;
+            if (Joint(JointType.BaseSpine).Measured && !legIdentity.Ambiguous)
+            {
+                float lateral = Vector3.Dot(ankle.Position-Point(JointType.BaseSpine), stationRight) * legScale;
+                stance += modelRight * .78f * (lateral - Vector3.Dot(stance, modelRight));
+            }
+            support.target = limited + liveFacing * Vector3.ProjectOnPlane(stance, Vector3.up);
             support.target.y = support.modelHome.y + Mathf.Max(0, support.lift * legScale);
             // The camera can report a plausible ankle from an older body pose
             // as its pelvis leaves the image. The shoe stays within the reach
@@ -554,7 +749,7 @@ namespace AstraUnity
             }
             var anchor = support.target;
             anchor.y = support.modelHome.y;
-            if (side == bearingSide)
+            if (side == bearingSide || onFloor)
             {
                 support.lift = 0;
                 support.target.y = anchor.y;
@@ -580,6 +775,7 @@ namespace AstraUnity
 
         void AcceptKick(LiveMove intent, int side, float now, float reach)
         {
+            if (!Calibrated || trackingHeld || now < blendUntil) return;
             if (intent == LiveMove.None || now - lastKickAt[side] < .53f) return;
             movePlayer.Trigger(intent, side, now, reach);
             lastKickAt[side] = now;
@@ -639,7 +835,10 @@ namespace AstraUnity
             Vector3 axis = Vector3.ProjectOnPlane(Point(right) - Point(left), Vector3.up);
             if (axis.magnitude < reference.magnitude * .48f || Vector3.Dot(axis.normalized, reference.normalized) < .35f)
                 return previous;
-            float value = Mathf.Clamp(-Vector3.SignedAngle(reference, axis, Vector3.up), -limit, limit);
+            // Compute yaw after the same basis change as the limbs. A fixed
+            // minus sign reversed torso turns once the SDK sides were corrected.
+            float value = Mathf.Clamp(Vector3.SignedAngle(MapSensorOffset(reference),
+                MapSensorOffset(axis), Vector3.up), -limit, limit);
             return Mathf.MoveTowards(previous, value, rate * dt);
         }
 
@@ -655,12 +854,22 @@ namespace AstraUnity
                         SupportMissingFoot(side, wanted, dt);
             foreach (var support in supports) support.contact.Blend(dt);
             float supportWeight = Mathf.Max(supports[0].contact.Weight, supports[1].contact.Weight);
-            Vector3 first = supports[0].contact.Anchor;
-            Vector3 second = supports[1].contact.Anchor;
+            Vector3 first = supports[0].contact.Anchor + .40f * (supports[0].facing * supports[0].toeOffset);
+            Vector3 second = supports[1].contact.Anchor + .40f * (supports[1].facing * supports[1].toeOffset);
+            if (solesSampled && supports[0].contact.Planted && lastSole[0]-FloorHeight() < .022f)
+                first += lastAnkle[0]-supports[0].contact.Anchor;
+            if (solesSampled && supports[1].contact.Planted && lastSole[1]-FloorHeight() < .022f)
+                second += lastAnkle[1]-supports[1].contact.Anchor;
             if (supports[0].contact.Weight < .30f) first = second;
             if (supports[1].contact.Weight < .30f) second = first;
-            Vector3 balanced = LiveBalance.KeepOverSupport(wanted, first, second, .65f * supportWeight);
-            wanted += Vector3.ClampMagnitude(balanced - wanted, .018f);
+            Vector3 upper = liveFacing * MapSensorOffset(Point(JointType.ShoulderSpine)-Point(JointType.BaseSpine));
+            Vector3 center = wanted + Vector3.ClampMagnitude(Vector3.ProjectOnPlane(upper, Vector3.up), .28f) * .28f;
+            bool transferring = footwork.RecentLead >= 0 || jumpEvidence;
+            Vector3 balanced = LiveBalance.KeepOverSupport(center, first, second,
+                jumpEvidence ? 0 : supportWeight, transferring ? .145f : .085f);
+            balanceOffset = Vector3.MoveTowards(balanceOffset, Vector3.ClampMagnitude(balanced-center,
+                transferring ? .08f : .145f), .95f * dt);
+            wanted += balanceOffset;
             wanted = game.LimitCameraDriver(Slot, wanted);
             liveHip = Vector3.Lerp(liveHip, wanted, 1 - Mathf.Exp(-dt * 24f));
             if (DirectionToOpponent(liveHip, out var toward))
@@ -725,7 +934,8 @@ namespace AstraUnity
                 if (aimReady[side] && movePlayer.Weight > 0)
                 {
                     float confidence = 1 - Mathf.SmoothStep(0, 1, Mathf.Clamp01((now - lastWristAt[side] - .035f) / .12f));
-                    float w = confidence * movePlayer.Weight * (movePlayer.Side == side ? .84f : .94f);
+                    float w = confidence * movePlayer.Weight * (movePlayer.Side == side ?
+                        (movePlayer.IsStep ? .57f : .84f) : .94f);
                     Vector3 clipAim = bones[arm + 2].position - bones[arm].position;
                     Vector3 aim = Vector3.Lerp(clipAim, liveFacing * lastAim[side], w);
                     if (!movePlayer.IsKick && movePlayer.Side == side && aim.sqrMagnitude > .001f)
@@ -742,7 +952,74 @@ namespace AstraUnity
                 }
             }
             PoseLiveHands(bones, now, dt);
-            PublishStrike(bones, now);
+        }
+
+        void FinishLiveContacts()
+        {
+            if (!Calibrated || trackingHeld || !hasStablePose || actor == null) return;
+            float now = Time.unscaledTime;
+            ConstrainPalms(actor.Bones,liveFacing*modelDepth);
+            if (now >= blendUntil) SaveRenderedPose();
+            PublishStrike(actor.Bones,now);
+        }
+
+        void ConstrainPalms(Transform[] bones, Vector3 forward)
+        {
+            var other = game.Actors[1-Slot]?.Bones;
+            Vector3 torso = .5f*(bones[5].position+bones[8].position), pelvis = bones[0].position;
+            float width = Vector3.Distance(bones[5].position,bones[8].position);
+            float chestRadius = Mathf.Clamp(.53f*width,.115f,.175f);
+            float headRadius = Mathf.Clamp(.44f*width,.12f,.16f);
+            Vector3 head = bones[4].position + .48f*(bones[4].position-bones[3].position);
+            Vector3 separation = bones[7].position-bones[10].position;
+            Vector3 separate = separation.sqrMagnitude > .0004f ? separation.normalized : -(liveFacing*modelRight);
+            separate *= .5f*Mathf.Max(0,.087f-separation.magnitude);
+            Vector3 approach = other == null ? -forward :
+                Vector3.ProjectOnPlane(pelvis-other[0].position,Vector3.up).normalized;
+            for (int s=0; s<2; s++)
+            {
+                int upper = 5+3*s;
+                Transform forearm = bones[upper + 1], palm = bones[upper + 2];
+                Quaternion grip = Quaternion.Inverse(forearm.rotation) * palm.rotation;
+                Vector3 shoulder = bones[upper].position;
+                Vector3 outward = liveFacing*modelRight*(s==0 ? -1 : 1);
+                Vector3 guard = (forward+.40f*outward).normalized;
+                for (int pass=0; pass<2; pass++)
+                {
+                    Vector3 elbow = bones[upper+1].position, wrist = bones[upper+2].position;
+                    Vector3 handOffset = (wrist-elbow).normalized*.065f;
+                    Vector3 tip = wrist+handOffset;
+                    Vector3 target = tip + (pass==0 ? (s==0 ? separate : -separate) : Vector3.zero);
+                    target = LiveBodySurface.Outside(target,pelvis,torso,chestRadius+.035f,guard,false);
+                    target = LiveBodySurface.Outside(target,head,head,headRadius+.035f,guard,false);
+                    Vector3 pole = LiveBodySurface.Outside(elbow,pelvis,torso,chestRadius+.018f,outward,false);
+                    if (other != null && (pelvis-other[0].position).sqrMagnitude < 1.35f)
+                    {
+                        float breadth = Vector3.Distance(other[5].position,other[8].position);
+                        float bodyShell = Mathf.Clamp(.53f*breadth+.036f,.16f,.198f);
+                        float faceShell = Mathf.Clamp(.42f*breadth+.031f,.138f,.166f);
+                        Vector3 face = other[4].position + .48f*(other[4].position-other[3].position);
+                        Vector3 upperChest = .5f*(other[5].position+other[8].position);
+                        target = LiveBodySurface.Outside(target,other[0].position,upperChest,bodyShell,approach,true);
+                        target = LiveBodySurface.Outside(target,face,face,faceShell,approach,true);
+                        pole = LiveBodySurface.Outside(pole,other[0].position,upperChest,bodyShell-.012f,approach,true);
+                        for (int arm=5;arm<=8;arm+=3)
+                        {
+                            Vector3 e=other[arm+1].position, w=other[arm+2].position;
+                            Vector3 glove=w+(w-e).normalized*.065f;
+                            target=LiveBodySurface.Outside(target,e,glove,.077f,approach,false);
+                            Vector3 mid=(elbow+wrist)*.5f;
+                            Vector3 clear=LiveBodySurface.Outside(mid,e,w,.061f,approach,false);
+                            pole+=clear-mid;
+                        }
+                    }
+                    if ((target-tip).sqrMagnitude < .000002f && (pole-elbow).sqrMagnitude < .000004f) break;
+                    HumanoidLimbIK.Solve(bones[upper],bones[upper+1],bones[upper+2],target-handOffset,pole-shoulder);
+                }
+                // The limb solver keeps its endpoint's world rotation for foot IK.
+                // A contact correction should carry the player's grip with the forearm.
+                palm.rotation = forearm.rotation * grip;
+            }
         }
 
         void PoseLiveHands(Transform[] bones, float now, float dt)
@@ -763,6 +1040,7 @@ namespace AstraUnity
             {
                 int wrist = 7 + 3 * side;
                 wristNeutral[side] = bones[wrist - 1].rotation * Quaternion.Inverse(bindRotations[wrist - 1]) * bindRotations[wrist];
+                Quaternion targetDelta = wristDelta[side];
                 if (now - palmLastSeen[side] > .16f)
                 {
                     Vector3 tip = Point(Palms[side]) - Point(Wrists[side]);
@@ -770,16 +1048,18 @@ namespace AstraUnity
                         tip.sqrMagnitude is > .00065f and < .02f && now - lastSampleAt < .15f;
                     var target = actor.UnseenWrist(side, wristNeutral[side], known ? liveFacing * MapSensorOffset(tip) : Vector3.zero,
                         liveFacing * modelRight * (side == 0 ? 1 : -1), GuardedGrip(side));
-                    wristDelta[side] = Quaternion.Slerp(wristDelta[side], Quaternion.Inverse(wristNeutral[side]) * target,
+                    targetDelta = Quaternion.Slerp(wristDelta[side], Quaternion.Inverse(wristNeutral[side]) * target,
                         1 - Mathf.Exp(-14f * dt));
                 }
-                bones[wrist].rotation = wristNeutral[side] * wristDelta[side];
+                bones[wrist].rotation = wristNeutral[side] * targetDelta;
             }
             ApplyHands(true);
             for (int side = 0; side < 2; side++)
             {
                 int wrist = 7 + 3 * side;
-                wristDelta[side] = Quaternion.Inverse(wristNeutral[side]) * bones[wrist].rotation;
+                Quaternion sampled = Quaternion.Inverse(wristNeutral[side]) * bones[wrist].rotation;
+                wristDelta[side] = Quaternion.RotateTowards(wristDelta[side], sampled, 350f * dt);
+                bones[wrist].rotation = wristNeutral[side] * wristDelta[side];
                 if (now - fingersLastSeen[side] <= .16f) continue;
                 float active = !movePlayer.IsKick && movePlayer.Side == side ? movePlayer.Weight : 0;
                 actor.EaseUnseenGrip(side, Mathf.Max(Mathf.Lerp(.20f, .73f, GuardedGrip(side)), .98f * active), dt);
@@ -920,8 +1200,16 @@ namespace AstraUnity
                     Vector3 reachable = LiveBalance.ReachableAnchor(proposed, bones[upper].position, support.reach);
                     Vector3 outward = liveFacing * modelRight * (side == 0 ? -1 : 1);
                     float width = Vector3.Dot(reachable - bones[0].position, outward);
-                    reachable += outward * Mathf.Clamp(.052f - width, 0, .15f);
+                    float minimum = Mathf.Lerp(.045f,-.16f,Mathf.SmoothStep(0,1,crossTime/.14f));
+                    reachable += outward * Mathf.Clamp(minimum - width, 0, .15f);
                     proposed = Vector3.Lerp(proposed, reachable, ground);
+                }
+                if (!kicking && crossTime < .075f && optical < .30f && !jumpEvidence)
+                {
+                    Vector3 outside = Quaternion.AngleAxis(.7f*hipTurn+.3f*chestTurn,Vector3.up) *
+                        (liveFacing*modelRight) * (side == 0 ? -1 : 1);
+                    float offset = Vector3.Dot(proposed-bones[0].position,outside);
+                    proposed += outside * Mathf.Clamp(.034f-offset,0,.24f);
                 }
                 float witness = support.measuredBend && !support.hidden && lastRenderStateAt - lastSampleAt < .16f ?
                     Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.11f, .40f, support.lift)) * (1 - ground) : 0;
@@ -1002,7 +1290,10 @@ namespace AstraUnity
                     Vector3 bend = Vector3.ProjectOnPlane(thigh, axis);
                     if (bend.sqrMagnitude > .001f) pole = Vector3.Slerp(pole, bend.normalized, optical);
                 }
-                HumanoidLimbIK.Solve(bones[upper], bones[upper + 1], bones[foot], proposed, pole);
+                Vector3 toeDirection = yaw * plantedToe;
+                support.solvedPole = LiveStanceKnee.Pole(pole, axis, toeDirection, forward,
+                    kicking || jumpEvidence ? 0 : ground*(1-Mathf.Clamp01(crossTime/.20f)*.40f));
+                HumanoidLimbIK.Solve(bones[upper], bones[upper + 1], bones[foot], proposed, support.solvedPole);
                 if (!kicking) FollowAnkle(bones, side);
                 Quaternion swing = bones[foot].rotation;
                 if (!support.contact.Planted || support.contact.Weight < .85f)
@@ -1032,7 +1323,7 @@ namespace AstraUnity
                 float error = floor + (landing ? landingGap : 0) - (side == 0 ? left : right);
                 if ((air && !landing && error <= 0) || Mathf.Abs(error) <= .0025f) continue;
                 var ankle = bones[foot].position + Vector3.up * Mathf.Clamp(error, -.065f, .085f);
-                HumanoidLimbIK.Solve(bones[upper], bones[upper + 1], bones[foot], ankle, supports[side].bend);
+                HumanoidLimbIK.Solve(bones[upper], bones[upper + 1], bones[foot], ankle, supports[side].solvedPole);
                 PairToe(bones, side);
             }
             soles.ReadSoleHeights(out left, out right);
@@ -1056,7 +1347,7 @@ namespace AstraUnity
                     wrist.z is > .23f and < .61f && Mathf.Abs(wrist.x) < .49f;
             }
             duel.SetDefense(Slot, guard, tracked && liveHip.y < baseHip.y - .15f);
-            if (movePlayer.Side < 0) return;
+            if (!tracked || now < blendUntil || movePlayer.Side < 0) return;
             if (movePlayer.Serial != publishedStrike)
             {
                 publishedStrike = movePlayer.Serial;
