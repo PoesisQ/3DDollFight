@@ -88,6 +88,9 @@ namespace DollFight
         bool initialMenu, resumeAfterSelection;
         int selectionCloseFrame = -1;
         public HumanoidReplay[] Actors { get; private set; }
+        readonly bool[] liveSlots = new bool[2];
+        readonly Vector3[] liveHomes = new Vector3[2];
+        public LiveDuel CameraDuel { get; private set; }
         public Camera MainCamera { get; private set; }
         /// <summary>
         /// The two layered cameras that composite one player's view.
@@ -118,7 +121,8 @@ namespace DollFight
         public bool KnockoutMode => timeline?.matchMode == "knockout";
         public float RegulationDuration => KnockoutMode ? timeline.regulationDuration : Duration;
         public float PlaybackEnd => KnockoutMode && timeline.finishTime >= 0 ? Mathf.Min(Duration, timeline.finishTime) : Duration;
-        public bool MatchFinished => CurrentFrame?.matchState == "finished" && (!KnockoutMode ||
+        public bool MatchFinished => CameraDuel != null ? CameraDuel.Frame.matchState == "finished" :
+            CurrentFrame?.matchState == "finished" && (!KnockoutMode ||
             (CurrentFrame.health != null && Array.Exists(CurrentFrame.health, health => health <= 0)));
         public bool PlaybackEnded => naturalMatchEnded || MatchFinished || time >= PlaybackEnd;
         public int RoundCount => Mathf.Max(1, timeline?.roundCount ?? 3);
@@ -210,6 +214,7 @@ namespace DollFight
                             File.ReadAllText(Path.Combine(root, character.clothFile))));
                     }
                     actor.Apply(0);
+                    liveHomes[i] = actor.Bones[0].position;
                     worldCameras[i] = MakeCamera($"Player {i + 1} opponent", 70, 2 + i * 2);
                     bodyCameras[i] = MakeCamera($"Player {i + 1} body", 78, 3 + i * 2);
                     bodyCameras[i].clearFlags = CameraClearFlags.Depth;
@@ -292,30 +297,31 @@ namespace DollFight
             if (Input.GetKeyDown(KeyCode.Escape)) hud.SettingsOpen = !hud.SettingsOpen;
             if (Input.GetKeyDown(KeyCode.M)) Feedback.soundEnabled = !Feedback.soundEnabled;
             if (Input.GetKeyDown(KeyCode.N)) Feedback.shakeEnabled = !Feedback.shakeEnabled;
-            if (Input.GetKeyDown(KeyCode.Space)) TogglePlayback();
+            if (CameraDuel == null && Input.GetKeyDown(KeyCode.Space)) TogglePlayback();
             if (Input.GetKeyDown(KeyCode.R)) Restart();
             if (Input.GetKeyDown(KeyCode.V)) TogglePlayerViews();
             if (Input.GetKeyDown(KeyCode.H)) showSelf = !showSelf;
             if (Input.GetKeyDown(KeyCode.B)) showHitboxes = !showHitboxes;
             float previousTime = time;
-            if (playing)
+            if (playing && CameraDuel == null)
             {
                 time = Mathf.Min(time + Feedback.PlaybackDelta(playbackDelta * speed * PresentationRate), PlaybackEnd);
             }
-            Feedback.Advance(previousTime, time, timeline.contacts, playing || naturalMatchEnded);
-            if (playing && (time >= PlaybackEnd || MatchFinished)) { playing = false; naturalMatchEnded = true; }
+            Feedback.Advance(previousTime, time, timeline.contacts, CameraDuel == null && (playing || naturalMatchEnded));
+            if (CameraDuel == null && playing && (time >= PlaybackEnd || MatchFinished)) { playing = false; naturalMatchEnded = true; }
             bool jumped = seekPending || time < lastTime || Mathf.Abs(time - lastTime) > 0.2f;
             seekPending = false;
             if (jumped) hud.Reset(CurrentFrame);
             for (int i = 0; i < 2; i++)
             {
-                Actors[i].Apply(time);
+                if (!liveSlots[i]) Actors[i].Apply(time);
                 cloth[i]?.UpdateGuide();
                 if (jumped) { Actors[i].ResetSecondary(); cloth[i]?.ResetSimulation(); }
                 Actors[i].ProcessSecondary();
                 cloth[i]?.Draw();
             }
             lastTime = time;
+            CameraDuel?.Tick(Actors[0].Bones, Actors[1].Bones, Time.unscaledTime);
             fps = Mathf.Lerp(fps, 1 / Mathf.Max(Time.unscaledDeltaTime, 0.001f), 0.05f);
             UpdateCameras();
             Feedback.ApplyCamera(MainCamera);
@@ -323,7 +329,25 @@ namespace DollFight
             collisionOverlay.Show(CurrentFrame, showHitboxes);
         }
 
-        public DuelFrame CurrentFrame => Ready ? timeline.FrameAt(time) : null;
+        public DuelFrame CurrentFrame => Ready ? CameraDuel?.Frame ?? timeline.FrameAt(time) : null;
+
+        public void SetCameraDriver(int player, bool enabled)
+        {
+            liveSlots[player] = enabled;
+            if (liveSlots[0] || liveSlots[1])
+            {
+                if (CameraDuel == null)
+                {
+                    CameraDuel = new LiveDuel();
+                    Feedback?.ResetAt(time, timeline?.contacts);
+                }
+                playing = false;
+            }
+            else CameraDuel = null;
+        }
+
+        public Vector3 LimitCameraDriver(int player, Vector3 position) =>
+            LiveBalance.LimitArena(position, liveHomes[player], liveHomes[1 - player]);
 
         public void Seek(float seconds)
         {
@@ -335,7 +359,12 @@ namespace DollFight
             hud.Reset(CurrentFrame);
         }
 
-        public void Restart() { Seek(0); playing = true; }
+        public void Restart()
+        {
+            if (CameraDuel != null) { CameraDuel = new LiveDuel(); return; }
+            Seek(0);
+            playing = true;
+        }
         public void TogglePlayerViews() { showPlayerViews = !showPlayerViews; }
         public void CycleSpeed() { speed = speed == 1 ? .75f : speed == .75f ? .5f : speed == .5f ? .25f : speed == .25f ? 1.25f : 1; }
         public void SkipToNextContact(bool hitsOnly = false)
@@ -348,7 +377,7 @@ namespace DollFight
         public void SkipToFinish() { if (Ready) { Seek(Mathf.Max(0, PlaybackEnd - .3f)); playing = true; } }
         public void TogglePlayback()
         {
-            if (!Ready) return;
+            if (!Ready || CameraDuel != null) return;
             if (PlaybackEnded) { Seek(0); playing = true; }
             else playing = !playing;
             if (!playing) { naturalMatchEnded = false; Feedback?.ResetAt(time, timeline.contacts); }

@@ -7,9 +7,9 @@ using UnityEngine;
 
 namespace AstraUnity
 {
-    // Experimental position-based P1 retargeting. Offline combat remains paused.
-    [DefaultExecutionOrder(12500)]
-    public sealed class AstraLivePlayer : MonoBehaviour
+    // Live capture, calibrated avatar drive and per-player camera processes.
+    [DefaultExecutionOrder(11500)]
+    public sealed partial class AstraLivePlayer : MonoBehaviour
     {
         // Selecting a character reloads the scene by name. This object survives
         // that reload, so without the guard each selection would leave a second
@@ -60,7 +60,6 @@ namespace AstraUnity
         private DollFightDemo game;
         private HumanoidReplay actor;
         private readonly Quaternion[] bindRotations = new Quaternion[19];
-        private readonly Quaternion[] liveRotations = new Quaternion[19];
         // Toe bone relative to its foot, as the model was built. The shoe is one
         // rigid piece there - a quarter of its contact patch is weighted to the
         // toe - so keeping this exact offset is what keeps the sole a sole once
@@ -81,7 +80,6 @@ namespace AstraUnity
         // a usable ground reference when the shoe surface cannot be measured.
         private float initialAnkleY;
         private Vector3 sourceRight, sourceDepth, modelRight, modelDepth;
-        private Quaternion previousFacing = Quaternion.identity;
         /// <summary>
         /// Sensor frame to model frame, fixed at calibration.
         ///
@@ -121,7 +119,6 @@ namespace AstraUnity
             new[] { 0, 1, 2, 3, 4 }, new[] { 0, 5, 6, 7, 8 }, new[] { 0, 9, 10, 11, 12 },
             new[] { 0, 13, 14, 15, 16 }, new[] { 0, 17, 18, 19, 20 }
         };
-        private readonly bool[] valid = new bool[19];
         private float[] handCurls;
         private Vector3[] handPoints;
         private System.Diagnostics.Process sender;
@@ -251,6 +248,7 @@ namespace AstraUnity
         /// levelling - the one failure this code cannot see by itself.
         /// </summary>
         private float soleResidual;
+        private float soleHeightError;
         /// <summary>
         /// Turn about the floor that levelling the shoe would have introduced,
         /// in degrees, before it was undone. This is the pigeon-toed angle: it
@@ -265,50 +263,7 @@ namespace AstraUnity
         // and without a measurement there is nothing to keep them off the floor.
         private AvatarSoleContact liveSoles;
         private HumanoidReplay liveSolesOwner;
-        // How far an elbow may lead its own hand towards the avatar's front.
-        // As a direction cosine: 0.30 is about 17 degrees, and a hand that is
-        // itself in front of the shoulder spends more of the budget. The arm
-        // segment is a straight line from a tracked shoulder to a tracked elbow,
-        // and the SDK's elbow is the weakest joint it reports - inferred, not
-        // measured, and biased forward whenever the arm is anywhere near the
-        // torso. See BesideHand.
-        private const float ArmForwardSlack = 0.30f;
-        /// <summary>Largest amount of forward elbow this frame that BesideHand had to remove.</summary>
-        private float armPush;
-        // A body that vanishes for a frame or two is a detection gap, not a
-        // person leaving. Throwing the calibration away for it meant every such
-        // gap needed another T-pose to recover from.
-        private const float BodyGrace = 2f;
         private float lastBodySeenAt = -100f;
-        /// <summary>
-        /// The last frame that actually carried a body, and when it arrived.
-        ///
-        /// The sensor reports one body in about one frame in six: it drops the
-        /// skeleton whenever a limb crosses the torso or the person shifts
-        /// weight, and picks it up again a frame or two later. The uncalibrated
-        /// path used to reset its stopwatch on every empty frame, so
-        /// <see cref="StanceBindDelay"/> seconds of continuous detection could
-        /// never accumulate and a whole recording went by on the replay clip
-        /// with the person standing in front of the camera. Holding the last
-        /// body across a gap - the same grace the calibrated path already had -
-        /// is what lets that stopwatch reach six.
-        /// </summary>
-        private SkeletonFrame lastBodyFrame;
-        private float lastBodyFrameAt = -100f;
-        // The body this frame was posed from, kept for the hand pass that runs
-        // after it: a wrist the body has lost is replaced by the hand's own
-        // measured one, and the shoulder is the anchor that conversion needs.
-        private SkeletonBody lastBody;
-        private float lastBodyAt = -100f;
-        // When each wrist was last reported as missing, so a wrist that comes and
-        // goes between packets does not swap the forearm's target every frame.
-        private readonly float[] wristMissingSince = { -1f, -1f };
-        // Which way each elbow last bent, as the direction out of the
-        // shoulder-to-wrist line. A two-bone solve needs that side and the
-        // sensor never gives it while the elbow itself is lost, so the last
-        // tracked arm has to lend it - otherwise the elbow is as likely to
-        // solve backwards through the chest as forwards.
-        private readonly Vector3[] armBend = new Vector3[2];
         private bool handsDriving;
         private float lastHandApplyAt = -100f;
         // Per hand, not per pair: one hand leaving the packet says nothing about
@@ -341,7 +296,6 @@ namespace AstraUnity
         private Font uiFont;
         private Font badgeFont;
         private GUIStyle badgeStyle;
-        private Camera playerWorldCamera, playerBodyCamera;
 
         void SetSenderMessage(string message)
         {
@@ -1035,117 +989,79 @@ namespace AstraUnity
         void Update()
         {
             WriteStatus();
-            if (Input.GetKeyDown(KeyCode.F1)) showDebugPanel = !showDebugPanel;
             WatchPipeline();
-            if (game == null)
+            if (game == null && Time.unscaledTime >= nextGameLookupAt)
             {
-                // Selecting a character loads another scene, so the demo we were
-                // pointing at is gone. Retry instead of giving up (giving up used
-                // to disable this component, which also hid the whole panel).
-                if (Time.unscaledTime >= nextGameLookupAt)
-                {
-                    nextGameLookupAt = Time.unscaledTime + 0.5f;
-                    game = FindFirstObjectByType<DollFightDemo>();
-                    actor = null;
-                    Calibrated = false;
-                }
-                if (game == null) return;
+                nextGameLookupAt = Time.unscaledTime + .5f;
+                game = FindFirstObjectByType<DollFightDemo>();
             }
-            if (game == null || !game.Ready || game.Actors == null || game.Actors[Slot] == null) return;
+            if (game == null || !game.Ready || receiver == null || game.Actors?[Slot] == null) return;
+            game.SetCameraDriver(Slot, true);
             if (actor != game.Actors[Slot])
             {
-                actor = game.Actors[Slot]; Calibrated = false;
+                actor = game.Actors[Slot];
+                Calibrated = false;
+                bodySeenSince = -1;
+                lastBodySeenAt = -100;
                 initialHip = actor.Bones[0].position;
                 initialAnkleY = Mathf.Min(actor.Bones[13].position.y, actor.Bones[17].position.y);
-                playerWorldCamera = playerBodyCamera = null;
+                ResetStablePose();
+                PlantClipFeet();
             }
-            game.playing = false; // Do not present prerecorded fighting events as live results.
-            if (game.SelectionOpen) { status = "Choose characters and arena, then press C in T-pose"; return; }
-            // The match is on: bring the camera up without being asked. Starting
-            // it here rather than in Start() means the sensor is not held open
-            // while someone is still browsing characters.
+            if (game.SelectionOpen) return;
             if (autoStartPipeline && !pipelineStarted)
             {
                 pipelineStarted = true;
                 StartPipeline();
             }
-            var frame = receiver.LatestFrame;
-            bool frameHasBody = frame != null && frame.bodies.Length > 0;
-            if (frameHasBody)
+
+            float now = Time.unscaledTime;
+            var frame = receiver.IsReceiving ? receiver.LatestFrame : null;
+            var body = frame?.bodies.Length > 0 ? frame.bodies[0] : null;
+            if (body == null)
             {
-                lastBodyFrame = frame;
-                lastBodyFrameAt = Time.unscaledTime;
+                if (now - lastBodySeenAt > .7f) bodySeenSince = -1;
+                status = hasStablePose ? "Tracking interrupted; holding the last stable pose" : "Waiting for tracked person";
+                return;
             }
-            // While uncalibrated, a gap in the body stream is bridged with the
-            // last frame that had one. Skipping it here instead restarts the
-            // stance stopwatch on every gap, and a body that arrives one frame
-            // in six never gets six seconds of it.
-            if (!frameHasBody && !Calibrated && lastBodyFrame != null &&
-                Time.unscaledTime - lastBodyFrameAt < BodyGrace)
+
+            bool sameBody = body.id == CalibratedBodyId;
+            if (Calibrated && (!sameBody || calibratedSession != frame.session || now - lastBodySeenAt > .65f))
             {
-                frame = lastBodyFrame;
-                frameHasBody = true;
+                Vector3 hip = Measure(body, JointType.BaseSpine, out int quality);
+                // Check position even if the SDK reuses an ID after an absence.
+                // A nearby return can keep the station's calibration and anchors.
+                bool continuous = calibratedSession == frame.session && quality == 2 &&
+                    Vector3.Distance(hip, Point(JointType.BaseSpine)) < (sameBody ? .55f : .29f);
+                if (continuous) CalibratedBodyId = body.id;
+                else { Calibrated = false; bodySeenSince = -1; }
             }
-            if (!receiver.IsReceiving || frame == null || !frameHasBody)
+            lastBodySeenAt = now;
+            if (bodySeenSince < 0) bodySeenSince = now;
+            bool manual = Input.GetKeyDown(KeyCode.C);
+            if (!Calibrated || manual)
             {
-                // One frame without a body used to erase the calibration, and
-                // getting it back needed a fresh T-pose. The sensor drops the
-                // body for a frame or two whenever the person leans out of the
-                // pattern or a limb crosses the torso, so a session could
-                // calibrate and then never work again. Hold the calibration for
-                // a moment and leave the pose where it is.
-                if (Calibrated && Time.unscaledTime - lastBodySeenAt < BodyGrace)
+                if (!manual && now < nextCalibrationAt) return;
+                nextCalibrationAt = now + CalibrationPollInterval;
+                string reason = CalibrationIssue(body);
+                bool rest = IsCalibrationPose(body);
+                bool stand = now - bodySeenSince >= StanceBindDelay;
+                bool attempt = reason == null && (rest || stand || manual) && now >= nextCalibrateAttemptAt;
+                if (attempt && Calibrate(body, rest)) { calibrationMessage = null; calibrationMessageUntil = 0; }
+                else
                 {
-                    status = "人体暂时丢失，保持校准";
-                    return;
-                }
-                Calibrated = false; nextCalibrationAt = -1f; bodySeenSince = -1f;
-                status = "Waiting for tracked person"; return;
-            }
-            lastBodySeenAt = Time.unscaledTime;
-            var body = frame.bodies[0];
-            if (Calibrated && (body.id != CalibratedBodyId || calibratedSession != frame.session))
-            { Calibrated = false; nextCalibrationAt = -1f; }
-            if (bodySeenSince < 0f) bodySeenSince = Time.unscaledTime;
-            float interval = Calibrated ? CalibrationInterval : CalibrationPollInterval;
-            if (nextCalibrationAt < 0) nextCalibrationAt = Time.unscaledTime + interval;
-            if (Time.unscaledTime >= nextCalibrationAt)
-            {
-                nextCalibrationAt = Time.unscaledTime + interval;
-                bool tpose = IsCalibrationPose(body);
-                bool stance = !Calibrated && Time.unscaledTime - bodySeenSince >= StanceBindDelay;
-                // Only re-run the check when it can change the answer: while
-                // uncalibrated, or when the person is actually standing in the
-                // calibration pose again. Re-checking a live session every five
-                // seconds only replaced a working "已校准" line with a failure
-                // message that had already been solved, which made the panel
-                // read as broken while the avatar was moving.
-                if (!Calibrated || tpose)
-                {
-                    string reason = CalibrationIssue(body);
-                    // A refused attempt costs a RestoreBindPose, and the bind
-                    // pose snapping back five times a second is worse than a
-                    // second of waiting: failures are retried at most once a
-                    // second even though the pose is looked for five times.
-                    bool allowed = Time.unscaledTime >= nextCalibrateAttemptAt;
-                    bool attempt = reason == null && (tpose || stance) && allowed;
-                    if (attempt && Calibrate(body, tpose))
-                    { calibrationMessage = null; calibrationMessageUntil = 0; }
-                    else if (!Calibrated)
-                    {
-                        if (attempt) nextCalibrateAttemptAt = Time.unscaledTime + 1f;
-                        float wait = Mathf.Max(0f, StanceBindDelay - (Time.unscaledTime - bodySeenSince));
-                        calibrationMessage = reason != null ? "自动校准失败：" + reason
-                            : tpose ? "正在校准…"
-                            : stance ? "站姿绑定失败，请全身入镜"
-                            : "双臂平举可校准，" + Mathf.CeilToInt(wait) + " 秒后按当前站姿绑定";
-                        // The badge has to outlive one poll now that a poll is
-                        // every 0.2 s; it used to last exactly until the next one.
-                        calibrationMessageUntil = Time.unscaledTime + 1.5f;
-                    }
+                    if (attempt) nextCalibrateAttemptAt = now + 1f;
+                    calibrationMessage = reason != null ? "自动校准失败：" + reason :
+                        "双臂平举可校准，" + Mathf.CeilToInt(Mathf.Max(0, StanceBindDelay - (now - bodySeenSince))) + " 秒后按站姿绑定";
+                    calibrationMessageUntil = now + 1.5f;
                 }
             }
-            if (!Calibrated) status = "Waiting for automatic T-pose calibration";
+            if (Calibrated)
+            {
+                PushStableSample(body, frame, now);
+                status = stanceBound ? "Live " + PlayerTag + " (站姿绑定)" : "Live " + PlayerTag;
+            }
+            else status = "Waiting for automatic T-pose calibration";
         }
 
         bool IsCalibrationPose(SkeletonBody body)
@@ -1168,50 +1084,23 @@ namespace AstraUnity
             return Calibrate(body, true);
         }
 
-        /// <summary>
-        /// Binds the avatar to the person.
-        ///
-        /// With <paramref name="useRestPose"/>, the avatar is first restored to
-        /// its imported T-pose, which is the pose the person is asked to hold:
-        /// their arms and the model's arms then mean the same thing, so every
-        /// later direction is read against the model's own rest.
-        ///
-        /// Without it, the avatar keeps the pose it is already in - the replay
-        /// clip's - and that becomes the reference instead. It is a worse
-        /// mapping (the model's guard is not the person's stance), but it is
-        /// the difference between following with a small offset and not
-        /// following at all, and a session that never holds the T-pose used to
-        /// fail exactly that way.
-        /// </summary>
+        // Both paths restore the imported bind pose. The user's T-pose or
+        // neutral standing pose supplies the source station reference.
         bool Calibrate(SkeletonBody body, bool useRestPose)
         {
             if (actor == null || body == null || !body.IsTracked) { calibrateNote = "no tracked body"; return false; }
-            for (int i = 0; i < RequiredSegmentCount; i++)
+            if (CalibrationIssue(body) is string issue)
             {
-                Vector3 direction;
-                if (!Direction(body, segments[i,1], segments[i,2], out direction))
-                {
-                    calibrateNote = "segment " + i + " (" + jointNames[segments[i,1]] + "->" + jointNames[segments[i,2]] + ")";
-                    status = "Calibration needs all main joints tracked"; return false;
-                }
-            }
-            var hip = body.Joint(JointType.BaseSpine);
-            if (hip == null || hip.status < 1)
-            {
-                calibrateNote = "hip " + (hip == null ? "missing" : "status " + hip.status);
+                calibrateNote = issue;
                 return false;
             }
+            var hip = body.Joint(JointType.BaseSpine);
             var bones = actor.Bones;
-            // Preserve the game position when restoring the imported T-pose. A
-            // stance bind has no pose to restore: the pose on screen is the
-            // reference, and moving it would be the jump this mode exists to
-            // avoid.
-            Vector3 anchor = useRestPose ? (Calibrated ? liveHip : initialHip) : bones[0].position;
-            if (useRestPose)
-            {
-                actor.RestoreBindPose();
-                bones[0].position = anchor;
-            }
+            // Capture rest rotations from the rig at either calibration path.
+            // A fallback stance defines the sensor's neutral, not the model's.
+            Vector3 anchor = hasStablePose ? liveHip : initialHip;
+            actor.RestoreBindPose();
+            bones[0].position = anchor;
             // The bind pose has straighter legs than whatever clip the model was
             // spawned in, so the hip height the game left behind is too low for
             // it: the shoes end up under the floor. Measure the shoe surface in
@@ -1235,18 +1124,11 @@ namespace AstraUnity
                 Vector3 forward = Vector3.Cross(shoulders.normalized, Vector3.up);
                 bones[0].rotation = FaceDirection(forward, opponentDirection) * bones[0].rotation;
             }
-            for (int i = 0; i < 19; i++) { bindRotations[i] = bones[i].rotation; liveRotations[i] = bones[i].rotation; valid[i] = false; }
+            for (int i = 0; i < 19; i++) bindRotations[i] = bones[i].rotation;
             toeBindings[0] = Quaternion.Inverse(bones[13].rotation) * bones[14].rotation;
             toeBindings[1] = Quaternion.Inverse(bones[17].rotation) * bones[18].rotation;
             ankleBindings[0] = Quaternion.Inverse(bones[12].rotation) * bones[13].rotation;
             ankleBindings[1] = Quaternion.Inverse(bones[16].rotation) * bones[17].rotation;
-            previousFacing = Quaternion.identity;
-            // The elbow's side and the wrist's stopwatch both describe the
-            // session that just ended: a re-bind can be a different person
-            // standing somewhere else, and a bend learned across one camera
-            // would aim the elbow through the chest on the other.
-            armBend[0] = armBend[1] = Vector3.zero;
-            wristMissingSince[0] = wristMissingSince[1] = -1f;
             baseHip = anchor;
             liveHip = baseHip;
             sensorHip = receiver.ToWorldPosition(hip.position);
@@ -1277,14 +1159,15 @@ namespace AstraUnity
             for (int i = 0; i < segments.GetLength(0); i++)
             {
                 int bone = segments[i,0]; Vector3 v;
-                valid[bone] = Direction(body, segments[i,1], segments[i,2], out v);
+                if (!Direction(body, segments[i,1], segments[i,2], out v)) v = Vector3.up;
                 baseline[bone] = v;
             }
-            CalibratedBodyId = body.id; calibratedSession = receiver.LatestFrame.session;
+            BindStablePose(body);
+            CalibratedBodyId = body.id; calibratedSession = receiver.LatestFrame?.session;
             Calibrated = true; bodySeenSince = -1f;
             calibrateNote = null;
             stanceBound = !useRestPose; calibratedAt = Time.unscaledTime;
-            status = useRestPose ? "Live " + PlayerTag + "; replay combat paused" : "Live " + PlayerTag + " (站姿绑定); replay combat paused";
+            status = useRestPose ? "Live " + PlayerTag : "Live " + PlayerTag + " (站姿绑定)";
             return true;
         }
 
@@ -1335,49 +1218,6 @@ namespace AstraUnity
                    Vector3.up * offset.y - modelDepth * Vector3.Dot(offset, sourceDepth);
         }
 
-        /// <summary>
-        /// Stops an upper arm from swinging across the chest while its own hand
-        /// is still beside the hip.
-        ///
-        /// The arm segment is nothing but a line from a tracked shoulder to a
-        /// tracked elbow, and of the two the elbow is the one the sensor guesses:
-        /// it sits on or against the torso most of the time, so its depth comes
-        /// from the tracker's own body model instead of from a measured surface,
-        /// and the guess leans forward. When the person opens both arms the
-        /// avatar answers by folding them in front of itself - which reads in the
-        /// eye-height player view as "my own arm is in my face", while from
-        /// behind the fight the same pose still looks like arms held out.
-        ///
-        /// The hand is not in that guess: it is the joint the hand tracker also
-        /// sees, and it is what the arm has to serve. So the elbow may only lead
-        /// the hand towards the avatar's front. A hand that really is out in
-        /// front buys the elbow the room to follow it, and a punch - hand and
-        /// elbow both forward - is left alone entirely.
-        /// </summary>
-        Vector3 BesideHand(SkeletonBody body, int bone, Vector3 direction)
-        {
-            bool left = bone == 5;
-            var shoulder = body.Joint(left ? JointType.LeftShoulder : JointType.RightShoulder);
-            var wrist = body.Joint(left ? JointType.LeftWrist : JointType.RightWrist);
-            if (shoulder == null || wrist == null || shoulder.status < 1 || wrist.status < 1) return direction;
-            Vector3 toHand = receiver.ToWorldPosition(wrist.position) - receiver.ToWorldPosition(shoulder.position);
-            if (toHand.sqrMagnitude < 0.0001f) return direction;
-            // Same frame the segment directions live in, so the two can be
-            // compared against one axis without a second set of books.
-            toHand = MapSensorOffset(toHand).normalized;
-            float handForward = Vector3.Dot(toHand, modelDepth);
-            float allowed = ArmForwardSlack + Mathf.Max(0f, handForward);
-            float forward = Vector3.Dot(direction, modelDepth);
-            if (forward <= allowed) return direction;
-            float excess = forward - allowed;
-            if (excess > armPush) armPush = excess;
-            Vector3 trimmed = direction - modelDepth * excess;
-            // A guess that was almost entirely forward has nothing left once the
-            // excess is gone. The hand is the one part of the arm two trackers
-            // agree on, so point the arm at it instead of inventing a lean.
-            return trimmed.sqrMagnitude < 0.09f ? toHand : trimmed.normalized;
-        }
-
         bool DirectionToOpponent(Vector3 position, out Vector3 direction)
         {
             direction = Vector3.zero;
@@ -1407,27 +1247,22 @@ namespace AstraUnity
             {1,5},{5,6},{6,17},{17,7},{9,10},{10,11},{9,13},{13,14}
         };
 
+        static readonly JointType[] CalibrationJoints = {
+            JointType.BaseSpine, JointType.MidSpine, JointType.ShoulderSpine,
+            JointType.LeftShoulder, JointType.RightShoulder
+        };
+
         string CalibrationIssue(SkeletonBody body)
         {
             if (body == null || !body.IsTracked) return "没有识别到人体";
-            var missing = new List<string>();
-            var checkedJoint = new bool[19];
-            for (int i = 0; i < RequiredSegmentCount; i++)
-                for (int n = 1; n <= 2; n++)
-                {
-                    int id = segments[i,n];
-                    if (checkedJoint[id]) continue;
-                    checkedJoint[id] = true;
-                    var joint = body.Joint((JointType)id);
-                    if (joint == null || joint.status == 0) missing.Add(jointNames[id]);
-                }
-            if (missing.Count > 0) return "未追踪：" + string.Join("、", missing.ToArray());
-            for (int i = 0; i < RequiredSegmentCount; i++)
+            foreach (var id in CalibrationJoints)
             {
-                Vector3 v;
-                if (!Direction(body, segments[i,1], segments[i,2], out v))
-                    return jointNames[segments[i,1]] + "与" + jointNames[segments[i,2]] + "位置过近";
+                var joint = body.Joint(id);
+                if (joint == null || joint.status == 0) return "未追踪：" + jointNames[(int)id];
             }
+            Vector3 shoulder = Measure(body, JointType.RightShoulder, out _) - Measure(body, JointType.LeftShoulder, out _);
+            if (Vector3.ProjectOnPlane(shoulder, Vector3.up).sqrMagnitude < .025f)
+                return "正对摄像头，让左右肩分开";
             // Legs are optional. Record what was skipped so the panel can say so
             // instead of silently pinning the legs to the bind pose.
             legNote = null;
@@ -1577,23 +1412,12 @@ namespace AstraUnity
         void LateUpdate()
         {
             if (game == null || actor == null || game.SelectionOpen) return;
-            // The body pose needs a calibration; the hands do not. They are an
-            // independent observation - 21 joints in the wrist's own frame plus
-            // the palm's basis - so the only thing they borrow from the body is
-            // where the wrist happens to be right now. Gating them on
-            // `Calibrated` is what made a 74 second session of correctly
-            // detected hands do nothing at all on screen: the body never held
-            // the T-pose, so `ApplyHands` was never reached.
-            SkeletonBody body = null;
-            if (Calibrated && receiver.IsReceiving && receiver.LatestFrame.bodies.Length > 0)
+            if (hasStablePose) RenderStablePose(Time.unscaledTime);
+            else
             {
-                var candidate = receiver.LatestFrame.bodies[0];
-                if (candidate.id == CalibratedBodyId && receiver.LatestFrame.session == calibratedSession)
-                    body = candidate;
+                game.CameraDuel?.SetTracking(Slot, false);
+                ApplyHands();
             }
-            if (body != null) { lastBody = body; lastBodyAt = Time.unscaledTime; ApplyBodyPose(body); }
-            else PlantClipFeet();
-            ApplyHands();
         }
 
         /// <summary>
@@ -1616,54 +1440,6 @@ namespace AstraUnity
         {
             if (Soles() == null) return;
             PlantFeet(actor.Bones);
-        }
-
-        void ApplyBodyPose(SkeletonBody body)
-        {
-            var bones = actor.Bones;
-            armPush = 0f;
-            float t = 1f - Mathf.Exp(-Mathf.Max(0.01f, smoothing) * Time.deltaTime);
-            var hip = body.Joint(JointType.BaseSpine);
-            if (hip != null && hip.status > 0)
-            {
-                liveHip = Vector3.Lerp(liveHip, baseHip + MapSensorOffset(receiver.ToWorldPosition(hip.position) - sensorHip), t);
-                bones[0].position = liveHip;
-            }
-            Vector3 opponentDirection;
-            Quaternion facing = DirectionToOpponent(liveHip, out opponentDirection)
-                ? FaceDirection(modelDepth, opponentDirection) : previousFacing;
-            Quaternion facingChange = facing * Quaternion.Inverse(previousFacing);
-            for (int i = 0; i < liveRotations.Length; i++) liveRotations[i] = facingChange * liveRotations[i];
-            previousFacing = facing;
-            // The hands only borrow the wrist's *position* from the body, so
-            // whatever turn the body got has to be given to them explicitly.
-            liveFacing = facing;
-            // Reorient the entire model, including bones that are not tracked.
-            bones[0].rotation = facing * bindRotations[0];
-            for (int i = 0; i < segments.GetLength(0); i++)
-            {
-                int bone = segments[i,0]; Vector3 current;
-                if (!valid[bone] || !Direction(body, segments[i,1], segments[i,2], out current)) continue;
-                if (bone == 5 || bone == 8) current = BesideHand(body, bone, current);
-                Quaternion desired = facing * Quaternion.FromToRotation(baseline[bone], current) * bindRotations[bone];
-                liveRotations[bone] = Quaternion.Slerp(liveRotations[bone], desired, t);
-                // 7 and 10 are the wrists. Keep their accumulated rotation
-                // current so handing them back does not jump, but do not write
-                // them: the palm's own orientation is measured, and a body
-                // rotation that overwrites it every frame would leave the hand
-                // following the tracked palm only a fraction of the way.
-                if (!(actor.wristOverridden && (bone == 7 || bone == 10)))
-                    bones[bone].rotation = liveRotations[bone];
-            }
-            // The sensor foot joints are used through the shin rows above: knee
-            // to ankle is a measured direction, so the knee angle is the
-            // person's own. Only a leg that was never tracked at calibration
-            // falls back to straight down - leaving it to the replay clip would
-            // put a bent knee under a tracked thigh.
-            if (!valid[12]) PointShinDown(bones[12], bones[13]);
-            if (!valid[16]) PointShinDown(bones[16], bones[17]);
-            PlantFeet(bones);
-            UpdatePlayerView(body);
         }
 
         /// <summary>
@@ -1961,7 +1737,6 @@ namespace AstraUnity
                     // arm freezes with the hand up by the head while the fingers
                     // carry on. The hand packet knows where the wrist is in the
                     // room, so point the forearm at it.
-                    if (hand.HasWrist) AimArm(hand.Wrist, hand.IsLeft);
                     actor.ApplyHandSkeleton(hand.IsLeft, handPoints, hx, hy, hz, hand.Grip);
                     if (hand.HasBasis) measured = true;
                     if (hand.IsLeft) { left = true; lastLeftHandAt = Time.unscaledTime; }
@@ -2045,191 +1820,6 @@ namespace AstraUnity
             Vector3 forward = liveFacing * modelDepth;
             if (forward.sqrMagnitude < 0.5f) return -1f;
             return Vector3.Angle(palmNormal.normalized, forward.normalized);
-        }
-
-        /// <summary>
-        /// Poses the whole arm from the hand tracker's wrist.
-        ///
-        /// Used only when the body tracker has no wrist for this arm at all. With
-        /// one, the segment table's own aim is the same measurement and better
-        /// placed. Without one every segment of that arm keeps its last
-        /// rotation, and with the hands held in front of the chest that is the
-        /// pose they were last seen in - the arm freezes with the hand up beside
-        /// the head while the fingers carry on moving, which is what the 11-29
-        /// 10:43 recording shows for fifteen seconds at a time.
-        ///
-        /// The elbow goes with the wrist: in the 11-29 P1 capture it was
-        /// untracked on 33 of the 33 frames the right wrist was, and 39 of the
-        /// left's 49, so turning the forearm about a frozen elbow would have
-        /// left exactly the jolt of a shove-from-the-shoulder that reads as
-        /// "the arm is not mine". Two lengths and the wrist fix the elbow to a
-        /// circle; the side of that circle is the last one this elbow bent to.
-        /// </summary>
-        void AimArm(Vector3 wristMm, bool isLeft)
-        {
-            if (actor == null || receiver == null || lastBody == null) return;
-            if (Time.unscaledTime - lastBodyAt > 0.3f) return;
-            if (sourceRight.sqrMagnitude < 0.5f) return;
-            int side = isLeft ? 0 : 1;
-            var wrist = lastBody.Joint(isLeft ? JointType.LeftWrist : JointType.RightWrist);
-            var shoulder = lastBody.Joint(isLeft ? JointType.LeftShoulder : JointType.RightShoulder);
-            if (wrist == null || shoulder == null || shoulder.status < 1) return;
-            var bones = actor.Bones;
-            int shoulderBone = isLeft ? 5 : 8, foreBone = isLeft ? 6 : 9, handBone = isLeft ? 7 : 10;
-            if (bones == null || bones.Length <= handBone) return;
-            if (bones[shoulderBone] == null || bones[foreBone] == null || bones[handBone] == null) return;
-            // Both ends through the receiver, the way the body path converts its
-            // own joints: ToWorldPosition is what carries millimetres into the
-            // metres the bones live in. Subtracting the two millimetre
-            // positions and adding that straight to a bone put the target a
-            // thousand times too far away, where the reach check dropped every
-            // solve in silence - a hand-off that never handed anything over.
-            Vector3 target = bones[shoulderBone].position +
-                             MapSensorOffset(receiver.ToWorldPosition(wristMm) -
-                                             receiver.ToWorldPosition(shoulder.position));
-            Vector3 shoulderAt = bones[shoulderBone].position;
-            Vector3 elbow = bones[foreBone].position;
-            // Lengths are the rig's, constant every frame, and the same two the
-            // real arm has: a target further away than their sum did not come
-            // from a hand.
-            float upper = (elbow - shoulderAt).magnitude;
-            float lower = (bones[handBone].position - elbow).magnitude;
-            if (upper < 1e-4f || lower < 1e-4f) return;
-            var elbowJoint = lastBody.Joint(isLeft ? JointType.LeftElbow : JointType.RightElbow);
-            if (wrist.status > 0)
-            {
-                // Tracked: the segment table aims this arm better than anything
-                // here can, but the elbow's side is worth remembering for the
-                // frames where it will not. Both ends measured, so the bend is
-                // the arm's own and not a mixture of the rig with the sensor.
-                if (elbowJoint != null && elbowJoint.status > 0)
-                    RememberBend(side,
-                        MapSensorOffset(receiver.ToWorldPosition(elbowJoint.position) -
-                                        receiver.ToWorldPosition(shoulder.position)),
-                        MapSensorOffset(receiver.ToWorldPosition(wrist.position) -
-                                        receiver.ToWorldPosition(shoulder.position)));
-                wristMissingSince[side] = -1f;
-                return;
-            }
-            // Two packets of a missing wrist before taking over. The tracker
-            // alternates between "no wrist" and "unsure" around the edges of a
-            // folded arm, and switching target on those frames shakes the arm
-            // as surely as the freeze did.
-            if (wristMissingSince[side] < 0f) wristMissingSince[side] = Time.unscaledTime;
-            else if (Time.unscaledTime - wristMissingSince[side] < 0.15f) return;
-            Vector3 span = target - shoulderAt;
-            float distance = span.magnitude;
-            if (distance < 0.15f * (upper + lower) || distance > 1.05f * (upper + lower)) return;
-            bool elbowTracked = elbowJoint != null && elbowJoint.status > 0;
-            // A tracked elbow is a measurement and beats anything solved here,
-            // so the upper arm is left where the segment table put it and only
-            // the forearm turns - it is the segment whose far end is missing.
-            if (elbowTracked)
-            {
-                Vector3 held = bones[foreBone].position;
-                Vector3 from = bones[handBone].position - held;
-                Vector3 to = target - held;
-                if (from.sqrMagnitude < 1e-8f || to.sqrMagnitude < 1e-8f) return;
-                bones[foreBone].rotation = Quaternion.FromToRotation(from, to) * bones[foreBone].rotation;
-                liveRotations[foreBone] = bones[foreBone].rotation;
-                return;
-            }
-            // Two-bone solve: the elbow sits on the circle the two lengths
-            // allow, and the one thing the lengths cannot say is which way round
-            // that circle it goes. The sensor never says either while the elbow
-            // is the joint it has lost - and it is lost on every frame the
-            // wrist is, in the 11-29 capture - so the side comes from the last
-            // arm this side had. An arm that has not moved is not a different
-            // pose.
-            float reach = Mathf.Clamp(distance, Mathf.Abs(upper - lower) + 1e-3f, upper + lower - 1e-3f);
-            Vector3 axis = span / distance;
-            float along = (upper * upper - lower * lower + reach * reach) / (2f * reach);
-            float outOfLine = Mathf.Sqrt(Mathf.Max(0f, upper * upper - along * along));
-            Vector3 bend = armBend[side];
-            bend -= axis * Vector3.Dot(bend, axis);
-            if (bend.sqrMagnitude < 1e-4f) bend = Vector3.Cross(axis, modelDepth);
-            if (bend.sqrMagnitude < 1e-4f) return;
-            bend.Normalize();
-            Vector3 wantedElbow = shoulderAt + axis * along + bend * outOfLine;
-            // The upper arm carries the elbow, so it is the one that has to
-            // move: turning the forearm alone left the elbow frozen where the
-            // arm was last seen and the hand stretched off it like a hose.
-            bones[shoulderBone].rotation = Quaternion.FromToRotation(elbow - shoulderAt, wantedElbow - shoulderAt)
-                                           * bones[shoulderBone].rotation;
-            liveRotations[shoulderBone] = bones[shoulderBone].rotation;
-            Vector3 placed = bones[foreBone].position;
-            Vector3 current = bones[handBone].position - placed;
-            Vector3 wanted = target - placed;
-            if (current.sqrMagnitude < 1e-8f || wanted.sqrMagnitude < 1e-8f) return;
-            bones[foreBone].rotation = Quaternion.FromToRotation(current, wanted) * bones[foreBone].rotation;
-            // Keep the accumulated rotation in step, or the next frame the body
-            // solver blends from the old one and the arm snaps back.
-            liveRotations[foreBone] = bones[foreBone].rotation;
-        }
-
-        /// <summary>
-        /// Stores which side of the shoulder-to-wrist line this elbow bends out
-        /// on, both offsets measured from the same shoulder and in the model's
-        /// own frame. Only an elbow the tracker still has can say, and only a
-        /// bend with some width to it: a straight arm has no side, and taking
-        /// its noise as one would flip the next solve through the chest.
-        /// </summary>
-        void RememberBend(int side, Vector3 elbow, Vector3 wrist)
-        {
-            if (elbow.sqrMagnitude < 1e-6f || wrist.sqrMagnitude < 1e-6f) return;
-            Vector3 line = wrist.normalized;
-            Vector3 bend = elbow - line * Vector3.Dot(elbow, line);
-            if (bend.magnitude < 0.05f * elbow.magnitude) return;
-            armBend[side] = bend.normalized;
-        }
-
-        /// <summary>
-        /// Aims a shin straight down from its knee. Only for a leg whose ankle
-        /// was never tracked at calibration - a tracked one is aimed at the
-        /// measured ankle by the segment table, which keeps the knee angle the
-        /// person actually made.
-        /// </summary>
-        static void PointShinDown(Transform knee, Transform ankle)
-        {
-            if (knee == null || ankle == null || !ankle.IsChildOf(knee)) return;
-            Vector3 direction = ankle.position - knee.position;
-            if (direction.sqrMagnitude < 0.000001f) return;
-            knee.rotation = Quaternion.FromToRotation(direction, Vector3.down) * knee.rotation;
-        }
-
-        void UpdatePlayerView(SkeletonBody body)
-        {
-            // This player's own two layers, not "Player 1"'s. With the names
-            // hard-coded, both retargeters moved P1's cameras: as soon as P2
-            // calibrated, P1's player view was re-seated at P2's head - inside
-            // P2's clothes - and P1's own-body overlay was drawn from there.
-            // That is the "the character view turns blank after the pose binds"
-            // report, and it is why only P1's inset broke.
-            if (game != null)
-            {
-                playerWorldCamera = game.PlayerWorldCamera(Slot);
-                playerBodyCamera = game.PlayerBodyCamera(Slot);
-            }
-            if (playerWorldCamera == null)
-            {
-                var obj = GameObject.Find($"Player {Slot + 1} opponent");
-                if (obj != null) playerWorldCamera = obj.GetComponent<Camera>();
-            }
-            if (playerBodyCamera == null)
-            {
-                var obj = GameObject.Find($"Player {Slot + 1} body");
-                if (obj != null) playerBodyCamera = obj.GetComponent<Camera>();
-            }
-            if (playerWorldCamera == null || playerBodyCamera == null) return;
-            // The game sets its normal view in Update. Apply the head's tracked
-            // tilt afterwards and keep both layered cameras at the same eye.
-            Vector3 current;
-            Quaternion tilt = Direction(body, (int)JointType.Neck, (int)JointType.Head, out current)
-                ? Quaternion.FromToRotation(baseline[3], current) : Quaternion.identity;
-            Quaternion rotation = tilt * playerWorldCamera.transform.rotation;
-            Vector3 eye = actor.Bones[4].position + Vector3.up * 0.10f + rotation * Vector3.forward * 0.05f;
-            playerWorldCamera.transform.SetPositionAndRotation(eye, rotation);
-            playerBodyCamera.transform.SetPositionAndRotation(eye, rotation);
         }
 
         static string HandNumber(HumanoidReplay hand, bool isLeft, bool aim)
@@ -2319,10 +1909,12 @@ namespace AstraUnity
                     " frameYaw=" + FrameYawDegrees().ToString("F1") +
                     " armDepth=" + (flipArmDepth ? "rotation" : "mirror") +
                     " armOrder=" + ArmOrder() +
-                    " armPush=" + armPush.ToString("F2") +
+                    " move=" + (movePlayer.Name ?? "-") +
+                    " plantL=" + supports[0].contact.Planted + " plantR=" + supports[1].contact.Planted +
                     " toeFix=" + toeFix.ToString("F1") +
                     " soleTilt=" + soleTilt.ToString("F1") +
                     " soleLeft=" + soleResidual.ToString("F1") +
+                    " soleGapCm=" + (soleHeightError * 100f).ToString("F1") +
                     " soleYaw=" + soleYaw.ToString("F1") +
                     " soleAir=" + (soleAirLeft || soleAirRight
                         ? (soleAirLeft ? "L" : "") + (soleAirRight ? "R" : "") : "-") +
@@ -2380,9 +1972,9 @@ namespace AstraUnity
             else if (receiver.LatestFrame.bodies.Length == 0)
                 text = "Astra：没识别到人 · 退到 1.5–3 米，全身入镜";
             else if (wait > 0.5f)
-                text = "Astra：未绑定（现在是回放动画）· 面向摄像头双臂平举 1 秒，"
+                text = "Astra：等待绑定 · 面向摄像头双臂平举 1 秒，"
                     + Mathf.CeilToInt(wait) + " 秒后按当前站姿自动绑定";
-            else text = "Astra：未绑定（现在是回放动画）· 正在按当前站姿绑定…";
+            else text = "Astra：正在按当前站姿绑定…";
             if (badgeStyle == null)
             {
                 badgeFont = Font.CreateDynamicFontFromOSFont("Microsoft YaHei", 14);
@@ -2559,7 +2151,7 @@ namespace AstraUnity
 
         void OnDestroy()
         {
-            if (live[Slot] == this) live[Slot] = null;
+            if (live[Slot] == this) { live[Slot] = null; game?.SetCameraDriver(Slot, false); }
             StopSender();
             StopPipeline();
             if (uiFont != null) Destroy(uiFont);

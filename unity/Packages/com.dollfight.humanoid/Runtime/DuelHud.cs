@@ -207,12 +207,14 @@ namespace DollFight
         void ArenaHud(DollFightDemo demo)
         {
             var f = demo.CurrentFrame;
+            var live = demo.CameraDuel;
             // Separated fighter rails leave the arena and central sightline visible.
             Fill(new Rect(0, 0, 1440, 32), Alpha(Ink, .58f));
             Display(new Rect(34, 5, 182, 31), "DOLL FIGHT", 27);
-            Text(new Rect(224, 10, 450, 23), "MOTION CAPTURE REHEARSAL", 10, White);
+            Text(new Rect(224, 10, 450, 23), live == null ? "MOTION CAPTURE REHEARSAL" : "LIVE CAMERA DUEL", 10, White);
             string venue = StageCatalog.Get(demo.SelectedStageId).displayName;
-            Text(new Rect(950, 10, 456, 23), venue + "   /   " + (demo.KnockoutMode ? "KNOCKOUT DUEL" : "THREE ROUND DUEL"), 10, White, TextAnchor.MiddleRight);
+            string mode = live != null ? "CAMERA MATCH" : demo.KnockoutMode ? "KNOCKOUT DUEL" : "THREE ROUND DUEL";
+            Text(new Rect(950, 10, 456, 23), venue + "   /   " + mode, 10, White, TextAnchor.MiddleRight);
             var art = demo.GetComponent<DuelArtDirection>();
             DisplaySide(demo, 0);
             for (int side = 0; side < 2; side++)
@@ -223,6 +225,16 @@ namespace DollFight
             }
             Slash(new Rect(649, 37, 142, 74), Alpha(Ink, .92f), 17);
             Fill(new Rect(660, 36, 120, 2), Acid);
+            if (live != null)
+            {
+                Text(new Rect(631, 14, 178, 22), "LIVE", 11, Acid, TextAnchor.MiddleCenter, true);
+                Number(new Rect(636, 36, 168, 64), f.distance.ToString("F2") + "m", 38, White);
+                Text(new Rect(388, 110, 664, 23), $"P1 {live.Status(0, Time.unscaledTime)}   ·   P2 {live.Status(1, Time.unscaledTime)}", 13, White, TextAnchor.MiddleCenter);
+                string contact = live.Contact(Time.unscaledTime);
+                if (contact != null) Text(new Rect(596, 133, 248, 26), contact, 17, Acid, TextAnchor.MiddleCenter, true);
+                if (demo.MatchFinished) Result(demo);
+                return;
+            }
             Text(new Rect(631, 14, 178, 22), demo.KnockoutMode ? "KNOCKOUT" : $"ROUND {f?.round ?? 1} / {demo.RoundCount}", 11, White, TextAnchor.MiddleCenter, true);
             float remaining = demo.KnockoutMode ? Mathf.Max(0, demo.RegulationDuration - demo.time) : f?.roundRemaining ?? 30;
             float seconds = demo.DisplaySeconds(remaining);
@@ -381,17 +393,22 @@ namespace DollFight
             Fill(new Rect(0, 0, 1440, 1), new Color(.20f, .25f, .29f));
             float y = (height - 34) * .5f;
             bool enabled = GUI.enabled;
+            bool live = demo.CameraDuel != null;
             GUI.enabled = enabled && demo.Ready;
-            if (Button(new Rect(24, y, 108, 34), demo.playing ? "暂停  Ⅱ" : "播放  ▶", demo.playing)) demo.TogglePlayback();
-            if (Button(new Rect(142, y, 96, 34), "重新开始")) demo.Restart();
-            Number(new Rect(257, y, 200, 34), $"{Clock(demo.DisplaySeconds(demo.time), false)} / {Clock(demo.DisplaySeconds(demo.RegulationDuration))}", 20, Muted, TextAnchor.MiddleLeft);
-            float regulationSeconds = demo.DisplaySeconds(demo.RegulationDuration);
-            string regulationLabel = (regulationSeconds <= 60 ? "展示短局 " : "常规对决 ") + Clock(regulationSeconds);
-            Text(new Rect(485, y, 455, 34), demo.KnockoutMode ? (demo.CurrentFrame?.overtime == true ? "加时 · HP 归零决胜" : regulationLabel + " · HP 归零决胜") : "三回合对决", 13, Muted, TextAnchor.MiddleCenter);
+            if (!live)
+            {
+                if (Button(new Rect(24, y, 108, 34), demo.playing ? "暂停  Ⅱ" : "播放  ▶", demo.playing)) demo.TogglePlayback();
+                Number(new Rect(257, y, 200, 34), $"{Clock(demo.DisplaySeconds(demo.time), false)} / {Clock(demo.DisplaySeconds(demo.RegulationDuration))}", 20, Muted, TextAnchor.MiddleLeft);
+                float regulationSeconds = demo.DisplaySeconds(demo.RegulationDuration);
+                string regulationLabel = (regulationSeconds <= 60 ? "展示短局 " : "常规对决 ") + Clock(regulationSeconds);
+                Text(new Rect(485, y, 455, 34), demo.KnockoutMode ? (demo.CurrentFrame?.overtime == true ? "加时 · HP 归零决胜" : regulationLabel + " · HP 归零决胜") : "三回合对决", 13, Muted, TextAnchor.MiddleCenter);
+            }
+            if (Button(new Rect(live ? 24 : 142, y, 96, 34), "重新开始")) demo.Restart();
             if (Button(new Rect(965, y, 134, 34), "玩家视角  V", demo.showPlayerViews)) demo.TogglePlayerViews();
             GUI.enabled = enabled;
             if (Button(new Rect(1111, y, 122, 34), "设置  Esc", SettingsOpen)) SettingsOpen = !SettingsOpen;
-            Number(new Rect(1250, y, 165, 34), demo.Ready ? $"{demo.Fps:0} FPS  /  {demo.speed:0.##}×" : "LOADING", 18, Muted, TextAnchor.MiddleRight);
+            string speed = live ? "" : $"  /  {demo.speed:0.##}×";
+            Number(new Rect(1250, y, 165, 34), demo.Ready ? $"{demo.Fps:0} FPS{speed}" : "LOADING", 18, Muted, TextAnchor.MiddleRight);
             GUI.matrix = old; GUI.enabled = enabled;
         }
 

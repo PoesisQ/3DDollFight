@@ -16,6 +16,15 @@ namespace DollFight.Tests
             SceneManager.LoadScene("DollFight", LoadSceneMode.Single);
             yield return WaitForReady();
             var demo = Object.FindFirstObjectByType<DollFightDemo>();
+            // Interactive Editor runs open the lobby and its temporary portrait
+            // actors. Enter the arena through the same selection flow as a player.
+            if (demo.SelectionOpen)
+            {
+                int lobby = demo.GetInstanceID();
+                demo.StartMatch(demo.SelectedCharacter(0).id, demo.SelectedCharacter(1).id, "underground");
+                yield return WaitForReady(lobby);
+                demo = Object.FindFirstObjectByType<DollFightDemo>();
+            }
             AssertSelectionAndFinalSnapshot(demo, "tripo-b9e9ce29", "team");
 
             int previous = demo.GetInstanceID();

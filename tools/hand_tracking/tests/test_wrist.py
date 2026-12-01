@@ -67,6 +67,16 @@ class WristPositionTests(unittest.TestCase):
         body = FakeBody({3: (0.0, 0.0, 1720.0), 2: (0.0, 0.0, 1800.0)})
         wrist = run.wrist_millimetres(hand(320, 240), body, "Left")
         self.assertAlmostEqual(wrist[2], 1720.0, places=3)
+        _, source = run.wrist_observation(hand(320, 240), body, "Left")
+        self.assertEqual(source, 3)
+
+    def test_span_uses_colour_pixel_aspect(self):
+        screen = hand(320, 240)["screen"]
+        screen[5], screen[17] = (0.482, 0.53), (0.532, 0.53)
+        screen[9] = (0.5, 0.55)
+        width, length = run.image_palm_span(screen)
+        self.assertAlmostEqual(width, 32.0, places=3)
+        self.assertAlmostEqual(length, 24.0, places=3)
 
     def test_no_depth_anywhere_means_no_position(self):
         self.assertIsNone(run.wrist_millimetres(hand(320, 240), FakeBody(), "Left"))

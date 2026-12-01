@@ -361,6 +361,9 @@ namespace DollFight
             }
         }
 
+        public Quaternion FromCanonicalRotation(int bone, Quaternion delta, Quaternion arenaFacing)
+            => arenaFacing * modelRoot.rotation * StageToUnity(delta) * bindWorld[bone];
+
         public void ResetSecondary()
         {
             if (ready && instance != null) instance.Runtime.SpringBone.RestoreInitialTransform();

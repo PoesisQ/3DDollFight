@@ -14,7 +14,7 @@ Unity 当前默认展示采用 1.2 倍源速率、55 秒常规时限的 showcase
 
 ## Astra 摄像头接入
 
-本分支提供单台 Astra 控制游戏 P1 的实验场景，以及双摄骨架并排展示。**只想尽快开打，看[使用说明](使用说明.md)**：打开 `unity` 工程里的 `Assets/AstraUnity/SingleCameraGame.unity`，按 Play、选角、选场地，摄像头和手部识别由游戏自己拉起。环境准备、校准和故障排查见 [Astra 接入说明](integrations/astra-unity-bridge/README.md)与[中文操作指南](integrations/astra-unity-bridge/操作指南.md)。手部 21 点骨架由独立的彩色通道估计，挂到身体骨架的手腕上驱动手指，见[手部识别说明](tools/hand_tracking/README.md)；**使用时注意双臂交叉不要超过三秒**，超过后双手会松掉、需要按 F1 →「重启摄像头」才能恢复（原因与修法见[交付说明](docs/hand-tracking-report.md#2026-11-11-傍晚交叉不要超过三秒先把它写成规矩)）。双人实时对战尚未完成。
+双人实时入口是 `Assets/AstraUnity/DualCameraGame.unity`。在 Unity 里按 Play、选角和场地，游戏按玩家槽分别启动 Astra 身体骨骼与彩色手部识别。单摄验证使用 `SingleCameraGame.unity`。脚底约束、遮挡补偿、真人动捕招式和 30 秒双路复验见[实时动作说明](docs/live-motion-validation.md)。环境准备见 [Astra 接入说明](integrations/astra-unity-bridge/README.md)，手部数据格式见[手部识别说明](tools/hand_tracking/README.md)。
 
 ## Unity 入口
 

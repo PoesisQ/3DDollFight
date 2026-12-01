@@ -98,6 +98,8 @@ def hand_entry(
     gesture: str = "unknown",
     basis=None,
     wrist=None,
+    estimated_depth: bool = False,
+    palm_span=None,
 ) -> dict:
     if side not in SIDES:
         raise ValueError(f"side must be one of {SIDES}, got {side!r}")
@@ -113,6 +115,12 @@ def hand_entry(
     cleaned = _clean_wrist(wrist)
     if cleaned is not None:
         entry["wrist"] = cleaned
+        if estimated_depth:
+            entry["estimatedDepth"] = True
+    if palm_span is not None:
+        width, length = palm_span
+        if all(math.isfinite(v) and 3 <= v <= 200 for v in (width, length)):
+            entry["palmSpan"] = [round(width, 2), round(length, 2)]
     return entry
 
 

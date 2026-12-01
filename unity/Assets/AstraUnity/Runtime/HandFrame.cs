@@ -35,6 +35,9 @@ namespace AstraUnity
         public float[] basis;
         /// <summary>Wrist position in sensor millimetres: x right, y up, z into the scene.</summary>
         public float[] wrist;
+        // Optional v4 fields. Legacy senders continue to use the original wrist.
+        public bool estimatedDepth, stale;
+        public float[] palmSpan;
 
         public bool IsLeft { get { return side == "Left"; } }
 

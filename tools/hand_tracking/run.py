@@ -355,11 +355,16 @@ def wrist_millimetres(hand: dict, body, side: str):
     Returns ``None`` when there is no depth to use or no picture position, and
     the receiver then keeps the wrist it had.
     """
+    return wrist_observation(hand, body, side)[0]
+
+
+def wrist_observation(hand: dict, body, side: str):
+    """Return the projected position and which body's joint supplied its depth."""
     if body is None:
-        return None
+        return None, None
     screen = hand.get("screen")
     if screen is None or len(screen) == 0:
-        return None
+        return None, None
     wrist_joint, elbow_joint, shoulder_joint = (16, 3, 2) if side == "Left" else (17, 6, 5)
     depth = None
     for joint in (wrist_joint, elbow_joint, shoulder_joint, 1):
@@ -368,15 +373,26 @@ def wrist_millimetres(hand: dict, body, side: str):
             depth = float(position[2])
             break
     if depth is None:
-        return None
+        return None, None
     width, height = WRIST_GRID
     u = float(screen[skeleton.WRIST][0]) * width
     v = float(screen[skeleton.WRIST][1]) * height
     if not (0.0 <= u <= width and 0.0 <= v <= height):
-        return None
+        return None, None
     x = (u - width * 0.5) * depth / FOCAL_X
     y = (height * 0.5 - v) * depth / FOCAL_Y
-    return (x, y, depth)
+    return (x, y, depth), joint
+
+
+def image_palm_span(screen):
+    """Two palm dimensions in the colour grid, before hand-local normalization."""
+    def separation(first, second):
+        return math.hypot(
+            (screen[first][0] - screen[second][0]) * WRIST_GRID[0],
+            (screen[first][1] - screen[second][1]) * WRIST_GRID[1],
+        )
+
+    return separation(5, 17), separation(skeleton.WRIST, 9)
 
 
 def body_joint_status(body, kind: int):
@@ -1220,6 +1236,11 @@ def main() -> int:
                 smoother = left_smoother if side == "Left" else right_smoother
                 curls = smoother.apply(curl_module.compute_curls(hand["points"]), delta)
                 gesture = curl_module.classify(curls)
+                wrist, depth_joint = wrist_observation(hand, body, side)
+                direct_depth = (
+                    depth_joint == (16 if side == "Left" else 17)
+                    and body_joint_status(body, depth_joint) == 2
+                )
                 entry = protocol.hand_entry(
                     side,
                     hand["score"],
@@ -1228,7 +1249,9 @@ def main() -> int:
                     curls,
                     gesture,
                     basis=wire_axes(axes),
-                    wrist=wrist_millimetres(hand, body, side),
+                    wrist=wrist,
+                    estimated_depth=not direct_depth,
+                    palm_span=image_palm_span(hand["screen"]),
                 )
                 entries.append(entry)
                 held[side] = (entry, now)
@@ -1245,7 +1268,7 @@ def main() -> int:
             # it is given up on anyway.
             for side, (entry, stamp) in held.items():
                 if side not in seen and now - stamp <= HAND_HOLD:
-                    entries.append(entry)
+                    entries.append({**entry, "stale": True})
                     # Marked, because a re-sent pose is the one frame where the
                     # packet and the picture disagree on purpose.
                     trace_hand(

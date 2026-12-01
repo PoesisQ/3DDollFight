@@ -78,8 +78,15 @@ namespace DollFight
         /// </summary>
         public float SoleHeight(int side)
         {
-            foreach (var skin in skins) UpdatePalette(skin);
+            Refresh();
             return Height(side == 0 ? 0 : 1);
+        }
+
+        public void ReadSoleHeights(out float left, out float right)
+        {
+            Refresh();
+            left = Height(0);
+            right = Height(1);
         }
 
         /// <summary>Re-reads the bone transforms after something moved them.</summary>
@@ -329,14 +336,20 @@ namespace DollFight
     public static class HumanoidLimbIK
     {
         public static void Solve(Transform a, Transform b, Transform c, Vector3 target)
+            => Solve(a, b, c, target, b.position - a.position);
+
+        public static void Solve(Transform a, Transform b, Transform c, Vector3 target, Vector3 bendDirection)
         {
             Quaternion endRotation = c.rotation;
             float upper = Vector3.Distance(a.position, b.position), lower = Vector3.Distance(b.position, c.position);
             Vector3 axis = target - a.position;
+            if (axis.sqrMagnitude < 1e-8f || upper < .005f || lower < .005f) return;
             float distance = Mathf.Clamp(axis.magnitude, Mathf.Abs(upper - lower) + 0.001f, upper + lower - 0.003f);
             axis.Normalize(); target = a.position + axis * distance;
-            Vector3 pole = Vector3.ProjectOnPlane(b.position - a.position, axis);
+            Vector3 pole = Vector3.ProjectOnPlane(bendDirection, axis);
+            if (pole.sqrMagnitude < 0.000001f) pole = Vector3.ProjectOnPlane(b.position - a.position, axis);
             if (pole.sqrMagnitude < 0.000001f) pole = Vector3.ProjectOnPlane(a.forward, axis);
+            if (pole.sqrMagnitude < 0.000001f) pole = Vector3.ProjectOnPlane(Vector3.right, axis);
             float along = (upper * upper + distance * distance - lower * lower) / (2 * distance);
             Vector3 middle = a.position + axis * along + pole.normalized * Mathf.Sqrt(Mathf.Max(0, upper * upper - along * along));
             a.rotation = Quaternion.FromToRotation(b.position - a.position, middle - a.position) * a.rotation;

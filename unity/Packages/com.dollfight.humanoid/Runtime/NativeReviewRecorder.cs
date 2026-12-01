@@ -43,10 +43,13 @@ namespace DollFight
                 textures[i] = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32);
                 textures[i].Create();
             }
-            string flip = SystemInfo.graphicsUVStartsAtTop ? "" : "-vf vflip";
+            // Unity's editor window can have odd dimensions. YUV420 requires
+            // even dimensions, so pad the encoded frame without scaling it.
+            string filters = SystemInfo.graphicsUVStartsAtTop ? "" : "vflip,";
+            string videoFilter = $"-vf \"{filters}pad=ceil(iw/2)*2:ceil(ih/2)*2\"";
             encoder = new Process { StartInfo = new ProcessStartInfo {
                 FileName = executable,
-                Arguments = $"-hide_banner -loglevel warning -nostdin -y -f rawvideo -pixel_format rgba -video_size {width}x{height} -framerate 30 -i pipe:0 -an {flip} -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -movflags +faststart \"{output}\"",
+                Arguments = $"-hide_banner -loglevel warning -nostdin -y -f rawvideo -pixel_format rgba -video_size {width}x{height} -framerate 30 -i pipe:0 -an {videoFilter} -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -movflags +faststart \"{output}\"",
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardError = true
             }};
