@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from preview import PreviewWindow  # noqa: E402
+from preview import WINDOW_NAME, PreviewWindow  # noqa: E402
 
 
 class FakeCv2:
@@ -85,7 +85,20 @@ class PreviewWindowTests(unittest.TestCase):
                 break
             threading.Event().wait(0.01)
         self.assertTrue(window.closed)
-        self.assertIn("DollFight camera + body skeleton", cv2.destroyed)
+        self.assertIn(WINDOW_NAME, cv2.destroyed)
+
+    def test_d_toggles_the_debug_pane_without_closing_the_camera(self):
+        cv2, window = self.make()
+        self.assertFalse(window.diagnostics)
+        for key, expected in ((ord("d"), True), (ord("D"), False)):
+            cv2.keys.append(key)
+            window.show("frame")
+            for _ in range(100):
+                if window.diagnostics == expected:
+                    break
+                threading.Event().wait(0.005)
+            self.assertEqual(window.diagnostics, expected)
+            self.assertFalse(window.closed)
 
     def test_drawing_calls_go_straight_to_cv2(self):
         cv2, window = self.make()

@@ -106,6 +106,7 @@ tools/hand_tracking/astra-color-P*.png
 # regenerated from a recording, and they describe one session on one rig.
 tools/hand_tracking/P*-joints.csv
 tools/hand_tracking/P*-trace.csv
+*.dollmotion
 
 # Gemini pose model is fetched locally, same rule as the hand model.
 tools/gemini_tracking/models/*.task

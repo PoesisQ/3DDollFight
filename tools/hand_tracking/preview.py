@@ -17,7 +17,7 @@ from __future__ import annotations
 import threading
 import time
 
-WINDOW_NAME = "DollFight camera + body skeleton"
+WINDOW_NAME = "DollFight camera  [D: diagnostics]"
 ESC = 27
 
 
@@ -31,6 +31,7 @@ class PreviewWindow:
         self._lock = threading.Lock()
         self._frame = None
         self._closed = threading.Event()
+        self._diagnostics = threading.Event()
         # Set when the window itself fails, so the caller can tell "the user
         # pressed Esc" apart from "there is no display".
         self.error = None
@@ -46,6 +47,10 @@ class PreviewWindow:
     @property
     def closed(self) -> bool:
         return self._closed.is_set()
+
+    @property
+    def diagnostics(self) -> bool:
+        return self._diagnostics.is_set()
 
     def show(self, frame) -> None:
         """Hand over one frame; the newest one wins if the window is behind."""
@@ -72,6 +77,11 @@ class PreviewWindow:
                     break
                 if pressed == ESC:
                     break
+                if pressed in (ord("d"), ord("D")):
+                    if self._diagnostics.is_set():
+                        self._diagnostics.clear()
+                    else:
+                        self._diagnostics.set()
         finally:
             self._closed.set()
             try:

@@ -13,6 +13,10 @@ hand frame, so they say where the fingers are but not how the palm is rolled
 around the forearm. Version 2 carried the skeleton only, version 1 only the 15
 finger curls; the receiver still accepts all four.
 
+An optional v4 leg entry uses the same image and capture clock. It identifies
+one visible swing leg by body id and side and carries its two unit directions,
+relative lift, visibility score and projected knee observability (bendView).
+
 Kept separate from the tracker so the wire format can be asserted in tests
 without MediaPipe or a camera.
 """
@@ -124,7 +128,9 @@ def hand_entry(
     return entry
 
 
-def encode(session: str, sequence: int, timestamp_ms: int, hands: Iterable[Mapping]) -> bytes:
+def encode(
+    session: str, sequence: int, timestamp_ms: int, hands: Iterable[Mapping], leg=None
+) -> bytes:
     message = {
         "version": VERSION,
         "session": session,
@@ -132,4 +138,6 @@ def encode(session: str, sequence: int, timestamp_ms: int, hands: Iterable[Mappi
         "timestampMs": int(timestamp_ms),
         "hands": list(hands),
     }
+    if leg is not None:
+        message["leg"] = leg
     return json.dumps(message, separators=(",", ":")).encode("utf-8")

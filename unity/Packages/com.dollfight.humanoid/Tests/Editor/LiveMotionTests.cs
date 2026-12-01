@@ -45,6 +45,47 @@ namespace DollFight.Tests
         }
 
         [Test]
+        public void WalkingOnATiltedCameraPlaneDoesNotBecomeFlight()
+        {
+            var floor = new LiveGroundReference();
+            var jump = new LiveTakeoff();
+            for (int i = 0; i < 160; ++i)
+            {
+                var travel = Vector3.forward * (i * .009f);
+                float height = travel.z * .085f;
+                floor.ObserveSlope(travel, height, Sample);
+                Assert.That(jump.Step(height, height, height + .015f, true, Sample), Is.False);
+            }
+            Assert.That(floor.Tilt(Vector3.forward), Is.EqualTo(.085f).Within(.012f));
+            jump.Reset();
+            jump.Step(0, 0, 0, true, Sample);
+            for (int i = 1; i <= 5; ++i) jump.Step(i*.03f, i*.035f, i*.035f+.005f, true, Sample);
+            Assert.That(jump.Flying, Is.True);
+            Assert.That(jump.Step(.008f, .004f, .025f, true, Sample), Is.False);
+        }
+
+        [Test]
+        public void FootAnchorStaysReachableWithoutLoweringOrMovingThePelvis()
+        {
+            var hip = new Vector3(.6f,.94f,.15f);
+            var ankle = LiveBalance.ReachableAnchor(new Vector3(-.1f,.14f,.05f),hip,.85f);
+            Assert.That(ankle.y, Is.EqualTo(.14f).Within(.0001f));
+            Assert.That(Vector3.Distance(hip, ankle), Is.LessThanOrEqualTo(.851f));
+        }
+
+        [Test]
+        public void StrikeClockKeepsContactTimesAndAcceleratesIntoContact()
+        {
+            const float hit = .40f, release = .65f, tick = .001f;
+            float At(float t) => LiveActionPlayer.SourcePhase(t, hit, release);
+            Assert.That(At(hit), Is.EqualTo(hit).Within(.0001f));
+            Assert.That(At(release), Is.EqualTo(release).Within(.0001f));
+            Assert.That((At(hit+tick)-At(hit-tick))/(2*tick), Is.InRange(1.58f,1.66f));
+            Assert.That((At(release+tick)-At(release-tick))/(2*tick), Is.InRange(.58f,.66f));
+            for (int i = 1; i <= 100; ++i) Assert.That(At(i*.01f), Is.GreaterThan(At((i-1)*.01f)));
+        }
+
+        [Test]
         public void SlowContinuousTravelReleasesAPlantedFoot()
         {
             var foot = new LiveFootPlant();

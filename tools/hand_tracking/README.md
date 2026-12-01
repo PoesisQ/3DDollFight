@@ -19,9 +19,12 @@
 cd tools\hand_tracking
 install.cmd       :: 建 .venv（Python 3.10）并装 MediaPipe
 fetch_model.cmd   :: 下载 hand_landmarker.task（约 7.8 MB）
+..\gemini_tracking\fetch_model.cmd
 ```
 
 模型不随仓库分发，`.venv` 与 `models/` 都已被 Git 忽略。
+
+最后一条安装共享的 Pose Landmarker Full。Unity 双机对战会复用每路手部识别已有的同一帧彩色图像来核对抬起的腿。每路最多有一帧在后台计算。证据太旧、人物不匹配或模型未安装时，腿部继续使用 Astra 深度骨架。可用 `--no-leg-cues` 在同一台机器做对照。
 
 ## 2. 每次这样跑
 
@@ -29,10 +32,10 @@ Unity 打开 `Assets/AstraUnity/SingleCameraGame.unity`，按 Play，完成选�
 
 **选角一结束，Unity 会自己启动 `run.py --start-bridge --preview`。** 面板上原来的「启动摄像头」按钮已经删掉，因为它会和 `run.py` 拉起的发送程序抢同一台 Astra；想手动接管时，先取消勾选 `AstraLivePlayer.autoStartPipeline`，再双击 `run.cmd`。
 
-预览窗口叫 `DollFight camera + body skeleton`，彩色画面上叠了两层东西：
+预览窗口默认显示原始彩色画面。在对应窗口按 **D** 可在右侧展开关节诊断，再按一次收起。诊断区有两组标记。
 
-- 双手 21 个**绿点**，以及每只手旁的 `palm` / `back` / `edge`；
-- 身体 19 个关节：**橙色骨线 + 青色关节点**，直接用传感器自己算的像素位置画在你身上。手臂的肘有时是推算出来的——见下。
+- 双手 21 个**绿点**，以及每只手旁的 `palm` / `back` / `edge`。
+- 身体 19 个关节用橙色骨线和青色关节点表示。肘被遮挡时的估计也画在右侧诊断区。
 
 骨架的 2D 位置不是这边另算的：桥在每帧报文里附上 SDK 对每个关节的投影（`screen` 字段，单位就是画面像素）。以前这里拿三维坐标按 60° 视场角反推，内参是猜的、轴向也是猜的，结果人和骨架经常左右错开——现在不猜了。`screen.ok` 为 false 的关节（未追踪、或 SDK 没给出投影）不画。
 
@@ -74,9 +77,10 @@ Unity 打开 `Assets/AstraUnity/SingleCameraGame.unity`，按 Play，完成选�
 | `--body-port` | 7012 | 镜像身体骨架的 UDP 端口，用于左右手配对；0 关闭 |
 | `--mirror` / `--no-mirror` | 开 | 交换 MediaPipe 左右手判定。Astra 彩色图未镜像，而 MediaPipe 按自拍镜像图输出，所以要交换 |
 | `--license` | 自动查找 | 身体跟踪授权文件。不填时依次查环境变量 `ASTRA_BODY_LICENSE`、`%ASTRA_LAB_ENV%\astra-body-license.txt`，与 Unity 面板的逻辑一致 |
-| `--preview` | 关 | 弹出预览窗口：手部绿点 + 身体骨架，Esc 退出 |
+| `--preview` | 关 | 显示镜头原画。D 切换并排诊断区，Esc 退出 |
+| `--leg-cues` | 开 | 安装共享姿态模型后，附送可见抬腿的光学观测 |
 | `--min-confidence` | 0.5 | 低于该置信度的手直接丢弃 |
-| `--trace` / `--trace-joints` | 空 | 身体逐帧 / 逐关节写 CSV，用来分清是位置在跳还是传感器降了置信度 |
+| `--trace` / `--trace-joints` | 空 | 身体逐帧 / 逐关节写 CSV。后者还将身体和手部通道的完整 UDP 包保存为同名 `.dollmotion` 文件供本地回放 |
 | `--trace-hands` | 空 | 每只手每帧一行的 CSV：上线的那组掌面轴、握拳闸门读到的 `grip`、报文里的 `curl`、以及身体骨架那只腕的 `status`。腕子「跳一下」时可以直接看是哪一列在跳，不必再从角色录像里反推 |
 
 有身体骨架时，左右手由**两只手腕的左右顺序**决定，`--mirror` 不再参与；只有拿不到身体数据时才回退到 MediaPipe 标签（此时 `--no-mirror` 可关闭交换）。
@@ -91,6 +95,8 @@ Unity 打开 `Assets/AstraUnity/SingleCameraGame.unity`，按 Play，完成选�
            "joints":[63 个数],"curls":[15 个数],"basis":[9 个数],
            "wrist":[-212.4, 96.0, 1840.3]}]}
 ```
+
+同一通道的可选顶层字段 `leg` 包含 `bodyId`、`side`（按 Astra 身体关节约定，0 左、1 右）、`capturedMs`（与本包时间同钟）、`thigh` 和 `shin`（相机坐标下的单位向量，Y 向上）、`lift`（双腿投影高度差相对支撑腿长度）、`score` 和 `bendView`（0–1）。其中 `bendView` 表示二维画面能否分清大腿、小腿的朝向。前者遮住后者时，抬腿本身可能可见，而膝角还需要动捕补足。只有一侧腿被可靠观察到时才随包发送。 [现场动作与回放步骤](../../docs/live-motion-validation.md)
 
 - `wrist`（四版新增）：手腕在**传感器毫米坐标**里的位置（X 右、Y 上、Z 进场景）。21 个关节
   在手的自身坐标系里，只说手指怎么摆、不说手在房间哪里；这个位置原本由身体骨架给，而身体

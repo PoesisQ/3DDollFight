@@ -116,6 +116,16 @@ namespace DollFight
 
     public static class LiveBalance
     {
+        // Keep a planted ankle inside the volume the avatar can reach at the
+        // current hip height. A noisy shoe cannot pull the whole torso along.
+        public static Vector3 ReachableAnchor(Vector3 ankle, Vector3 hip, float length)
+        {
+            float height = Mathf.Clamp(hip.y - ankle.y, 0, length * .96f);
+            float radius = Mathf.Sqrt(Mathf.Max(0, length * length - height * height));
+            Vector3 flat = Vector3.ProjectOnPlane(ankle - hip, Vector3.up);
+            return ankle + Vector3.ClampMagnitude(flat, Mathf.Min(radius, length * .58f)) - flat;
+        }
+
         // Transfer a measured bend onto the avatar's own femur and shin.
         public static float LegSpan(Vector3 thigh, Vector3 shin, float upper, float lower)
         {
@@ -125,7 +135,7 @@ namespace DollFight
 
         public static Vector3 SwingLeg(Vector3 observed, Vector3 authored, float authoredWeight, float modelSpan)
         {
-            if (observed.sqrMagnitude < 1e-6f) return authored;
+            if (observed.sqrMagnitude < 1e-6f) return authored.normalized * modelSpan;
             var direction = authored.sqrMagnitude > 1e-6f
                 ? Vector3.Slerp(observed.normalized, authored.normalized, authoredWeight)
                 : observed.normalized;
@@ -179,7 +189,21 @@ namespace DollFight
     {
         public float Offset { get; private set; }
         float quiet;
-        public void Reset() { Offset = quiet = 0; }
+        Vector2 gradient;
+        public void Reset() { Offset = quiet = 0; gradient = Vector2.zero; }
+        public float Tilt(Vector3 displacement) => gradient.x * displacement.x + gradient.y * displacement.z;
+
+        // Learn the change in resting ankle height across this camera's floor.
+        // A stationary player cannot identify pitch or roll from a single point.
+        public void ObserveSlope(Vector3 offset, float height, float dt)
+        {
+            var horizontal = new Vector2(offset.x, offset.z);
+            if (horizontal.sqrMagnitude < .035f) return;
+            float residual = height - Offset - Vector2.Dot(gradient, horizontal);
+            gradient += horizontal * (Mathf.Clamp(residual, -.065f, .065f) * Mathf.Min(1, dt * 3f) /
+                (.07f + horizontal.sqrMagnitude));
+            gradient = Vector2.ClampMagnitude(gradient, .26f);
+        }
         public void Observe(float lowerHeight, float horizontalSpeed, float verticalSpeed, float pelvisRise, float dt)
         {
             bool quietFoot = Mathf.Abs(lowerHeight) < .135f && horizontalSpeed < .22f &&
@@ -187,6 +211,36 @@ namespace DollFight
             quiet = quietFoot ? quiet + dt : 0;
             if (quiet > .10f)
                 Offset = Mathf.MoveTowards(Offset, Mathf.Clamp(lowerHeight, -.095f, .095f), dt * .19f);
+        }
+    }
+
+    // With two independent ankle detectors a fast step can release both
+    // contacts. Flight needs a rising pelvis and a bilateral takeoff.
+    public sealed class LiveTakeoff
+    {
+        float previousRise, previousLow, riseSpeed, footSpeed, flightTime;
+        bool ready;
+        public bool Flying { get; private set; }
+        public void Reset() { ready = Flying = false; riseSpeed = footSpeed = flightTime = 0; }
+        public bool Step(float rise, float low, float high, bool measured, float dt)
+        {
+            if (!measured) { ready = false; Flying = false; return false; }
+            if (ready)
+            {
+                float w = 1 - Mathf.Exp(-dt * 19f);
+                riseSpeed = Mathf.Lerp(riseSpeed, (rise - previousRise) / dt, w);
+                footSpeed = Mathf.Lerp(footSpeed, (low - previousLow) / dt, w);
+            }
+            if (Flying)
+            {
+                flightTime += dt;
+                Flying = flightTime < .68f && low > .035f && rise > .005f;
+            }
+            else if (ready && rise > .052f && low > .060f && high - low < .15f &&
+                riseSpeed > .32f && footSpeed > .30f)
+            { Flying = true; flightTime = 0; }
+            previousRise = rise; previousLow = low; ready = true;
+            return Flying;
         }
     }
 

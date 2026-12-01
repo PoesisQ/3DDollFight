@@ -2,7 +2,7 @@
 
 Reads colour frames (from the bridge's colour feed, or from the camera's own
 UVC interface with ``--uvc-ordinal``), turns each detected hand into a 21-joint
-skeleton expressed in the wrist's own frame, and sends ``dollfight-hands-3``
+skeleton expressed in the wrist's own frame, and sends ``dollfight-hands-4``
 datagrams to Unity. The body skeleton mirrored on the second port tells us
 which wrist each hand belongs to, so left/right can never be swapped by a
 mirrored image.
@@ -29,6 +29,8 @@ from pathlib import Path
 
 import curls as curl_module
 import hand3d
+import leg_cues
+import motion_packets
 import numpy as np
 import overlay
 import protocol
@@ -116,7 +118,15 @@ def parse_args() -> argparse.Namespace:
         default=True,
         help="swap MediaPipe handedness (Astra colour is not mirrored)",
     )
-    parser.add_argument("--preview", action="store_true", help="show a local window with landmarks")
+    parser.add_argument(
+        "--preview", action="store_true", help="show raw colour; D toggles diagnostics beside it"
+    )
+    parser.add_argument(
+        "--leg-cues",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="use the installed pose model to corroborate visible lifted legs",
+    )
     parser.add_argument(
         "--preview-offset-x",
         type=float,
@@ -386,6 +396,7 @@ def wrist_observation(hand: dict, body, side: str):
 
 def image_palm_span(screen):
     """Two palm dimensions in the colour grid, before hand-local normalization."""
+
     def separation(first, second):
         return math.hypot(
             (screen[first][0] - screen[second][0]) * WRIST_GRID[0],
@@ -1054,10 +1065,13 @@ def main() -> int:
     feed = None
     body = None
     tracker = None
+    sink = None
     preview = None
     trace = None
     joints_trace = None
     hands_trace = None
+    colour_legs = None
+    wire_trace = None
     try:
         feed = connect_uvc(args) if uses_uvc(args) else connect_feed(args.color_port)
         tracker = HandTracker(mirror_sides=args.mirror)
@@ -1072,6 +1086,8 @@ def main() -> int:
                 )
 
         sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        if args.leg_cues and body is not None and leg_cues.MODEL.is_file():
+            colour_legs = leg_cues.ColourLegs()
         session = f"{Path(sys.executable).stat().st_size}-{int(time.time() * 1000)}"
         left_smoother = curl_module.CurlSmoother()
         right_smoother = curl_module.CurlSmoother()
@@ -1106,6 +1122,11 @@ def main() -> int:
             joints_trace = open(args.trace_joints, "w", encoding="utf-8", newline="")
             joints_trace.write("t,id,type,status,u,v,du,dv,x,y,z\n")
             print(f"关节坐标逐步写入 {args.trace_joints}")
+            wire_trace = motion_packets.MotionWriter(
+                Path(args.trace_joints).with_suffix(".dollmotion")
+            )
+            if body is not None:
+                body.on_packet = lambda packet: wire_trace.write(motion_packets.BODY, packet)
         if args.trace_hands:
             hands_trace = open(args.trace_hands, "w", encoding="utf-8", newline="")
             hands_trace.write(
@@ -1119,11 +1140,11 @@ def main() -> int:
             # Two rigs run side by side, so the titles have to differ: OpenCV
             # treats an identical name as the same window and the second
             # instance would draw over the first one's picture.
-            title = f"DollFight {args.label} camera + body skeleton" if args.label else None
+            title = f"DollFight {args.label} camera  [D: diagnostics]" if args.label else None
             # Name the UVC index: both Astra cameras are called "USB Camera",
             # so this is the only way to tell which window is which camera.
             if title and isinstance(feed, UvcFeed):
-                title = f"DollFight {args.label} UVC {feed.index} + body skeleton"
+                title = f"DollFight {args.label} UVC {feed.index}  [D: diagnostics]"
             preview = PreviewWindow(cv2, name=title) if title else PreviewWindow(cv2)
 
         prefix = f"[{args.label}] " if args.label else ""
@@ -1171,8 +1192,8 @@ def main() -> int:
             # them: the gap between the two numbers is the sensor losing limbs.
             body_screens = body.screens() if body is not None else {}
             sure_screens = body.screens(min_status=2) if body is not None else {}
-            # This is a display-only correction in the SDK's pixel grid. It
-            # must not change the 3-D skeleton sent to the Unity character.
+            # Register SDK pixels to the colour view for association and
+            # diagnostics. The depth skeleton keeps its native 3-D coordinates.
             live_screens = {
                 kind: (
                     point[0] * args.preview_scale_x + args.preview_offset_x,
@@ -1180,6 +1201,14 @@ def main() -> int:
                 )
                 for kind, point in body_screens.items()
             }
+            leg = None
+            if colour_legs is not None:
+                shoulders = (
+                    np.array([live_screens[2], live_screens[5]]) / body.screen_size()
+                    if 2 in sure_screens and 5 in sure_screens
+                    else None
+                )
+                leg = colour_legs.sample(image, now, body.body_id, shoulders)
             if trace is not None and body is not None:
                 for row in body.summary():
                     torso = row.get("torso") or {}
@@ -1291,28 +1320,25 @@ def main() -> int:
                     lift.reset(side)
 
             # Keep a steady heartbeat so Unity can fall back when hands leave the view.
-            if entries or now - last_send > 0.2:
-                sink.sendto(
-                    protocol.encode(session, sequence, int(now * 1000), entries),
-                    (args.host, args.hand_port),
-                )
+            if entries or leg is not None or now - last_send > 0.2:
+                payload = protocol.encode(session, sequence, int(now * 1000), entries, leg=leg)
+                sink.sendto(payload, (args.host, args.hand_port))
+                if wire_trace is not None:
+                    wire_trace.write(motion_packets.HAND, payload)
                 last_send = now
             sequence += 1
             counted += 1
 
+            diagnostic = preview is not None and preview.diagnostics
             if preview is not None:
-                frame = image[:, :, ::-1].copy()
-                # Colour runs at 320x240 so two cameras fit on one USB bus; the
-                # joints are projected into the SDK's 640x480 depth grid. Scale
-                # the picture up to that grid rather than scaling every joint
-                # down, so the drawing code stays bit-for-bit what the
-                # single-camera build used.
-                if body is not None:
-                    grid = body.screen_size()
-                    if frame.shape[1] != grid[0] or frame.shape[0] != grid[1]:
-                        frame = preview.cv2.resize(
-                            frame, (grid[0], grid[1]), interpolation=preview.cv2.INTER_LINEAR
-                        )
+                camera_frame = image[:, :, ::-1].copy()
+                if not diagnostic:
+                    preview.show(camera_frame)
+            if diagnostic:
+                # Project into the depth pixel grid on a separate surface.
+                # The camera pane always retains its original pixels.
+                grid = body.screen_size() if body is not None else (image.shape[1], image.shape[0])
+                frame = np.full((grid[1], grid[0], 3), (32, 27, 24), dtype=np.uint8)
                 # Body first: the hand dots have to stay legible on top of it.
                 # Joints with no report at all keep their last pixel for a
                 # moment - see overlay.JointTrack.
@@ -1419,11 +1445,15 @@ def main() -> int:
                         (0, 0, 255),
                         2,
                     )
-                preview.show(frame)
-                if preview.closed:
-                    if preview.error is not None:
-                        print(f"预览窗口已关闭：{preview.error}")
-                    break
+                if frame.shape[:2] != camera_frame.shape[:2]:
+                    frame = preview.cv2.resize(
+                        frame, (camera_frame.shape[1], camera_frame.shape[0])
+                    )
+                preview.show(np.concatenate((camera_frame, frame), axis=1))
+            if preview is not None and preview.closed:
+                if preview.error is not None:
+                    print(f"预览窗口已关闭：{preview.error}")
+                break
 
             if counted % 60 == 0:
                 rate = counted / max(1e-3, now - started)
@@ -1445,6 +1475,12 @@ def main() -> int:
     except ColorFeedError as error:
         print(f"彩色流中断：{error}")
     finally:
+        if colour_legs is not None:
+            colour_legs.close()
+        if wire_trace is not None:
+            wire_trace.close()
+        if sink is not None:
+            sink.close()
         if trace is not None:
             trace.close()
         if joints_trace is not None:

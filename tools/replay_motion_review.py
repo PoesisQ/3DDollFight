@@ -10,6 +10,7 @@ from itertools import groupby
 from pathlib import Path
 
 import numpy as np
+from hand_tracking.motion_packets import session_packets
 from simulate_live_motion import BASIS, FPS, body_packet, hand_packet, points
 
 from dollfight.transitions import normalized_clip
@@ -97,12 +98,15 @@ def schedule(traces):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--session", type=Path, help="Replay a dual-camera Record Motion Session directory"
+    )
     for slot in (1, 2):
         parser.add_argument(
             f"--p{slot}", type=Path, default=ROOT / f"tools/hand_tracking/P{slot}-joints.csv"
         )
     args = parser.parse_args()
-    packets = schedule([args.p1, args.p2])
+    packets = session_packets(args.session) if args.session else schedule([args.p1, args.p2])
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
         start = time.perf_counter()
         for t, port, payload in packets:

@@ -128,6 +128,24 @@ namespace AstraUnity
         private static bool Finite(float value) { return !float.IsNaN(value) && !float.IsInfinity(value); }
     }
 
+    [Serializable]
+    public sealed class ColourLeg
+    {
+        public int bodyId, side;
+        public long capturedMs;
+        public float lift, score, bendView;
+        public float[] thigh, shin;
+
+        public bool Matches(int person, long messageMs, double receivedAge)
+        {
+            double age = receivedAge + (messageMs - capturedMs) * .001;
+            return person == bodyId && bodyId > 0 && side is 0 or 1 && capturedMs >= 0 &&
+                capturedMs <= messageMs && age >= 0 && age < .18 && score is >= .58f and <= 1 &&
+                lift is >= .18f and <= 1.8f && bendView is >= 0 and <= 1 && Unit(thigh) && Unit(shin);
+        }
+        static bool Unit(float[] v) => v?.Length == 3 && new Vector3(v[0],v[1],v[2]).sqrMagnitude is > .96f and < 1.04f;
+    }
+
     /// <summary>
     /// Hand payload kept deliberately separate from the 19 joint body frame, as
     /// required by docs/contracts.md: fingers extend through a new versioned
@@ -141,6 +159,7 @@ namespace AstraUnity
         public long sequence;
         public long timestampMs;
         public HandEntry[] hands;
+        public ColourLeg leg;
 
         public bool IsValid()
         {

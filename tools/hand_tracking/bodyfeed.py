@@ -37,6 +37,7 @@ class BodyFeed:
         self.socket.setblocking(False)
         self.port = self.socket.getsockname()[1]
         self.frame = None
+        self.on_packet = None
         self.updated_at = 0.0
         self.received = 0
         # Which body this feed is following. The SDK reports every person it can
@@ -79,6 +80,8 @@ class BodyFeed:
                 continue
             if not isinstance(message.get("bodies"), list):
                 continue
+            if self.on_packet is not None:
+                self.on_packet(datagram)
             # A new session means the bridge restarted, so any id pinned from the
             # previous one refers to nobody - and any pixel the preview is
             # holding belongs to a skeleton that no longer exists.
