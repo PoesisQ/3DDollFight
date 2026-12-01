@@ -13,6 +13,9 @@ namespace DollFight
         readonly string[] actions = new string[2];
         readonly float[] actionUntil = new float[2];
         readonly float[] guardRecoverAt = new float[2];
+        readonly Vector3[] impulses = new Vector3[2];
+        readonly float[] impactAt = { -100, -100 };
+        public event System.Action<DuelContact> Impact;
         float contactUntil, lastTick;
         readonly DuelFrame frame = new DuelFrame {
             health = new[] { 100f, 100f }, guardEnergy = new[] { 100f, 100f },
@@ -38,6 +41,12 @@ namespace DollFight
         }
 
         public string Contact(float now) => now < contactUntil ? frame.lastContact : null;
+
+        public Vector3 Reaction(int player, float now)
+        {
+            float t = (now - impactAt[player]) / .068f;
+            return t is < 0 or > 8 ? Vector3.zero : impulses[player] * (t * Mathf.Exp(1 - t));
+        }
 
         public void SetDefense(int player, bool guard, bool crouch)
         {
@@ -69,8 +78,8 @@ namespace DollFight
                 if (!strike.valid || strike.serial == hitSerial[i] || !tracked[i] || !tracked[1 - i] ||
                     frame.health[0] <= 0 || frame.health[1] <= 0) continue;
                 Transform[] target = i == 0 ? p2 : p1;
-                if (!TouchesBody(strike.previous, strike.current, target[0].position,
-                    (target[5].position + target[8].position) * .5f, target[4].position, strike.kick)) continue;
+                if (!ContactPoint(strike.previous, strike.current, target[0].position,
+                    (target[5].position + target[8].position) * .5f, target[4].position, strike.kick, out var point)) continue;
                 hitSerial[i] = strike.serial;
                 int defender = 1 - i;
                 float cost = strike.kick ? 32 : 22;
@@ -85,6 +94,13 @@ namespace DollFight
                 frame.health[defender] = Mathf.Max(0, frame.health[defender] - damage);
                 frame.lastContact = blocked ? $"P{defender + 1} 格挡" : $"P{i + 1} 命中";
                 contactUntil = now + .72f;
+                impactAt[defender] = now;
+                impulses[defender] = (defender == 0 ? gap : -gap).normalized * (blocked ? 3.5f : strike.kick ? 9f : 7f);
+                Impact?.Invoke(new DuelContact {
+                    id = $"live-{i}-{strike.serial}", time = now, round = frame.round,
+                    attacker = i, defender = defender, action = actions[i], damage = damage,
+                    outcome = blocked ? "block" : "hit", position = HumanoidReplay.StageToUnity(point)
+                });
                 if (frame.health[1 - i] == 0)
                 {
                     frame.matchWinner = frame.roundWinner = i;
@@ -96,6 +112,9 @@ namespace DollFight
         // Segment sampling is bounded to a few centimetres to avoid tunnelling
         // across a target between two output frames.
         public static bool TouchesBody(Vector3 first, Vector3 last, Vector3 hip, Vector3 chest, Vector3 head, bool kick)
+            => ContactPoint(first, last, hip, chest, head, kick, out _);
+
+        static bool ContactPoint(Vector3 first, Vector3 last, Vector3 hip, Vector3 chest, Vector3 head, bool kick, out Vector3 point)
         {
             if ((last - first).sqrMagnitude > .45f * .45f) first = last;
             int steps = Mathf.Max(1, Mathf.CeilToInt((last - first).magnitude / .04f));
@@ -104,8 +123,9 @@ namespace DollFight
             {
                 Vector3 sample = Vector3.Lerp(first, last, (float)i / steps);
                 if (SegmentDistanceSquared(sample, hip, chest) <= radius * radius ||
-                    (sample - head).sqrMagnitude <= .155f * .155f) return true;
+                    (sample - head).sqrMagnitude <= .155f * .155f) { point = sample; return true; }
             }
+            point = default;
             return false;
         }
 

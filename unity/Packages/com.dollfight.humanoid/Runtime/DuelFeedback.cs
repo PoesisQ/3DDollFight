@@ -90,6 +90,14 @@ namespace DollFight
                     consumed.Add(ContactKey(contacts[i], i));
         }
 
+        public void LiveImpact(DuelContact contact)
+        {
+            if (!focused || applicationPaused || !isActiveAndEnabled) return;
+            activePlayback = true;
+            UpdateSettings();
+            Emit(contact);
+        }
+
         public void Advance(float previousTime, float currentTime, DuelContact[] contacts, bool playing)
         {
             if (!float.IsFinite(previousTime) || !float.IsFinite(currentTime)) return;

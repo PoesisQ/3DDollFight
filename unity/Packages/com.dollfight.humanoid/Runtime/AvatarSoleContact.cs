@@ -9,7 +9,7 @@ namespace DollFight
     public sealed class AvatarSoleContact
     {
         struct Sample { public Vector3 vertex; public BoneWeight weight; public int mesh; }
-        sealed class Skin { public Transform[] bones; public Matrix4x4[] bind, palette; }
+        sealed class Skin { public Transform[] bones; public Matrix4x4[] bind, palette; public int[] sampledBones; }
         readonly List<Skin> skins = new List<Skin>();
         readonly List<Sample>[] samples = { new List<Sample>(), new List<Sample>() };
         /// <summary>Up direction of each shoe, expressed in that foot bone's own frame.</summary>
@@ -28,6 +28,7 @@ namespace DollFight
                 var mesh = renderer.sharedMesh;
                 var skin = new Skin { bones = renderer.bones, bind = mesh.bindposes, palette = new Matrix4x4[renderer.bones.Length] };
                 int meshIndex = skins.Count; skins.Add(skin); UpdatePalette(skin);
+                var used = new HashSet<int>();
                 Vector3[] vertices = mesh.vertices; BoneWeight[] weights = mesh.boneWeights;
                 for (int side = 0; side < 2; side++)
                 {
@@ -50,7 +51,17 @@ namespace DollFight
                         { heights[cell] = world.y; cells[cell] = sample; }
                     }
                     samples[side].AddRange(cells.Values);
+                    foreach (var sample in cells.Values)
+                    {
+                        var w = sample.weight;
+                        if (w.weight0 > 0) used.Add(w.boneIndex0);
+                        if (w.weight1 > 0) used.Add(w.boneIndex1);
+                        if (w.weight2 > 0) used.Add(w.boneIndex2);
+                        if (w.weight3 > 0) used.Add(w.boneIndex3);
+                    }
                 }
+                skin.sampledBones = new int[used.Count];
+                used.CopyTo(skin.sampledBones);
             }
             if (samples[0].Count == 0 || samples[1].Count == 0)
                 throw new System.ArgumentException("New avatar has no weighted shoe surface for contact calibration");
@@ -293,7 +304,12 @@ namespace DollFight
 
         void UpdatePalette(Skin skin)
         {
-            for (int i = 0; i < skin.palette.Length; i++) skin.palette[i] = skin.bones[i].localToWorldMatrix * skin.bind[i];
+            if (skin.sampledBones == null)
+            {
+                for (int i = 0; i < skin.palette.Length; i++) skin.palette[i] = skin.bones[i].localToWorldMatrix * skin.bind[i];
+                return;
+            }
+            foreach (int i in skin.sampledBones) skin.palette[i] = skin.bones[i].localToWorldMatrix * skin.bind[i];
         }
         Vector3 Position(Sample s)
         {

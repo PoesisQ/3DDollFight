@@ -40,7 +40,8 @@ namespace DollFight
             {
                 // One good-looking but anatomically implausible jump is not a
                 // move. Require three spatially consistent samples to reacquire.
-                candidateCount = candidateCount > 0 && (candidate - position).sqrMagnitude < .09f * .09f
+                float nextRadius = .035f + maxSpeed * dt;
+                candidateCount = candidateCount > 0 && (candidate - position).sqrMagnitude < nextRadius * nextRadius
                     ? candidateCount + 1 : 1;
                 candidate = position;
                 if (candidateCount < 3 || confidence < .7f) observed = false;
@@ -89,7 +90,8 @@ namespace DollFight
             Vector3 drift = Vector3.ProjectOnPlane(target - Anchor, Vector3.up);
             if (Planted)
             {
-                bool moving = lift > .06f || (drift.sqrMagnitude > .15f * .15f && speed > .23f);
+                bool moving = lift > .06f || (drift.magnitude > .10f && speed > .19f) ||
+                              drift.magnitude > .19f;
                 releaseTime = moving ? releaseTime + dt : 0;
                 if (releaseTime >= .045f) { Planted = false; stableTime = 0; }
             }
@@ -103,10 +105,48 @@ namespace DollFight
 
         public void Blend(float dt) =>
             Weight = Mathf.MoveTowards(Weight, Planted ? 1 : 0, dt / (Planted ? .09f : .065f));
+
+        public void BearWeight(Vector3 ground)
+        {
+            if (!Planted) Anchor = ground;
+            Planted = true;
+            stableTime = releaseTime = 0;
+        }
     }
 
     public static class LiveBalance
     {
+        // Transfer a measured bend onto the avatar's own femur and shin.
+        public static float LegSpan(Vector3 thigh, Vector3 shin, float upper, float lower)
+        {
+            float cosine = Mathf.Clamp(Vector3.Dot(thigh.normalized, shin.normalized), -1f, 1f);
+            return Mathf.Sqrt(Mathf.Max(0, upper * upper + lower * lower + 2 * upper * lower * cosine));
+        }
+
+        public static Vector3 SwingLeg(Vector3 observed, Vector3 authored, float authoredWeight, float modelSpan)
+        {
+            if (observed.sqrMagnitude < 1e-6f) return authored;
+            var direction = authored.sqrMagnitude > 1e-6f
+                ? Vector3.Slerp(observed.normalized, authored.normalized, authoredWeight)
+                : observed.normalized;
+            return direction.normalized * modelSpan;
+        }
+
+        // A pelvis falling in camera space is ambiguous as a person approaches
+        // a tilted lens. Shortening of the longer supporting leg corroborates
+        // a squat; one bent kicking leg cannot produce that evidence.
+        public static float PelvisDrop(float measuredDrop, float shortening, bool supported, float previous)
+        {
+            float observed = Mathf.Max(0, measuredDrop);
+            float evidence = supported ? Mathf.Max(0, shortening) + .035f : previous;
+            return Mathf.Min(observed, evidence);
+        }
+
+        public static bool SingleSupport(float lowerLift, float upperLift, float downSpan,
+            float legLength, bool raisedKnee, bool jumping)
+            => !jumping && raisedKnee && upperLift - lowerLift > .18f * legLength &&
+               lowerLift < .21f * legLength && downSpan > .66f * legLength;
+
         public static Vector3 LimitArena(Vector3 position, Vector3 home, Vector3 otherHome)
         {
             Vector3 axis = Vector3.ProjectOnPlane(otherHome - home, Vector3.up);
@@ -129,6 +169,24 @@ namespace DollFight
             float contact = Vector3.Dot(hip - a, span) / Mathf.Max(span.sqrMagnitude, 1e-6f);
             Vector3 closest = a + span * Mathf.Clamp01(contact);
             return Vector3.Lerp(hip, closest + Vector3.ClampMagnitude(hip - closest, .22f), strength);
+        }
+    }
+
+    // The ankle landmark represents a joint above the sole. Its resting height
+    // can change slightly after T calibration. Learn from the quieter, lower
+    // foot and suspend learning while the whole body rises.
+    public sealed class LiveGroundReference
+    {
+        public float Offset { get; private set; }
+        float quiet;
+        public void Reset() { Offset = quiet = 0; }
+        public void Observe(float lowerHeight, float horizontalSpeed, float verticalSpeed, float pelvisRise, float dt)
+        {
+            bool quietFoot = Mathf.Abs(lowerHeight) < .135f && horizontalSpeed < .22f &&
+                Mathf.Abs(verticalSpeed) < .20f && pelvisRise < .045f;
+            quiet = quietFoot ? quiet + dt : 0;
+            if (quiet > .10f)
+                Offset = Mathf.MoveTowards(Offset, Mathf.Clamp(lowerHeight, -.095f, .095f), dt * .19f);
         }
     }
 
@@ -200,6 +258,8 @@ namespace DollFight
     public sealed class LiveStrikeIntent
     {
         Vector3 previous, start;
+        Vector3 grounded;
+        float floorAge = 1, lifting;
         float armed, energy, cooling, missing, prepareTime;
         bool hasPrevious;
 
@@ -207,18 +267,22 @@ namespace DollFight
         {
             armed = energy = cooling = missing = prepareTime = 0;
             hasPrevious = false;
+            floorAge = 1; lifting = 0;
         }
 
-        public LiveMove Step(Vector3 point, bool observed, bool leg, float dt, float grip = -1f)
+        public LiveMove Step(Vector3 point, bool observed, bool leg, float dt, float grip = -1f, bool liftedKnee = true,
+            float elbowReach = -1f)
         {
             dt = Mathf.Clamp(dt, .012f, .085f);
             cooling = Mathf.Max(0, cooling - dt);
+            floorAge += dt;
             if (!observed)
             {
                 // A missing elbow/hip is immaterial. Missing wrist/ankle gives
                 // no new intent evidence, but a one-frame gap need not unarm.
                 missing += dt;
                 prepareTime = 0;
+                lifting = 0;
                 armed = Mathf.Max(0, armed - dt);
                 if (missing > .15f) { hasPrevious = false; armed = energy = 0; }
                 return LiveMove.None;
@@ -229,14 +293,32 @@ namespace DollFight
             hasPrevious = true;
             Vector3 velocity = (point - previous) / interval;
             previous = point;
+            if (leg && point.y < .105f) { grounded = point; floorAge = lifting = 0; }
             if (cooling > 0) return LiveMove.None;
+            if (leg)
+            {
+                if (!liftedKnee) { prepareTime = energy = armed = lifting = 0; return LiveMove.None; }
+                // Some visible kicks rise continuously out of a planted foot
+                // without pausing in a chamber. Require both a knee witness
+                // and sustained ankle travel relative to the last ground pose.
+                Vector3 travel = point - grounded;
+                bool rising = floorAge < .62f && travel.y > .245f && velocity.y > .30f &&
+                    Mathf.Max(Mathf.Abs(travel.x), travel.z) > .18f && velocity.sqrMagnitude < 13f * 13f;
+                lifting = rising ? lifting + dt : 0;
+                if (lifting >= .055f)
+                {
+                    cooling = .73f; lifting = energy = armed = 0;
+                    return Mathf.Abs(travel.x) > travel.z * 1.15f ? LiveMove.SideKick : LiveMove.FrontKick;
+                }
+            }
 
             // Coordinates are side-signed, shoulder-relative / arm-length for
             // a hand and standing-ankle-relative / leg-length for a foot.
             bool prepared = leg
                 ? point.y is > .13f and < .48f
                 : point.z is > -.06f and < .49f && point.y is > -.62f and < .48f &&
-                    Mathf.Abs(point.x) < .65f && (grip < 0 || grip >= .26f);
+                    Mathf.Abs(point.x) < .65f && (grip < 0 || grip >= .26f) &&
+                    (elbowReach < 0 || elbowReach < .88f || grip >= .56f);
             bool settling = prepared && (leg ? Mathf.Abs(velocity.z) < 1.65f && Mathf.Abs(velocity.x) < 1.60f
                 : velocity.sqrMagnitude < 1.20f * 1.20f);
             prepareTime = settling ? prepareTime + dt : 0;

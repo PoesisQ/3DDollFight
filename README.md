@@ -4,6 +4,8 @@
 
 3D 视觉课程的双人体感格斗项目。我们负责骨骼处理与动作识别，以及 VRM 皮套与全身动作映射。**DollFight Unity v0.10** 接入原生引擎，**Motion Lab v0.9** 保留为浏览器算法实验与对照入口。
 
+双摄像头实时动作的 Unity 录像长 104 秒。前 20 秒并排看旧版与改版，随后可看三次真人侧向抬腿、完整拳击采样和遮挡后的出招。 [观看录像](data/avatars/experiments/dollfight-live-motion-review.mp4) · [输入来源、测量方法与复现命令](docs/live-motion-validation.md)
+
 Unity 现有街机美术升级：工业擂台、角色补光与接触阴影、面部头像、双色斜切 HUD、分段防守槽、开场/KO 演出及重赛界面；普通场地与教堂共用新版 UI，新增材质、字体和接触音效均本地加载。实现与素材来源见[对战画面说明](docs/combat-presentation.md)。
 
 启动后先为 P1、P2 选角，再从地下竞技场、Saint Maurice、Cloud 云台中选择场地开始对战；**T** 可从对战返回选角。默认阵容为 **TRIPO / CHALLENGER**，两份旧 VRM 仍可选，支持同角色对战。选角操作、云台准备与快速复验见[街机选择说明](docs/arcade-selection.md)；模型、头像、名字和角色参数统一由[角色目录](docs/character-roster.md)管理，动作与胜负按玩家槽位独立运行。

@@ -29,6 +29,10 @@ def bake(name, side, points, rotations, begin, active, end, recovery, source, of
         {"t": i / FPS, "root": r, "rotations": values}
         for i, (r, values) in enumerate(zip(root, q, strict=True))
     ]
+    base = joint - 2
+    arm_or_leg = points[start : stop + 1, base : joint + 1]
+    lengths = np.linalg.norm(np.diff(arm_or_leg, axis=1), axis=2).sum(axis=1)
+    reach = np.linalg.norm(arm_or_leg[:, 2] - arm_or_leg[:, 0], axis=1) / lengths
     duration = (stop - start) / FPS
     return {
         "move": name,
@@ -40,6 +44,7 @@ def bake(name, side, points, rotations, begin, active, end, recovery, source, of
         "activeEnd": end - start / FPS,
         "duration": duration,
         "playSeconds": min(duration, 1.0 if "Kick" in name else 0.64),
+        "reach": reach.round(5).tolist(),
         "frames": export_animation(
             {"frames": frames, "fps": FPS, "target_rest": rest_pose(), "name": source}
         )["frames"],

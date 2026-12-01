@@ -125,6 +125,7 @@ namespace DollFight
         readonly Transform[] handRoots = new Transform[2];
         readonly Vector3[] handLocalX = new Vector3[2];
         readonly Vector3[] handLocalY = new Vector3[2];
+        readonly float[] handPalmSign = { 1, 1 };
         readonly Vector3[] handLocalZ = new Vector3[2];
         readonly float[] handLengths = new float[2];
         readonly Quaternion[] handLocalBinds = new Quaternion[2];
@@ -382,6 +383,17 @@ namespace DollFight
             for (int sideIndex = 0; sideIndex < 2; sideIndex++)
             {
                 string side = sideIndex == 0 ? "Left" : "Right";
+                Transform wrist = bones[sideIndex == 0 ? 7 : 10];
+                var middle = FingerBone(animator, side, "Middle", "Proximal");
+                var index = FingerBone(animator, side, "Index", "Proximal");
+                var little = FingerBone(animator, side, "Little", "Proximal");
+                Vector3 palm = -modelRoot.up;
+                if (middle && index && little)
+                {
+                    var normal = Vector3.Cross(little.position - index.position, middle.position - wrist.position);
+                    if (normal.sqrMagnitude > 1e-10f)
+                        palm = Vector3.Dot(normal, palm) < 0 ? -normal.normalized : normal.normalized;
+                }
                 for (int fingerIndex = 0; fingerIndex < fingers.Length; fingerIndex++)
                 {
                     string finger = fingers[fingerIndex];
@@ -390,13 +402,14 @@ namespace DollFight
                         string suffix = new[] { "Proximal", "Intermediate", "Distal" }[segment];
                         Transform node = FingerBone(animator, side, finger, suffix);
                         if (node == null) continue;
-                        Vector3 axis = finger == "Thumb" ? Vector3.up : Vector3.forward;
-                        axis *= side == "Left" ? -1 : 1;
-                        axis = new Vector3(axis.x, -axis.y, -axis.z);
-                        // Display prior, not inferred finger tracking. Map its
-                        // canonical axis into the imported raw bone basis.
-                        axes.Add(node.InverseTransformDirection(modelRoot.TransformDirection(axis)));
-                        angles.Add(finger == "Thumb" ? 32 : new[] { 82f, 98f, 58f }[segment]);
+                        Vector3 along = node.childCount > 0 ? node.GetChild(0).position - node.position :
+                            node.position - node.parent.position;
+                        Vector3 inward = fingerIndex == 0 && little ?
+                            (little.position - node.position).normalized + palm * .35f : palm;
+                        Vector3 flex = Vector3.Cross(along, inward);
+                        if (flex.sqrMagnitude < 1e-12f) continue;
+                        axes.Add(node.InverseTransformDirection(flex.normalized));
+                        angles.Add(fingerIndex == 0 ? 35 : new[] { 76f, 92f, 58f }[segment]);
                         nodes.Add(node); binds.Add(node.localRotation);
                         slots.Add(sideIndex * 15 + fingerIndex * 3 + segment);
                     }
@@ -408,6 +421,20 @@ namespace DollFight
         }
 
         public bool FingersReady { get { return ready && fingerBones != null && fingerBones.Length > 0; } }
+
+        public void EaseUnseenGrip(int side, float closure, float dt)
+        {
+            if (!FingersReady) return;
+            float blend = 1 - Mathf.Exp(-19 * dt);
+            for (int i = 0; i < fingerBones.Length; i++)
+            {
+                int slot = fingerSlots[i];
+                if (slot / 15 != side) continue;
+                float curl = Mathf.Clamp01(closure + ((slot % 15) / 3 - 2) * .035f);
+                Quaternion target = fingerBinds[i] * Quaternion.AngleAxis(curl * fingerAngles[i], fingerAxes[i]);
+                fingerBones[i].localRotation = Quaternion.Slerp(fingerBones[i].localRotation, target, blend);
+            }
+        }
 
         /// <summary>
         /// Applies tracked finger curls indexed as
@@ -522,6 +549,7 @@ namespace DollFight
                 handLocalX[sideIndex] = hand.InverseTransformDirection(x);
                 handLocalY[sideIndex] = hand.InverseTransformDirection(y);
                 handLocalZ[sideIndex] = hand.InverseTransformDirection(z);
+                handPalmSign[sideIndex] = Vector3.Dot(z, -modelRoot.up) < 0 ? -1 : 1;
                 var bones = new System.Collections.Generic.List<Transform>();
                 var directions = new System.Collections.Generic.List<Vector3>();
                 var rotations = new System.Collections.Generic.List<Quaternion>();
@@ -837,6 +865,22 @@ namespace DollFight
 
         /// <summary>Middle fingertip's angle out of the palm plane: 0 straight, 90 folded.</summary>
         public float HandFingerBend(bool isLeft) { return handFingerBend[isLeft ? 0 : 1]; }
+
+        public Quaternion UnseenWrist(int side, Quaternion neutral, Vector3 fingerDirection,
+            Vector3 inward, float guarded)
+        {
+            if (!HandsReady || handLocalY[side].sqrMagnitude < .5f) return neutral;
+            Vector3 along = neutral * handLocalY[side];
+            Quaternion bend = fingerDirection.sqrMagnitude < 1e-6f ? Quaternion.identity :
+                Quaternion.RotateTowards(Quaternion.identity, Quaternion.FromToRotation(along, fingerDirection), 24f);
+            var wrist = Quaternion.Slerp(Quaternion.identity, bend, .72f) * neutral;
+            along = wrist * handLocalY[side];
+            var palm = wrist * handLocalZ[side] * handPalmSign[side];
+            Vector3 palmTarget = Vector3.ProjectOnPlane(inward, along);
+            float roll = palmTarget.sqrMagnitude < .10f ? 0 :
+                Mathf.Clamp(Vector3.SignedAngle(palm, palmTarget, along), -40f, 40f) * guarded;
+            return Quaternion.AngleAxis(roll, along) * wrist;
+        }
 
         /// <summary>Drops the wrist roll so the next frame re-derives it from scratch.</summary>
         public void ResetHandRoll()

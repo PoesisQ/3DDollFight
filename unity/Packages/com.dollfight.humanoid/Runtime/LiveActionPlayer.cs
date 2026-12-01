@@ -12,6 +12,7 @@ namespace DollFight
             public string move;
             public int side;
             public float activeStart, activeEnd, duration, playSeconds;
+            public float[] reach;
             public MotionFrame[] frames;
         }
 
@@ -24,7 +25,7 @@ namespace DollFight
 
         static Library library;
         Clip clip, buffered;
-        float started, bufferUntil, leadIn;
+        float started, bufferUntil, leadIn, bufferedReach;
         public int Serial { get; private set; }
         public int Side => clip?.side ?? -1;
         public bool IsKick => clip?.move == nameof(LiveMove.FrontKick) || clip?.move == nameof(LiveMove.SideKick);
@@ -61,17 +62,18 @@ namespace DollFight
             Name = null;
         }
 
-        public bool Trigger(LiveMove move, int side, float now)
+        public bool Trigger(LiveMove move, int side, float now, float reach = -1)
         {
             if (move == LiveMove.None || library == null) return false;
             string id = move.ToString();
             foreach (var candidate in library.clips)
             {
                 if (candidate.move != id || candidate.side != side) continue;
-                if (clip == null || now >= EndTime) { Start(candidate, now); return true; }
+                if (clip == null || now >= EndTime) { Start(candidate, now, reach); return true; }
                 if (now - started + leadIn > clip.playSeconds * .66f)
                 {
                     buffered = candidate;
+                    bufferedReach = reach;
                     bufferUntil = now + .22f;
                 }
                 break;
@@ -79,14 +81,32 @@ namespace DollFight
             return false;
         }
 
-        void Start(Clip action, float now)
+        public static float MatchLead(float[] reach, float measured, float active, float duration, float play)
+        {
+            float onset = play * active / duration;
+            float fallback = Mathf.Min(.15f, onset * .5f);
+            if (reach == null || reach.Length < 3 || measured < 0) return fallback;
+            float limit = Mathf.Max(0, onset - .045f);
+            float best = Mathf.Min(fallback, limit), score = float.PositiveInfinity;
+            for (int i = 0; i < reach.Length; i++)
+            {
+                float time = play * i / (reach.Length - 1);
+                if (time > limit) break;
+                if (time < onset * .18f) continue;
+                float cost = Mathf.Abs(reach[i] - measured) + .045f * Mathf.Abs(time - fallback) / Mathf.Max(.05f, onset);
+                if (cost < score) { score = cost; best = time; }
+            }
+            return best;
+        }
+
+        void Start(Clip action, float now, float reach)
         {
             clip = action;
             buffered = null;
             started = now;
             // The camera already saw preparation and the beginning of the
             // strike. Enter partway through prep, while the blend starts at zero.
-            leadIn = Mathf.Min(.15f, action.playSeconds * action.activeStart / action.duration * .50f);
+            leadIn = MatchLead(action.reach, reach, action.activeStart, action.duration, action.playSeconds);
             Serial++;
             string side = action.side == 0 ? "左" : "右";
             Name = side + (action.move switch {
@@ -105,7 +125,7 @@ namespace DollFight
             if (clip == null) return;
             if (now >= EndTime)
             {
-                if (buffered != null && now <= bufferUntil) Start(buffered, now);
+                if (buffered != null && now <= bufferUntil) Start(buffered, now, bufferedReach);
                 else { Reset(); return; }
             }
             float elapsed = now - started;
@@ -126,9 +146,10 @@ namespace DollFight
             bones[0].position += facing * HumanoidReplay.StageToUnity(shift) * Weight;
             for (int i = 0; i < 19; i++)
             {
-                if (i >= 11 && !IsKick) break;
+                if (i is 7 or 10) continue; // The final forearm and live palm solve own the wrists.
                 float mask = i switch { 3 or 4 => .32f, 0 or 1 or 2 => .86f, _ => 1f };
-                if (i >= 11 && (i < 15 ? 0 : 1) != Side) mask = .48f;
+                if (i >= 11)
+                    mask = IsKick && (i < 15 ? 0 : 1) == Side ? 1f : .56f;
                 var rotation = Quaternion.Slerp(first.rotations[i], second.rotations[i], alpha);
                 var target = actor.FromCanonicalRotation(i, rotation, facing);
                 bones[i].rotation = Quaternion.Slerp(input[i], target, Weight * mask);

@@ -154,6 +154,9 @@ namespace AstraUnity
         /// </summary>
         [Tooltip("Launch the hand pipeline (bridge + preview window) when the match starts.")]
         public bool autoStartPipeline = true;
+        [Tooltip("Save both stations' joint and hand traces in a separate local folder for this dual-camera run.")]
+        public bool recordMotionSession;
+        string motionSessionDirectory;
         [Tooltip("Draw the status panel. F1 toggles it; off by default so it cannot cover the fight.")]
         public bool showDebugPanel;
         private System.Diagnostics.Process pipeline;
@@ -347,6 +350,18 @@ namespace AstraUnity
             if (!File.Exists(exe)) { SetSenderMessage("找不到发送程序，请先运行 Build-Bridge.cmd。"); return; }
             string prefix = AppendLicense("", false);
             if (prefix == null) return;
+            motionSessionDirectory = null;
+            if (recordMotionSession)
+            {
+                try
+                {
+                    var folder = Path.Combine(Application.persistentDataPath, "MotionSessions",
+                        DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff") + "Z");
+                    motionSessionDirectory = Directory.CreateDirectory(folder).FullName;
+                }
+                catch (Exception e) { SetSenderError("动作记录目录创建失败：" + e.Message); }
+            }
+            string logDirectory = motionSessionDirectory ?? "";
             // sensor0/sensor1 are the two cameras in SDK enumeration order. If
             // the two people come out swapped, swap the USB plugs, not the code.
             // Port map, one full single-camera rig per fighter:
@@ -359,12 +374,14 @@ namespace AstraUnity
             // its own depthPosition lands a hundred pixels off the player, so
             // the bridge builds the pixel from the joint's 3D position and the
             // depth camera's field of view instead.
-            sender = LaunchBridge(exe, ("--device device/sensor0 --port 7001 --mirror-port 7012 --project-world --label P1 --log P1.log" + prefix).Trim(), "P1");
+            string firstLog = Path.Combine(logDirectory, "P1.log");
+            sender = LaunchBridge(exe, "--device device/sensor0 --port 7001 --mirror-port 7012 --project-world --label P1 --log \"" + firstLog + "\"" + prefix, "P1");
             // The second process waits before it touches the SDK. Two cameras
             // enumerated and opened in the same instant compete for the USB
             // controller, and the loser ends up with "Failed to send a USB
             // control request" - a failure that reads like a dead camera.
-            sender2 = LaunchBridge(exe, ("--device device/sensor1 --port 7002 --mirror-port 7022 --project-world --start-delay 1200 --label P2 --log P2.log" + prefix).Trim(), "P2");
+            string secondLog = Path.Combine(logDirectory, "P2.log");
+            sender2 = LaunchBridge(exe, "--device device/sensor1 --port 7002 --mirror-port 7022 --project-world --start-delay 1200 --label P2 --log \"" + secondLog + "\"" + prefix, "P2");
             if (sender == null || sender2 == null)
             {
                 StopSender();
@@ -586,10 +603,12 @@ namespace AstraUnity
         {
             try
             {
+                if (motionSessionDirectory != null)
+                    args += " --trace-joints " + who + "-joints.csv --trace-hands " + who + "-hands.csv";
                 var process = new System.Diagnostics.Process();
                 process.StartInfo = new ProcessStartInfo(python, "-u \"" + script + "\" " + args)
                 {
-                    WorkingDirectory = Path.GetDirectoryName(script),
+                    WorkingDirectory = motionSessionDirectory ?? Path.GetDirectoryName(script),
                     UseShellExecute = false,
                     CreateNoWindow = true,
                     RedirectStandardOutput = true,
@@ -1098,7 +1117,9 @@ namespace AstraUnity
             var bones = actor.Bones;
             // Capture rest rotations from the rig at either calibration path.
             // A fallback stance defines the sensor's neutral, not the model's.
-            Vector3 anchor = hasStablePose ? liveHip : initialHip;
+            bool sameStation = hasStablePose && calibratedSession == receiver.LatestFrame?.session;
+            Vector3 anchor = sameStation ? liveHip : initialHip;
+            anchor.y = initialHip.y;
             actor.RestoreBindPose();
             bones[0].position = anchor;
             // The bind pose has straighter legs than whatever clip the model was
@@ -1110,7 +1131,7 @@ namespace AstraUnity
             if (soles != null)
             {
                 float lowest = soles.LowestSole();
-                if (lowest > -0.5f && lowest < 0.5f)
+                if (float.IsFinite(lowest))
                 {
                     anchor.y += FloorHeight() - lowest;
                     bones[0].position = anchor;
@@ -1146,6 +1167,11 @@ namespace AstraUnity
             sourceRight.Normalize(); modelRight.Normalize();
             sourceDepth = Vector3.Cross(sourceRight, Vector3.up);
             modelDepth = Vector3.Cross(modelRight, Vector3.up);
+            stationRight = Vector3.ProjectOnPlane(receiver.transform.TransformDirection(
+                receiver.ToLocalDirection(Vector3.right)), Vector3.up).normalized;
+            if (Vector3.Dot(stationRight, sourceRight) < 0) stationRight = -stationRight;
+            stationDepth = Vector3.ProjectOnPlane(receiver.transform.TransformDirection(
+                receiver.ToLocalDirection(Vector3.forward)), Vector3.up).normalized;
             // The hand basis needs the same frame change the body directions
             // get. Both depths are the direction their owner faces - the sensor
             // frame's is where the person looks, the model frame's is where the
@@ -1658,13 +1684,15 @@ namespace AstraUnity
             return liveSoles;
         }
 
-        void ApplyHands()
+        void ApplyHands(bool live = false)
         {
             if (actor == null) return;
-            var frame = handReceiver != null && handReceiver.IsReceiving ? handReceiver.LatestFrame : null;
+            var frame = handReceiver != null && handReceiver.IsReceiving && (!live || handReceiver.AgeSeconds <= .18)
+                ? handReceiver.LatestFrame : null;
             if (frame == null || frame.hands == null || frame.hands.Length == 0)
             {
                 handsDriving = false;
+                if (live) return;
                 float idle = Time.unscaledTime - lastHandApplyAt;
                 // Hold through a drop-out instead of letting go on the first
                 // empty frame: an empty packet means the detector blinked, not
@@ -1691,6 +1719,7 @@ namespace AstraUnity
             int palmCount = 0;
             foreach (var hand in frame.hands)
             {
+                if (live && (hand.stale || hand.confidence < .5f)) continue;
                 if (hand.HasSkeleton)
                 {
                     for (int i = 0; i < HandEntry.JointCount; i++)
@@ -1756,8 +1785,8 @@ namespace AstraUnity
             // (1.5 s) before a hand stops appearing at all.
             if (!left && Time.unscaledTime - lastLeftHandAt <= HandGrace) left = true;
             if (!right && Time.unscaledTime - lastRightHandAt <= HandGrace) right = true;
-            if (!left) actor.RelaxHand(true);
-            if (!right) actor.RelaxHand(false);
+            if (!live && !left) actor.RelaxHand(true);
+            if (!live && !right) actor.RelaxHand(false);
             handsDriving = left || right;
             // Fingers belong to the tracker from here on. The replay writes its
             // own constant curl into the same fifteen bones on every frame, and
@@ -1770,23 +1799,25 @@ namespace AstraUnity
             // hand has to stay with it.
             actor.wristOverridden = handsDriving && measured;
             // Version 1 senders only have curls; keep them working as a fallback.
-            if (left || right)
+            if (!live && (left || right))
             {
                 lastHandApplyAt = Time.unscaledTime;
                 return;
             }
             if (handCurls == null) handCurls = new float[30];
             for (int i = 0; i < handCurls.Length; i++) handCurls[i] = -1f;
+            bool curled = false;
             foreach (var hand in frame.hands)
             {
-                if (hand.curls == null) continue;
+                if (hand.curls?.Length != 15 || live && (hand.HasSkeleton || hand.stale || hand.confidence < .5f)) continue;
                 int offset = hand.IsLeft ? 0 : 15;
                 for (int i = 0; i < 15; i++) handCurls[offset + i] = hand.curls[i];
+                curled = true;
             }
-            actor.ApplyFingerCurls(handCurls);
-            actor.handPoseOverridden = true;
-            handsDriving = true;
-            lastHandApplyAt = Time.unscaledTime;
+            if (curled) actor.ApplyFingerCurls(handCurls);
+            handsDriving = left || right || curled;
+            actor.handPoseOverridden = handsDriving;
+            if (handsDriving) lastHandApplyAt = Time.unscaledTime;
         }
 
         void HandBasis(HandEntry hand, out Vector3 x, out Vector3 y, out Vector3 z)

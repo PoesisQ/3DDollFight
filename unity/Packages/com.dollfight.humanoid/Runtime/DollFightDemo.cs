@@ -307,7 +307,7 @@ namespace DollFight
             {
                 time = Mathf.Min(time + Feedback.PlaybackDelta(playbackDelta * speed * PresentationRate), PlaybackEnd);
             }
-            Feedback.Advance(previousTime, time, timeline.contacts, CameraDuel == null && (playing || naturalMatchEnded));
+            if (CameraDuel == null) Feedback.Advance(previousTime, time, timeline.contacts, playing || naturalMatchEnded);
             if (CameraDuel == null && playing && (time >= PlaybackEnd || MatchFinished)) { playing = false; naturalMatchEnded = true; }
             bool jumped = seekPending || time < lastTime || Mathf.Abs(time - lastTime) > 0.2f;
             seekPending = false;
@@ -338,8 +338,7 @@ namespace DollFight
             {
                 if (CameraDuel == null)
                 {
-                    CameraDuel = new LiveDuel();
-                    Feedback?.ResetAt(time, timeline?.contacts);
+                    BeginCameraDuel();
                 }
                 playing = false;
             }
@@ -348,6 +347,16 @@ namespace DollFight
 
         public Vector3 LimitCameraDriver(int player, Vector3 position) =>
             LiveBalance.LimitArena(position, liveHomes[player], liveHomes[1 - player]);
+
+        void BeginCameraDuel()
+        {
+            CameraDuel = new LiveDuel();
+            if (Feedback != null)
+            {
+                Feedback.ResetAt(time, timeline?.contacts);
+                CameraDuel.Impact += Feedback.LiveImpact;
+            }
+        }
 
         public void Seek(float seconds)
         {
@@ -361,7 +370,7 @@ namespace DollFight
 
         public void Restart()
         {
-            if (CameraDuel != null) { CameraDuel = new LiveDuel(); return; }
+            if (CameraDuel != null) { BeginCameraDuel(); return; }
             Seek(0);
             playing = true;
         }
@@ -477,14 +486,41 @@ namespace DollFight
                 DuelPresentationLayout.Apply(body, rect, Screen.width, Screen.height);
                 // A stable combat view keeps the opponent readable at close
                 // range. Own-body overlay uses an anatomically anchored eye.
-                world.transform.position = new Vector3(ownHip.x, 1.35f, ownHip.z) - forward * 0.65f;
-                world.transform.LookAt(new Vector3(opponent.x, 0.88f, opponent.z));
+                if (CameraDuel != null)
+                    FrameLiveOpponent(world, Actors[1 - i].Bones, head, ownHip, opponent, forward);
+                else
+                {
+                    world.fieldOfView = 70;
+                    world.transform.position = new Vector3(ownHip.x, 1.35f, ownHip.z) - forward * .65f;
+                    world.transform.LookAt(new Vector3(opponent.x, .88f, opponent.z));
+                }
                 // Virtual eye is stabilized above the torso; the small rear
                 // offset gives the view mesh safe depth even during a high guard.
                 // It never modifies the shared skeleton or hit geometry.
                 body.transform.position = new Vector3(ownHip.x, Mathf.Max(head.y + 0.10f, ownHip.y + 0.58f), ownHip.z) + forward * 0.10f;
                 body.transform.rotation = Quaternion.LookRotation(forward, Vector3.up) * Quaternion.Euler(6, 0, 0);
             }
+        }
+
+        static void FrameLiveOpponent(Camera camera, Transform[] rival, Vector3 head,
+            Vector3 ownHip, Vector3 opponent, Vector3 forward)
+        {
+            float gap = Vector3.ProjectOnPlane(opponent - ownHip, Vector3.up).magnitude;
+            float distance = Mathf.Max(1.63f, gap + .43f);
+            Vector3 eye = opponent - forward * distance;
+            eye.y = Mathf.Clamp(head.y - .075f, .87f, 1.75f);
+            camera.transform.position = eye;
+            // Fit the shoes and extra silhouette above the head into the
+            // viewport. Angular extents account for perspective at close range.
+            float floor = rival[0].root.position.y;
+            float crown = Mathf.Max(rival[4].position.y + .32f,
+                Mathf.Max(rival[14].position.y, rival[18].position.y) + .12f);
+            float low = Mathf.Atan2(floor - .045f - eye.y, distance) * Mathf.Rad2Deg;
+            float high = Mathf.Atan2(crown - eye.y, distance) * Mathf.Rad2Deg;
+            float desired = Mathf.Clamp((high - low) / .85f, 27, 80);
+            float follow = 1 - Mathf.Exp(-Mathf.Min(.1f, Time.unscaledDeltaTime) * (desired > camera.fieldOfView ? 22f : 8f));
+            camera.fieldOfView = Mathf.Lerp(camera.fieldOfView, desired, follow);
+            camera.transform.rotation = Quaternion.LookRotation(forward) * Quaternion.Euler(-(low + high) * .5f, 0, 0);
         }
 
         Camera MakeCamera(string label, float fov, float depth)

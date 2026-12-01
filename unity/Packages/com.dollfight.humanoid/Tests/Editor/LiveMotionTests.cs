@@ -8,6 +8,121 @@ namespace DollFight.Tests
         const float Sample = 1f / 30f;
 
         [Test]
+        public void LegSpanPreservesTheHumanBendOnDifferentAvatarProportions()
+        {
+            Assert.That(LiveBalance.LegSpan(Vector3.down, Vector3.down, .45f, .35f), Is.EqualTo(.80f).Within(.001f));
+            Assert.That(LiveBalance.LegSpan(Vector3.down, Vector3.forward, .45f, .35f),
+                Is.EqualTo(Mathf.Sqrt(.45f * .45f + .35f * .35f)).Within(.001f));
+        }
+
+        [Test]
+        public void LayeringAPerpendicularKickKeepsItsMeasuredExtension()
+        {
+            Vector3 leg = LiveBalance.SwingLeg(Vector3.right, Vector3.forward * .63f, .25f, .78f);
+            Assert.That(leg.magnitude, Is.EqualTo(.78f).Within(.0001f));
+            Assert.That(Vector3.Angle(Vector3.right, leg), Is.EqualTo(22.5f).Within(.01f));
+        }
+
+        [Test]
+        public void CrouchRequiresSupportAndSurvivesBriefFootLoss()
+        {
+            Assert.That(LiveBalance.PelvisDrop(.49f, 0, false, .024f), Is.EqualTo(.024f));
+            Assert.That(LiveBalance.PelvisDrop(.29f, .28f, true, 0), Is.EqualTo(.29f));
+            Assert.That(LiveBalance.PelvisDrop(0, 0, false, .29f), Is.Zero);
+        }
+
+        [Test]
+        public void QuietFloorAdjustmentIgnoresJumpsAndMovingAnkles()
+        {
+            var ground = new LiveGroundReference();
+            for (int i = 0; i < 40; i++) ground.Observe(.075f, .01f, .01f, 0, Sample);
+            Assert.That(ground.Offset, Is.EqualTo(.075f).Within(.001f));
+            for (int i = 0; i < 40; i++) ground.Observe(.12f, 0, 0, .14f, Sample);
+            for (int i = 0; i < 40; i++) ground.Observe(-.05f, .5f, 0, 0, Sample);
+            Assert.That(ground.Offset, Is.EqualTo(.075f).Within(.001f));
+            ground.Reset();
+            Assert.That(ground.Offset, Is.Zero);
+        }
+
+        [Test]
+        public void SlowContinuousTravelReleasesAPlantedFoot()
+        {
+            var foot = new LiveFootPlant();
+            foot.Reset(Vector3.zero, true);
+            for (int i = 1; i < 81; ++i)
+                foot.Observe(Vector3.right * .003f * i, .04f, .09f, true, Sample);
+            Assert.That(foot.Planted, Is.False);
+        }
+
+        [Test]
+        public void SingleLegSupportPinsTheShoeThroughSmallAnkleHeightDrift()
+        {
+            var foot = new LiveFootPlant();
+            foot.Reset(Vector3.right * .1f, false);
+            Assert.That(LiveBalance.SingleSupport(.086f,.67f,.71f,.82f,true,false), Is.True);
+            Assert.That(LiveBalance.SingleSupport(.14f,.17f,.71f,.82f,true,true), Is.False);
+            for(int i=0;i<8;i++)
+            {
+                foot.BearWeight(Vector3.right * (.12f + .004f * i));
+                foot.Blend(Sample);
+            }
+            Assert.That(foot.Weight, Is.EqualTo(1f));
+            Assert.That(foot.Anchor.x, Is.EqualTo(.12f).Within(.0001f));
+        }
+
+        [Test]
+        public void ExtendedArmJoinsLaterInTheClipWithTimeLeftForContact()
+        {
+            float[] length = { .2f, .3f, .55f, .78f, .89f, .96f, .95f, .86f, .72f, .58f, .3f };
+            float early = LiveActionPlayer.MatchLead(length, .32f, .50f, 1, .80f);
+            float later = LiveActionPlayer.MatchLead(length, .90f, .50f, 1, .80f);
+            Assert.That(later, Is.GreaterThan(early + .10f));
+            Assert.That(later, Is.LessThanOrEqualTo(.4f - .045f));
+        }
+
+        [TestCase(false, "hit")]
+        [TestCase(true, "block")]
+        public void OnlyAConfirmedContactProducesOneDirectionalReaction(bool guard, string outcome)
+        {
+            var root = new GameObject("contact targets");
+            try
+            {
+                Transform[] Make(Vector3 home)
+                {
+                    var bones = new Transform[19];
+                    for (int i=0; i<bones.Length; i++)
+                    {
+                        bones[i] = new GameObject().transform;
+                        bones[i].SetParent(root.transform);
+                        bones[i].position = home + Vector3.up * (i == 0 ? .8f : i == 4 ? 1.6f : 1.3f);
+                    }
+                    return bones;
+                }
+                var first = Make(Vector3.left * .35f);
+                var second = Make(Vector3.right * .35f);
+                var duel = new LiveDuel();
+                duel.SetTracking(0,true); duel.SetTracking(1,true);
+                duel.SetDefense(1,guard,false);
+                int count = 0; DuelContact contact = null;
+                duel.Impact += value => { count++; contact = value; };
+                duel.SampleStrike(0,1,false,Vector3.zero,Vector3.zero);
+                duel.Tick(first, second, .9f);
+                Assert.That(count, Is.Zero);
+                for (int i=0; i<2; i++)
+                {
+                    duel.SampleStrike(0,1,false,second[5].position,second[5].position);
+                    duel.Tick(first, second, 1 + i * Sample);
+                }
+                Assert.That(count, Is.EqualTo(1)); Assert.That(contact.outcome, Is.EqualTo(outcome));
+                Assert.That(HumanoidReplay.StageToUnity(contact.position), Is.EqualTo(second[5].position));
+                Assert.That(duel.Reaction(1, 1.07f).x, Is.GreaterThan(guard ? 3 : 6));
+                Assert.That(duel.Reaction(0, 1.07f), Is.EqualTo(Vector3.zero));
+                Assert.That(duel.Reaction(1, 2), Is.EqualTo(Vector3.zero));
+            }
+            finally { Object.DestroyImmediate(root); }
+        }
+
+        [Test]
         public void TrackedOutlierNeedsCoherentReacquisition()
         {
             var filter = new LiveJointFilter();
@@ -20,6 +135,39 @@ namespace DollFight.Tests
             for (int i = 0; i < 12; i++) filter.Update(Vector3.up * .5f, 1, Sample, 3.4f, .055f);
             Assert.That(filter.Measured, Is.True);
             Assert.That(filter.Position.y, Is.EqualTo(.5f).Within(.01f));
+        }
+
+        [TestCase(true, 1)]
+        [TestCase(false, 0)]
+        public void ContinuousLateralLiftNeedsAnIndependentKneeWitness(bool knee, int expected)
+        {
+            var input = new LiveStrikeIntent();
+            input.Reset();
+            for (int i=0; i<6; i++) input.Step(Vector3.zero, true, true, Sample, liftedKnee:false);
+            int matches = 0;
+            for (int i=1; i<15; i++)
+            {
+                var point = new Vector3(.046f*i,.064f*i,.012f*i);
+                if (input.Step(point,true,true,Sample,liftedKnee:knee) == LiveMove.SideKick) matches++;
+            }
+            Assert.That(matches, Is.EqualTo(expected));
+        }
+
+        [TestCase(.96f, 0)]
+        [TestCase(.76f, 1)]
+        [TestCase(-1f, 1)]
+        public void AnOpenArmedSweepCannotPrepareAStraightWhenTheElbowIsVisible(float earlyReach, int expected)
+        {
+            var intent = new LiveStrikeIntent();
+            Vector3 start = new Vector3(.46f,-.20f,.23f);
+            for (int i=0;i<9;i++) intent.Step(start,true,false,Sample,elbowReach:earlyReach);
+            int moves = 0;
+            for (int i=1;i<8;i++)
+            {
+                Vector3 point = start + new Vector3(-.018f,.035f,.078f)*i;
+                if (intent.Step(point,true,false,Sample,elbowReach:.96f-i*.016f)==LiveMove.Straight) moves++;
+            }
+            Assert.That(moves, Is.EqualTo(expected));
         }
 
         [Test]
