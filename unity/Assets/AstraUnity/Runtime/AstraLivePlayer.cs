@@ -1687,15 +1687,14 @@ namespace AstraUnity
             return liveSoles;
         }
 
-        void ApplyHands(bool live = false)
+        void ApplyHands()
         {
             if (actor == null) return;
-            var frame = handReceiver != null && handReceiver.IsReceiving && (!live || handReceiver.AgeSeconds <= .18)
+            var frame = handReceiver != null && handReceiver.IsReceiving
                 ? handReceiver.LatestFrame : null;
             if (frame == null || frame.hands == null || frame.hands.Length == 0)
             {
                 handsDriving = false;
-                if (live) return;
                 float idle = Time.unscaledTime - lastHandApplyAt;
                 // Hold through a drop-out instead of letting go on the first
                 // empty frame: an empty packet means the detector blinked, not
@@ -1722,9 +1721,6 @@ namespace AstraUnity
             int palmCount = 0;
             foreach (var hand in frame.hands)
             {
-                if (live && (hand.stale || hand.confidence < .5f)) continue;
-                if (live && !movePlayer.IsKick && movePlayer.Side == (hand.IsLeft ? 0 : 1) &&
-                    movePlayer.Weight > .42f) continue; // the committed fist releases through PoseLiveHands
                 if (hand.HasSkeleton)
                 {
                     for (int i = 0; i < HandEntry.JointCount; i++)
@@ -1790,8 +1786,8 @@ namespace AstraUnity
             // (1.5 s) before a hand stops appearing at all.
             if (!left && Time.unscaledTime - lastLeftHandAt <= HandGrace) left = true;
             if (!right && Time.unscaledTime - lastRightHandAt <= HandGrace) right = true;
-            if (!live && !left) actor.RelaxHand(true);
-            if (!live && !right) actor.RelaxHand(false);
+            if (!left) actor.RelaxHand(true);
+            if (!right) actor.RelaxHand(false);
             handsDriving = left || right;
             // Fingers belong to the tracker from here on. The replay writes its
             // own constant curl into the same fifteen bones on every frame, and
@@ -1804,7 +1800,7 @@ namespace AstraUnity
             // hand has to stay with it.
             actor.wristOverridden = handsDriving && measured;
             // Version 1 senders only have curls; keep them working as a fallback.
-            if (!live && (left || right))
+            if (left || right)
             {
                 lastHandApplyAt = Time.unscaledTime;
                 return;
@@ -1814,7 +1810,7 @@ namespace AstraUnity
             bool curled = false;
             foreach (var hand in frame.hands)
             {
-                if (hand.curls?.Length != 15 || live && (hand.HasSkeleton || hand.stale || hand.confidence < .5f)) continue;
+                if (hand.curls?.Length != 15) continue;
                 int offset = hand.IsLeft ? 0 : 15;
                 for (int i = 0; i < 15; i++) handCurls[offset + i] = hand.curls[i];
                 curled = true;
@@ -2139,6 +2135,7 @@ namespace AstraUnity
             string handState = handReceiver == null ? "未接入" :
                 !handReceiver.IsListening ? "UDP " + handReceiver.port + " 未绑定" :
                 !handReceiver.IsReceiving ? "已监听 " + handReceiver.port + "，未收到数据（tools\\hand_tracking\\run.cmd）" :
+                hasStablePose ? $"招式腕姿 · 手部观测 {handReceiver.LatestFrame.hands.Length} 只" :
                 handReceiver.LatestFrame.hands.Length == 0 ? "已连接，画面中无手" :
                 actor == null || !actor.HandsReady ? "收到 " + handReceiver.LatestFrame.hands.Length + " 只手，但角色没有可用指骨" :
                 (handsDriving ? "正在驱动 " : "已接入 ") + handReceiver.LatestFrame.hands.Length + " 只手（21 点骨架 + 腕部旋转，" +
@@ -2149,9 +2146,10 @@ namespace AstraUnity
             // The answer to "is the wrist twisted". 0 = palm at the opponent,
             // 90 = edge-on (a quarter turn out), 180 = back of the hand at them
             // (press 翻转 below). A number instead of a screenshot to argue with.
-            GUI.Label(new Rect(width - 105, 138, 98, 22), "掌心 " +
-                (palmOffsetDegrees < 0f ? "--" : palmOffsetDegrees.ToString("F0") + "°"));
-            if (GUI.Button(new Rect(width - 105, 186, 98, 18), flipPalmNormal ? "翻转：已反向" : "翻转：正常"))
+            GUI.Label(new Rect(width - 105, 138, 98, 22), hasStablePose ?
+                $"腕角 {wristRoll[0]:F0}°/{wristRoll[1]:F0}°" :
+                "掌心 " + (palmOffsetDegrees < 0f ? "--" : palmOffsetDegrees.ToString("F0") + "°"));
+            if (!hasStablePose && GUI.Button(new Rect(width - 105, 186, 98, 18), flipPalmNormal ? "翻转：已反向" : "翻转：正常"))
             {
                 flipPalmNormal = !flipPalmNormal;
                 if (actor != null) actor.ResetHandRoll();

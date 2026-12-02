@@ -530,6 +530,141 @@ namespace DollFight.Tests
         }
 
         [Test]
+        public void PairedBodyAxesCarryAContinuousTurnAcrossTheBackOfTheCamera()
+        {
+            float heading = 0;
+            for (int i = 0; i <= 200; i += 2)
+            {
+                float observation = Mathf.DeltaAngle(0, -i);
+                heading = LiveAnatomy.Heading(heading, observation, true, observation + 9, true, 255, Sample);
+            }
+            Assert.That(heading, Is.EqualTo(-200).Within(.01f));
+            Assert.That(LiveAnatomy.Heading(heading, -18, true, -201, true, 255, Sample), Is.EqualTo(heading));
+            Assert.That(LiveAnatomy.Heading(heading, 0, false, 0, false, 255, Sample), Is.EqualTo(heading));
+        }
+
+        [Test]
+        public void FootRaisedInPlaceStaysAirborneUntilItsObservedDescent()
+        {
+            var foot = new LiveGaitStep();
+            var anchor = new Vector3(.11f, .08f, .21f);
+            foot.Reset(anchor, anchor.y);
+            float clearance = LiveAnatomy.LiftEvidence(.13f, .13f, .16f, .83f);
+            for (int i = 0; i < 24; i++)
+                foot.Step(anchor, anchor.y, Vector3.forward, .83f, true, true, Sample, 0, clearance);
+            Assert.That(foot.Position.y - anchor.y, Is.EqualTo(.13f).Within(.001f));
+            Assert.That(foot.CanSupport, Is.False);
+            Assert.That(LiveAnatomy.LiftEvidence(.013f, .12f, .2f, .83f), Is.Zero);
+            for (int i = 0; i < 24; i++)
+                foot.Step(anchor, anchor.y, Vector3.forward, .83f, true, true, Sample);
+            Assert.That(Vector3.Distance(foot.Position, anchor), Is.LessThan(.001f));
+            Assert.That(foot.CanSupport, Is.True);
+        }
+
+        [Test]
+        public void KneePlaneAndLegReachStayBoundedWhenTheFootPointsAlongThePelvis()
+        {
+            foreach (float yaw in new[] {0f, 73f, 180f})
+            {
+                var turn = Quaternion.AngleAxis(yaw, Vector3.up);
+                Vector3 forward = turn * Vector3.forward, outside = turn * Vector3.right;
+                Vector3 line = LiveAnatomy.LegTarget(forward * 2, forward, outside, .41f, .42f, 0, 0, 1);
+                Vector3 hinge = LiveAnatomy.HingePole(line, forward, forward, Vector3.down, -outside, 0, false, Sample);
+                Assert.That(line.magnitude, Is.LessThan(.83f));
+                Assert.That(Mathf.Abs(Vector3.Dot(hinge, line.normalized)), Is.LessThan(.001f));
+                Assert.That(Vector3.Angle(hinge, Vector3.up), Is.LessThanOrEqualTo(50f));
+                var target = LiveAnatomy.LegTarget(-outside*.6f + Vector3.down*.7f,
+                    forward, outside, .41f, .42f, 1, 0, 0);
+                Assert.That(Vector3.Dot(target, outside), Is.GreaterThan(-.09f));
+            }
+        }
+
+        [Test]
+        public void PlantedShoeKeepsItsWorldPatchThroughBriefDepthAndColourDisagreement()
+        {
+            var pin = new LiveSolePin();
+            Vector3 floor = new Vector3(.2f, .08f, -.1f), other = floor + .26f * Vector3.right;
+            Vector2 pixel = new Vector2(.4f,.6f);
+            for (int i = 0; i < 8; i++) pin.Apply(floor, floor, floor.y, pixel, true, true, false, Sample);
+            for (int i = 0; i < 7; i++)
+                Assert.That(Vector3.Distance(pin.Apply(other, floor, floor.y, default, false, false, false, Sample),
+                    floor), Is.LessThan(.001f));
+            for (int i = 0; i < 5; i++)
+                pin.Apply(other, floor, floor.y, pixel + .05f*Vector2.right, true, false, true, Sample);
+            Assert.That(pin.Weight, Is.Zero);
+        }
+
+        [Test]
+        public void StationaryShoeToleratesSlowAnklePixelDriftButReleasesOnARealStep()
+        {
+            var pin = new LiveSolePin();
+            Vector3 ankle = new Vector3(.1f, .12f, .3f);
+            Vector3 next = ankle + Vector3.right * .15f;
+            Vector2 start = new Vector2(.38f, .92f);
+            for (int i = 0; i < 8; ++i) pin.Apply(ankle, ankle, ankle.y, start, true, true, false, Sample);
+            for (int i = 0; i < 60; ++i)
+            {
+                var pixel = start + Vector2.up * (.032f * i / 60f);
+                var result = pin.Apply(next, ankle, ankle.y, pixel, true, false, false, Sample);
+                Assert.That(Vector3.Distance(result, ankle), Is.LessThan(.001f));
+            }
+            for (int i = 0; i < 6; ++i)
+                pin.Apply(next, ankle, ankle.y, start + new Vector2(.039f, .020f), true, false, false, Sample);
+            Assert.That(pin.Weight, Is.Zero);
+        }
+
+        [Test]
+        public void LimitingBackwardHipExtensionCarriesTheFootAndKneeTogether()
+        {
+            Vector3 leg = .73f*Vector3.back + .06f*Vector3.down;
+            Vector3 pole = Vector3.ProjectOnPlane(Vector3.up, leg).normalized;
+            Quaternion limit = LiveAnatomy.LimitSwingHip(leg, pole, Vector3.forward, Vector3.right, .42f, .40f, false);
+            float along = (.42f*.42f + leg.sqrMagnitude - .4f*.4f)/(2*leg.magnitude);
+            Vector3 thigh = along*leg.normalized + Mathf.Sqrt(.42f*.42f-along*along)*pole;
+            var limited = limit * thigh;
+            Assert.That(Mathf.Atan2(limited.z, -limited.y)*Mathf.Rad2Deg, Is.InRange(-34.1f, 122.1f));
+            Assert.That(Vector3.Distance(limited,limit*leg), Is.EqualTo(.40f).Within(.001f));
+        }
+
+        [Test]
+        public void LegPhraseFiresOnceOnDistinctRisingSamplesAndRejectsStepsAndGaps()
+        {
+            var intent = new LiveLegPhrase();
+            Vector3 side = new Vector3(.58f, -.28f, .22f);
+            for (int i = 0; i < 5; i++)
+                Assert.That(intent.Observe(i*60, .13f, .16f, side, .83f), Is.EqualTo(LiveMove.None));
+            Assert.That(intent.Observe(300, .33f, .12f, side, .83f), Is.EqualTo(LiveMove.None));
+            Assert.That(intent.Observe(300, .70f, .55f, side, .83f), Is.EqualTo(LiveMove.None));
+            Assert.That(intent.Observe(370, .68f, .55f, side, .83f), Is.EqualTo(LiveMove.SideKick));
+            Assert.That(intent.Observe(430, .95f, .98f, side, .83f), Is.EqualTo(LiveMove.None));
+            intent.Observe(490, .08f, 0, side, .83f);
+            intent.Observe(550, .31f, .1f, side, .83f);
+            Assert.That(intent.Observe(840, .83f, .8f, side, .83f), Is.EqualTo(LiveMove.None));
+            Assert.That(intent.Observe(900, .65f, .57f, side, .83f), Is.EqualTo(LiveMove.SideKick));
+            Assert.That(intent.Returning, Is.True);
+        }
+
+        [Test]
+        public void ForearmPassesTheAntipodeWithoutRollingTheHandAroundItsAxis()
+        {
+            var frame = new LiveForearmFrame();
+            var previous = Quaternion.identity;
+            for (int i = 0; i <= 215; i++)
+            {
+                Vector3 ray = Quaternion.AngleAxis(i, Vector3.up) * Vector3.right;
+                Quaternion rotation = frame.Step(ray, Vector3.right, Quaternion.identity, Sample);
+                Assert.That(Vector3.Angle(ray, rotation * Vector3.right), Is.LessThan(.1f));
+                Assert.That(Quaternion.Angle(previous, rotation), Is.LessThan(5f));
+                previous = rotation;
+            }
+            Assert.That(Quaternion.Angle(previous, frame.Step(Vector3.zero, Vector3.right,
+                Quaternion.identity, Sample)), Is.LessThan(.1f));
+            frame.Reset();
+            Assert.That(Quaternion.Angle(frame.Step(Vector3.right, Vector3.right,
+                Quaternion.identity, Sample), Quaternion.identity), Is.LessThan(.1f));
+        }
+
+        [Test]
         public void HitRequiresProximityToTheRenderedBody()
         {
             Vector3 hip = Vector3.up * .85f, chest = Vector3.up * 1.30f, head = Vector3.up * 1.60f;

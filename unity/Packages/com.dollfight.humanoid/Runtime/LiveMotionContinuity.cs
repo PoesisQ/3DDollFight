@@ -315,7 +315,7 @@ namespace DollFight
         public bool Swinging { get; private set; }
         public float Contact { get; private set; }
         public Vector3 Position { get; private set; }
-        public bool CanSupport => !Swinging || (elapsed > duration*.65f && Contact > .72f);
+        public bool CanSupport => Contact > .72f && (!Swinging || elapsed > duration*.65f);
 
         public void Reset(Vector3 foot, float ground)
         {
@@ -331,7 +331,7 @@ namespace DollFight
         }
 
         public Vector3 Step(Vector3 desired, float ground, Vector3 forward, float leg,
-            bool mayRelease, bool stationarySole, float dt, float sourceSpeed = -1)
+            bool mayRelease, bool stationarySole, float dt, float sourceSpeed = -1, float measuredClearance = 0)
         {
             if (!ready) Reset(desired, ground);
             desired.y = ground;
@@ -359,10 +359,16 @@ namespace DollFight
                     elapsed = travelTime = 0;
                 }
             }
-            if (height > 0)
+            measuredClearance = Mathf.Clamp(measuredClearance, 0, leg * .85f);
+            if (measuredClearance > height)
+            {
+                height = Mathf.MoveTowards(height, measuredClearance, dt * 2.8f);
+                fallSpeed = 0;
+            }
+            else if (height > 0)
             {
                 fallSpeed += 9.81f * dt;
-                height = Mathf.Max(0, height - fallSpeed * dt);
+                height = Mathf.Max(measuredClearance, height - fallSpeed * dt);
             }
             Vector3 foot = heel;
             float support = 1;
@@ -391,7 +397,7 @@ namespace DollFight
                 support = 1 - Mathf.SmoothStep(0,1,Mathf.Min(phase/.16f,(1-phase)/.18f));
                 if (phase >= 1) { heel = to; Swinging = false; }
             }
-            foot.y += height;
+            foot.y = Mathf.Max(foot.y, ground + height);
             Contact = support * (1-Mathf.InverseLerp(.005f,.04f,height));
             return Position = foot;
         }

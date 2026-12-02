@@ -59,6 +59,82 @@ def optical_points(p):
     return body_joints(p * [-1, 1, -1] + [0, -0.90, 2.28])
 
 
+def foundation_frames():
+    """Unlabelled optical poses and two controlled, fixed-length low foot lifts at 30 Hz."""
+
+    def load(name):
+        return np.asarray(json.loads((ROOT / f"data/samples/{name}.json").read_text())["points"])
+
+    def ramp(t):
+        x = np.clip(t, 0, 1)
+        return x * x * (3 - 2 * x)
+
+    guard = load("cmu_guard")
+    turn = load("cmu_strafe")[110:218].copy()
+    turn += guard[0, 0] - turn[0, 0]
+    turn[:, :, 1] += guard[0, 17, 1] - turn[0, 17, 1]
+    neutral = guard[0]
+    calibration = neutral.copy()
+    for shoulder, sign in ((5, 1), (8, -1)):
+        for bone in (shoulder + 1, shoulder + 2):
+            span = np.linalg.norm(neutral[bone] - neutral[bone - 1])
+            calibration[bone] = calibration[bone - 1] + np.array([sign * span, 0, 0])
+
+    for n in range(24 * FPS):
+        t = n / FPS
+        if t < 2:
+            pose = calibration + ramp((t - 1.2) / 0.6) * (neutral - calibration)
+        elif t < 6.6:
+            pose = guard[min(len(guard) - 1, round((t - 2) * FPS))].copy()
+        elif t < 7.6:
+            pose = guard[-1] + ramp(t - 6.6) * (neutral - guard[-1])
+        elif t < 16.3:
+            pose = neutral.copy()
+            for side, start in ((1, 8.2), (0, 12.1)):
+                weight = ramp((t - start) / 0.70) * (1 - ramp((t - start - 1.75) / 0.72))
+                if weight == 0:
+                    continue
+                # First transfer the pelvis towards the supporting shoe, then
+                # lift the other ankle straight up. Solve both knees using the
+                # performer's own segment lengths, with the opposite sole fixed.
+                lift = ramp((t - start - 0.28) / 0.52) * (1 - ramp((t - start - 1.67) / 0.58))
+                pose += np.array([(0.073 if side else -0.073) * weight, -0.020 * weight, 0])
+                for leg in range(2):
+                    hip = 11 + 4 * leg
+                    a = pose[hip]
+                    foot = neutral[hip + 2] + np.array([0, 0.13 * lift if side == leg else 0, 0])
+                    vector = foot - a
+                    distance = np.linalg.norm(vector)
+                    axis = vector / distance
+                    upper, lower = np.linalg.norm(np.diff(neutral[hip : hip + 3], axis=0), axis=1)
+                    span = min(distance, upper + lower - 0.00001)
+                    along = (upper**2 - lower**2 + span**2) / (2 * span)
+                    pole = np.array([0, 0, 1.0]) - axis * axis[2]
+                    pose[hip + 1] = (
+                        a
+                        + along * axis
+                        + pole / np.linalg.norm(pole) * np.sqrt(max(0, upper**2 - along**2))
+                    )
+                    pose[hip + 2] = foot
+        elif t < 17.5:
+            pose = neutral + ramp((t - 16.3) / 0.95) * (turn[0] - neutral)
+        else:
+            pose = turn[min(len(turn) - 1, round((t - 17.5) * FPS))]
+        yield pose
+
+
+def foundation_check():
+    packets = []
+    for n, pose in enumerate(foundation_frames()):
+        joints = body_joints(pose * [1, 1, -1] + [0, -0.90, 2.28])
+        packet = body_packet("foundation", n, joints, set(), True)
+        packet["jointSides"] = "anatomical"
+        payload = json.dumps(packet, separators=(",", ":")).encode()
+        for port in (7001, 7002):
+            packets.append((n / FPS, port, payload))
+    return packets
+
+
 def motion_quality_check():
     """Replay an uninterrupted three-beat phrase, walking, and a noisy stationary pose."""
     boxing, _ = normalized_clip("cmu_boxing")
@@ -216,12 +292,19 @@ def main():
     mode.add_argument(
         "--motion-check", action="store_true", help="24 s CMU sequence, elbow loss, gait and noise"
     )
+    mode.add_argument(
+        "--foundation-check",
+        action="store_true",
+        help="24 s crouch, supported lifts and a measured step-turn",
+    )
     for slot in (1, 2):
         parser.add_argument(
             f"--p{slot}", type=Path, default=ROOT / f"tools/hand_tracking/P{slot}-joints.csv"
         )
     args = parser.parse_args()
-    if args.motion_check:
+    if args.foundation_check:
+        packets = foundation_check()
+    elif args.motion_check:
         packets = motion_quality_check()
     elif args.step_check:
         packets = compound_check()

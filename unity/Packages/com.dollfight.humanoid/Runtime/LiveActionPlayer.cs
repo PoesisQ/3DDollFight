@@ -33,9 +33,12 @@ namespace DollFight
         static Library library;
         Clip clip, buffered;
         float started, bufferUntil, leadIn, bufferedReach;
+        bool bufferedRecovery;
         public int Serial { get; private set; }
         public int Side => clip?.side ?? -1;
         public bool IsKick => clip?.move == nameof(LiveMove.FrontKick) || clip?.move == nameof(LiveMove.SideKick);
+        public bool IsHook => clip?.move == nameof(LiveMove.Hook);
+        public bool IsSideKick => clip?.move == nameof(LiveMove.SideKick);
         public bool IsStep => clip?.move == nameof(LiveMove.StepStraight);
         public bool ActiveWindow { get; private set; }
         public float Weight { get; private set; }
@@ -107,7 +110,7 @@ namespace DollFight
             Name = null;
         }
 
-        public bool Trigger(LiveMove move, int side, float now, float reach = -1, float speed = -1)
+        public bool Trigger(LiveMove move, int side, float now, float reach = -1, float speed = -1, bool recovering = false)
         {
             if (move == LiveMove.None || library == null) return false;
             string id = move.ToString();
@@ -128,15 +131,16 @@ namespace DollFight
                 if (cost < lowest) { best = candidate; lowest = cost; }
             }
             if (best == null) return false;
-            if (clip == null || now >= EndTime) { Start(best, now, reach); return true; }
+            if (clip == null || now >= EndTime) { Start(best, now, reach, recovering); return true; }
             // Each confirmed hand keeps its contact window. A following hand
             // may enter during recovery, including a rapid alternating phrase.
             float allow = IsKick ? EndTime : ContactEnd + .045f;
-            if (now >= allow) { Start(best, now, reach); return true; }
+            if (now >= allow) { Start(best, now, reach, recovering); return true; }
             if (allow - now > .22f || buffered != null || (clip.side == side && now < ContactEnd))
                 return false;
             buffered = best;
             bufferedReach = reach;
+            bufferedRecovery = recovering;
             bufferUntil = now + .24f;
             return true;
         }
@@ -159,7 +163,7 @@ namespace DollFight
             return best;
         }
 
-        void Start(Clip action, float now, float reach)
+        void Start(Clip action, float now, float reach, bool recovering)
         {
             clip = action;
             buffered = null;
@@ -176,7 +180,7 @@ namespace DollFight
                     low = mid;
                 else high = mid;
             }
-            leadIn = .5f * (low + high) * action.playSeconds;
+            leadIn = (recovering ? action.activeEnd / action.duration : .5f * (low + high)) * action.playSeconds;
             Serial++;
             string side = action.side == 0 ? "左" : "右";
             Name = side + (action.move switch {
@@ -196,7 +200,7 @@ namespace DollFight
             if (clip == null) return;
             if (buffered != null && now > bufferUntil) buffered = null;
             if (buffered != null && now >= (IsKick ? EndTime : ContactEnd + .045f))
-                Start(buffered, now, bufferedReach);
+                Start(buffered, now, bufferedReach, bufferedRecovery);
             else if (now >= EndTime)
             {
                 Reset();

@@ -166,7 +166,9 @@ namespace AstraUnity
             if (!(score[from] >= threshold && score[to] >= threshold)) return false;
             int a = from * 3, b = to * 3;
             ray = new Vector3(points[b] - points[a], points[b+1] - points[a+1], points[b+2] - points[a+2]);
-            return ray.sqrMagnitude is > .0004f and < 1.5f;
+            // The bilateral shoe span can exceed a single limb's length.
+            float maxSquared = from >= 10 && to >= 10 ? 3.24f : 1.5f;
+            return ray.sqrMagnitude > .0004f && ray.sqrMagnitude < maxSquared;
         }
     }
 
