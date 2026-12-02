@@ -123,11 +123,105 @@ def foundation_frames():
         yield pose
 
 
-def foundation_check():
+def ground_frames():
+    """A measured forward jump, forward walk and backwalk with their original root travel."""
+
+    def load(name):
+        data = json.loads((ROOT / f"data/samples/{name}.json").read_text(encoding="utf-8"))
+        return np.array(data["points"])
+
+    jump = load("validation/cmu_forward_jump")
+    walking, returning = load("cmu_walk")[15:89], load("cmu_backwalk")[215:292]
+    # Translate whole takes between the separate evaluations. Within each take
+    # the performer retains their measured shoe contacts and pelvis trajectory.
+    home = jump[0]
+    walking = walking + home[0] - walking[0, 0]
+    returning = returning + walking[-1, 0] - returning[0, 0]
+    calibration = home.copy()
+    for shoulder, sign in ((5, 1), (8, -1)):
+        for j in (shoulder + 1, shoulder + 2):
+            calibration[j] = calibration[j - 1] + [
+                sign * np.linalg.norm(home[j] - home[j - 1]),
+                0,
+                0,
+            ]
+
+    def join(a, b, u):
+        w = np.clip(u, 0, 1)
+        return a + (b - a) * w * w * (3 - 2 * w)
+
+    for n in range(15 * FPS):
+        t = n / FPS
+        if t < 3:
+            yield join(calibration, home, (t - 1.2) / 0.6)
+        elif t < 6:
+            yield jump[min(n - 3 * FPS, len(jump) - 1)]
+        elif t < 8:
+            yield join(jump[-1], walking[0], (t - 6) / 1.6)
+        elif t < 11:
+            yield walking[min(n - 8 * FPS, len(walking) - 1)]
+        elif t < 12:
+            yield join(walking[-1], returning[0], t - 11)
+        else:
+            yield returning[min(n - 12 * FPS, len(returning) - 1)]
+
+
+def kick_direction_check():
+    """Two further CMU repetitions, with an ideal 15 Hz colour projection and 30 Hz depth."""
+
+    def trial(name, start, end):
+        data = json.loads((ROOT / f"data/samples/{name}.json").read_text(encoding="utf-8"))
+        return np.asarray(data["points"])[round(start * FPS) : round(end * FPS)]
+
+    front = trial("cmu_front_kick", 6.0, 7.65)
+    side = trial("cmu_side_kick", 6.5, 8.35)
+    neutral = next(ground_frames())
     packets = []
-    for n, pose in enumerate(foundation_frames()):
+    for n in range(10 * FPS):
+        start, take = (3, front) if n < 6 * FPS else (7, side)
+        frame = np.clip(n - start * FPS, 0, len(take) - 1)
+        w = np.clip((n / FPS - start + 0.65) / 0.50, 0, 1)
+        pose = take[frame] + neutral[0] - take[0, 0]
+        base = neutral if start == 3 else front[-1] + neutral[0] - front[0, 0]
+        pose = base + (pose - base) * w * w * (3 - 2 * w)
         joints = body_joints(pose * [1, 1, -1] + [0, -0.90, 2.28])
-        packet = body_packet("foundation", n, joints, set(), True)
+        body = body_packet("kick-direction", n, joints, set(), True)
+        body["jointSides"] = "anatomical"
+        raw = json.dumps(body, separators=(",", ":")).encode()
+        for port in (7001, 7002):
+            packets.append((n / FPS, port, raw))
+        if n % 2:
+            continue
+        chain = joints[[2, 5, 3, 6, 16, 17, 10, 13, 11, 14, 12, 15]]
+        uv = np.column_stack(
+            (0.5 + 0.77 * chain[:, 0] / chain[:, 2], 0.5 - chain[:, 1] / chain[:, 2])
+        )
+        optical = dict(
+            bodyId=1,
+            capturedMs=body["timestampMs"],
+            points=(chain - chain[[6, 7]].mean(0)).round(5).flatten().tolist(),
+            score=[1.0] * 12,
+            ankleUV=uv[10:].flatten().tolist(),
+        )
+        hand = dict(
+            version=4,
+            session="kick-direction",
+            sequence=n,
+            timestampMs=body["timestampMs"],
+            hands=[],
+            pose=optical,
+        )
+        raw = json.dumps(hand, separators=(",", ":")).encode()
+        for port in (7011, 7021):
+            packets.append((n / FPS, port, raw))
+    return packets
+
+
+def foundation_check(frames=None, session="foundation"):
+    packets = []
+    for n, pose in enumerate(foundation_frames() if frames is None else frames):
+        joints = body_joints(pose * [1, 1, -1] + [0, -0.90, 2.28])
+        packet = body_packet(session, n, joints, set(), True)
         packet["jointSides"] = "anatomical"
         payload = json.dumps(packet, separators=(",", ":")).encode()
         for port in (7001, 7002):
@@ -301,8 +395,18 @@ def main():
         parser.add_argument(
             f"--p{slot}", type=Path, default=ROOT / f"tools/hand_tracking/P{slot}-joints.csv"
         )
+    parser.add_argument(
+        "--ground-check", action="store_true", help="15 s of unlabelled CMU jumping and walking"
+    )
+    parser.add_argument(
+        "--kick-check", action="store_true", help="Two further unlabelled CMU kick repetitions"
+    )
     args = parser.parse_args()
-    if args.foundation_check:
+    if args.kick_check:
+        packets = kick_direction_check()
+    elif args.ground_check:
+        packets = foundation_check(ground_frames(), "ground-contact")
+    elif args.foundation_check:
         packets = foundation_check()
     elif args.motion_check:
         packets = motion_quality_check()

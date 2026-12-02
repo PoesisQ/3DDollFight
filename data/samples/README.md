@@ -1,5 +1,8 @@
 # 可离线回放的输入
 
+`validation/cmu_forward_jump.json` 保存 CMU 16_05 向前跳跃的 74 帧。原始数据为 120 Hz，转换器以 30 Hz 保留骨盆位移和双脚轨迹。原始 ASF、AMC 放进 `data/raw/cmu/` 后，运行 `uv run --locked python tools/convert_cmu.py --jump` 可重建相同文件。该片段用于检查鞋底离地和落地时序。The data used in this project was obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217. [CMU 16 号受试者目录](https://mocap.cs.cmu.edu/search.php?subjectnumber=16)
+
+
 v0.9 新增的真实全身片段：
 
 | 文件 | 原始试验 | 原站名称 | 源采样率 → 回放 | 帧数 |

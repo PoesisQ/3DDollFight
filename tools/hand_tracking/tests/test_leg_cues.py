@@ -34,6 +34,35 @@ class LegCueTests(unittest.TestCase):
         self.assertEqual(result["pose"]["ankleUV"], self.uv[[27, 28]].flatten().tolist())
         self.assertIsNone(body_cues(self.uv, self.world, self.q, shoulders[::-1], 37, 1000))
 
+    def test_one_shoulder_or_chest_and_ordered_hips_keep_the_same_person(self):
+        shoulders, hips = self.uv[[11, 12]], self.uv[[23, 24]]
+        partial = shoulders.copy()
+        partial[1] = np.nan
+
+        def cues(upper, pelvis, chest=None):
+            return body_cues(self.uv, self.world, self.q, upper, 37, 1000, pelvis, chest)
+
+        self.assertEqual(cues(partial, hips)["leg"]["side"], 1)
+        self.assertEqual(cues(None, hips, shoulders.mean(0))["pose"]["bodyId"], 37)
+        self.assertIsNone(cues(None, hips))
+        self.assertIsNone(cues(None, hips, shoulders.mean(0) + [0.30, 0]))
+        self.assertIsNone(cues(partial, hips[::-1]))
+        self.assertIsNone(cues(partial + [0.25, 0], hips))
+        self.assertIsNone(cues(partial, hips + [0.24, 0]))
+        self.assertIsNone(cues(shoulders[::-1], hips))
+        self.q[23] = 0.4
+        self.assertIsNone(cues(partial, hips))
+
+    def test_heel_to_toe_pitch_requires_a_visible_foot(self):
+        self.uv[[29, 31]] = [[0.55, 0.85], [0.60, 0.88]]
+        self.world[31] = [0.1, 0.10, 0.1]
+        pose = body_cues(self.uv, self.world, self.q, self.uv[[11, 12]], 37, 1000)["pose"]
+        self.assertAlmostEqual(pose["shoePitch"][0], 35.26, places=2)
+        self.assertEqual(pose["shoeScore"], [1, 0])
+        self.uv[31] = self.uv[29]
+        pose = body_cues(self.uv, self.world, self.q, self.uv[[11, 12]], 37, 1000)["pose"]
+        self.assertEqual(pose["shoeScore"], [0, 0])
+
     def test_raised_leg_uses_the_depth_skeletons_side_labels(self):
         shoulders = self.uv[[11, 12]]
         self.assertEqual(self.cue(shoulders)["side"], 1)

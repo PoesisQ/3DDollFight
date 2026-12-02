@@ -152,7 +152,8 @@ namespace AstraUnity
         public int bodyId;
         public long capturedMs;
         // Left/right pairs: shoulder, elbow, wrist, hip, knee, ankle.
-        public float[] points, score, ankleUV;
+        public float[] points, score, ankleUV, shoePitch, shoeScore, pelvisUV;
+        public float torsoHeight;
 
         public bool Matches(int person, long packetMs, double age)
         {

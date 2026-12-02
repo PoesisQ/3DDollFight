@@ -22,6 +22,9 @@ namespace AstraUnity
         [Min(0.1f)] public float timeoutSeconds = 0.6f;
 
         public HandFrame LatestFrame { get; private set; }
+        // A hand-only packet can arrive between a colour exposure and the next
+        // skeleton update. Preserve that exposure with its original clock.
+        public ColourPose LatestPose { get; private set; }
         public long AcceptedFrames { get; private set; }
         public string LastError { get; private set; }
         public bool IsReceiving { get { return LatestFrame != null && AgeSeconds <= timeoutSeconds; } }
@@ -73,7 +76,7 @@ namespace AstraUnity
                 return;
             }
             owners[port] = this;
-            LatestFrame = null; AcceptedFrames = 0; LastError = null; lastAcceptedTicks = 0;
+            LatestPose = null; LatestFrame = null; AcceptedFrames = 0; LastError = null; lastAcceptedTicks = 0;
             lock (gate) { pending = null; workerError = null; }
             TryBind(true);
         }
@@ -164,6 +167,11 @@ namespace AstraUnity
                 if (frame == null || !frame.IsValid()) return;
                 if (LatestFrame != null && IsReceiving &&
                     (frame.session != LatestFrame.session || frame.sequence <= LatestFrame.sequence)) return;
+                if (LatestFrame == null || LatestFrame.session != frame.session || !IsReceiving) LatestPose = null;
+                if (frame.pose != null && frame.pose.Matches(frame.pose.bodyId,frame.timestampMs,0) &&
+                    (LatestPose == null || frame.pose.bodyId != LatestPose.bodyId ||
+                     frame.pose.capturedMs >= LatestPose.capturedMs))
+                    LatestPose = frame.pose;
                 LatestFrame = frame; lastAcceptedTicks = message.ticks; ++AcceptedFrames; LastError = null;
             }
             catch (ArgumentException) { return; }
@@ -175,7 +183,7 @@ namespace AstraUnity
             AstraHandReceiver owner;
             if (owners.TryGetValue(port, out owner) && owner == this) owners.Remove(port);
             CloseSocket();
-            LatestFrame = null;
+            LatestFrame = null; LatestPose = null;
             lock (gate) pending = null;
         }
 

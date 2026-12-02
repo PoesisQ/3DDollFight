@@ -145,10 +145,45 @@ namespace DollFight
         }
     }
 
+    // A stance is a contact at a fixed arena location. Motion of the pelvis
+    // relative to that foot carries the character until a different foot takes load.
+    public sealed class LiveStanceDrive
+    {
+        Vector3 startLeg, startHip, toeAnchor;
+        bool planted;
+        float settling, missing;
+        public float Weight { get; private set; }
+        public Vector3 Root { get; private set; }
+        public Vector3 Toe => toeAnchor;
+
+        public void Reset() { planted = false; Weight = settling = missing = 0; }
+
+        public void Step(Vector3 hip, Vector3 pelvisFromFoot, Vector3 toe, bool available,
+            bool settled, bool depart, float dt)
+        {
+            missing = available ? 0 : missing + dt;
+            if (depart || missing > .10f) { planted = false; settling = 0; }
+            else if (!planted)
+            {
+                settling = available && settled ? settling + dt : 0;
+                if (settling >= .040f && Weight < .08f)
+                {
+                    planted = true;
+                    startHip = hip;
+                    startLeg = pelvisFromFoot;
+                    toeAnchor = toe;
+                }
+            }
+            if (available && planted)
+                Root = startHip + Vector3.ProjectOnPlane(pelvisFromFoot - startLeg, Vector3.up);
+            Weight = Mathf.MoveTowards(Weight, planted ? 1 : 0, dt * (planted ? 19f : 18f));
+        }
+    }
+
     public sealed class LiveLegPhrase
     {
-        long previous = -1, roseAt;
-        float lastGap, firstThigh;
+        long previous = -1, roseAt, lowAt;
+        float lastGap, firstThigh, lowGap;
         bool armed, used, confirming;
         public bool Returning { get; private set; }
 
@@ -159,7 +194,7 @@ namespace DollFight
         // cannot supply the missing motion history.
         public LiveMove Observe(long stamp, float gap, float thighRise, Vector3 leg, float oppositeDown)
         {
-            if (stamp == previous) return LiveMove.None;
+            if (previous >= 0 && stamp <= previous+12) return LiveMove.None;
             bool continuous = previous >= 0 && stamp > previous && stamp-previous <= 210;
             if (!continuous)
             {
@@ -171,20 +206,26 @@ namespace DollFight
                 roseAt = stamp;
                 firstThigh = thighRise;
             }
+            if (!continuous || gap <= lowGap || stamp-lowAt > 480)
+            { lowGap = gap; lowAt = stamp; }
             if (gap < .19f) { used = armed = confirming = false; }
-            if (continuous && !armed && !used && gap > .22f && gap-lastGap > .075f)
+            if (continuous && !armed && !used && gap > .22f && (gap-lastGap > .075f || gap-lowGap > .13f))
             { armed = true; roseAt = stamp; }
             previous = stamp;
             lastGap = gap;
             if (!armed || stamp == roseAt) return LiveMove.None;
-            if (stamp-roseAt > 300) { armed = false; return LiveMove.None; }
-            if (gap < .44f || thighRise < .19f || oppositeDown < .49f ||
+            if (stamp-roseAt > 475) { armed = false; return LiveMove.None; }
+            bool directed = Mathf.Max(leg.x, leg.z) > .52f && thighRise > .22f && oppositeDown > .60f;
+            if (gap < (directed ? .30f : .44f) || thighRise < .19f || oppositeDown < .49f ||
                 leg.x*leg.x + leg.z*leg.z < .29f*.29f) return LiveMove.None;
+            // A heel moving behind the pelvis is a chamber, including when
+            // foreshortening makes it look like a long limb in the depth axis.
+            bool lateral = leg.x > .31f && leg.x > .76f * Mathf.Max(.12f, leg.z);
+            if (!lateral && leg.z < .32f) return LiveMove.None;
             Returning = confirming && thighRise < firstThigh - .035f;
             used = true;
             armed = confirming = false;
-            return Mathf.Abs(leg.x) > .29f && Mathf.Abs(leg.x) > .80f*Mathf.Abs(leg.z)
-                ? LiveMove.SideKick : LiveMove.FrontKick;
+            return lateral ? LiveMove.SideKick : LiveMove.FrontKick;
         }
     }
 
@@ -253,6 +294,23 @@ namespace DollFight
             Vector3 bounded = Mathf.Cos(lateral) * (Vector3.down * Mathf.Cos(flex) + forward * Mathf.Sin(flex))
                 + outward * Mathf.Sin(lateral);
             return Quaternion.FromToRotation(thigh, bounded);
+        }
+
+        // Subtract the two squared leg-length constraints. Their common
+        // vertical change almost cancels, leaving the shift along the stance
+        // that lets one knee extend while the other knee accepts weight.
+        public static Vector3 ShiftBetweenFeet(Vector3 left, Vector3 right, float leftSpan, float rightSpan)
+        {
+            Vector3 direction = Vector3.ProjectOnPlane(left-right, Vector3.up);
+            if (direction.sqrMagnitude < .009f) return Vector3.zero;
+            float difference = leftSpan*leftSpan - left.sqrMagnitude - rightSpan*rightSpan + right.sqrMagnitude;
+            return Vector3.ClampMagnitude(direction * (.5f * difference / direction.sqrMagnitude), .135f);
+        }
+
+        public static float HeightFromStance(Vector3 hip, Vector3 ankle, float span)
+        {
+            Vector3 flat = Vector3.ProjectOnPlane(hip - ankle, Vector3.up);
+            return ankle.y + Mathf.Sqrt(Mathf.Max(0, span * span - flat.sqrMagnitude));
         }
 
         public static Vector3 LegTarget(Vector3 delta, Vector3 forward, Vector3 outward,

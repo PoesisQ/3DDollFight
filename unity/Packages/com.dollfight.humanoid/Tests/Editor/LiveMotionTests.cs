@@ -669,6 +669,106 @@ namespace DollFight.Tests
             Assert.That(intent.Returning, Is.True);
         }
 
+        [TestCase(.49f, .18f, LiveMove.SideKick)]
+        [TestCase(.08f, .52f, LiveMove.FrontKick)]
+        public void BehindThePelvisIsPreparationUntilADirectionAppears(float side, float forward, LiveMove expected)
+        {
+            var phrase = new LiveLegPhrase();
+            var folded = new Vector3(.13f, -.4f, -.55f);
+            phrase.Observe(0, .02f, 0, folded, .9f);
+            phrase.Observe(66, .32f, .30f, folded, .9f);
+            Assert.That(phrase.Observe(133, .55f, .55f, folded, .9f), Is.EqualTo(LiveMove.None));
+            Assert.That(phrase.Observe(200, .68f, .71f, new Vector3(side, -.3f, forward), .9f),
+                Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void LoadedToeStaysPutWhilePelvisFollowsTheLegThenReleases()
+        {
+            var stance = new LiveStanceDrive();
+            Vector3 hip = Vector3.up, toe = Vector3.forward * .09f;
+            for (int i = 0; i < 10; i++)
+                stance.Step(hip, Vector3.up, toe, true, true, false, Sample);
+            Assert.That(stance.Weight, Is.EqualTo(1));
+            Vector3 travel = Vector3.forward*.22f;
+            stance.Step(hip + Vector3.right*.14f, Vector3.up + travel, toe+travel, true, true, false, Sample);
+            Assert.That(Vector3.Distance(stance.Root, hip+travel), Is.LessThan(.001f));
+            Assert.That(stance.Toe, Is.EqualTo(toe));
+            for (int i = 0; i < 8; i++) stance.Step(hip, Vector3.up, toe, false, false, true, Sample);
+            Assert.That(stance.Weight, Is.Zero);
+        }
+
+        [Test]
+        public void AsymmetricKneesMoveOnePelvisAboveTwoFixedSoles()
+        {
+            Vector3 left = new Vector3(-.16f,.72f,.16f), right = new Vector3(.17f,.72f,.22f);
+            Vector3 expected = Vector3.right * .055f;
+            float a = (left+expected).magnitude, b = (right+expected).magnitude;
+            var shift = LiveAnatomy.ShiftBetweenFeet(left,right,a,b);
+            float h0 = LiveAnatomy.HeightFromStance(left+shift,Vector3.zero,a);
+            float h1 = LiveAnatomy.HeightFromStance(right+shift,Vector3.zero,b);
+            Assert.That(h0, Is.EqualTo(h1).Within(.001f));
+            Assert.That(shift.x, Is.GreaterThan(.03f));
+            Assert.That(LiveAnatomy.ShiftBetweenFeet(left,left,a,b), Is.EqualTo(Vector3.zero));
+        }
+
+        [Test]
+        public void AConfirmedJumpSurvivesOneMissingExposureAndReleasesAtTouchdown()
+        {
+            var jump = new LiveTakeoff();
+            jump.Reset();
+            jump.Step(-.09f, 0, 0, true, Sample);
+            for (int i=1; i<=6; i++) jump.Step(-.09f+.035f*i,.02f*i,.02f*i,true,Sample);
+            Assert.That(jump.Flying, Is.True);
+            Assert.That(jump.Push, Is.GreaterThan(.4f));
+            Assert.That(jump.Step(0,0,0,false,.060f), Is.True);
+            Assert.That(jump.Step(0,.007f,.010f,true,Sample), Is.False);
+            jump.Reset();
+            Assert.That(jump.Step(.15f,.19f,.19f,false,.06f), Is.False);
+        }
+
+        [Test]
+        public void SingleLegLiftNeedsTheOtherShoeAndPelvisToLeaveTheFloorBeforeFlight()
+        {
+            var flight = new LiveOpticalTakeoff();
+            flight.Observe(0,.85f,.53f,.22f,1f,.50f,2f,0,true);
+            flight.Observe(66,.85f,.50f,.22f,1.04f,.50f,2f,0,true);
+            flight.Observe(132,.85f,.47f,.22f,1.08f,.50f,2f,0,true);
+            Assert.That(flight.Flying, Is.False);
+            flight.Observe(198,.79f,.43f,.22f,1.16f,.50f,2f,0,true);
+            Assert.That(flight.Flying, Is.True);
+            Assert.That(flight.Height, Is.EqualTo(.136f).Within(.005f));
+            flight.Observe(198,.85f,.50f,.22f,1f,.50f,2f,0,true);
+            Assert.That(flight.Flying, Is.True);
+            flight.Observe(264,.85f,.53f,.22f,1f,.50f,2f,0,true);
+            Assert.That(flight.Flying, Is.False);
+        }
+
+        [Test]
+        public void TwoHighExposuresCanConfirmFlightWhenDepthLosesTheSupportShoe()
+        {
+            var flight = new LiveOpticalTakeoff();
+            flight.Observe(0,.87f,.55f,.2f,1f,.50f,2f,0,true);
+            flight.Observe(67,.87f,.55f,.2f,1f,.50f,2f,0,true);
+            flight.Observe(133,.80f,.46f,.2f,1f,.50f,2f,float.NaN,true);
+            Assert.That(flight.Flying, Is.False);
+            flight.Observe(200,.80f,.45f,.2f,1f,.50f,2f,float.NaN,true);
+            Assert.That(flight.Flying, Is.True);
+        }
+
+        [Test]
+        public void RecedingFromTheLensWithBothShoesOnTheFloorCannotTriggerAJump()
+        {
+            var flight = new LiveOpticalTakeoff();
+            for (int i=0; i<9; i++)
+            {
+                float depth = 2f + Mathf.Max(0,i-3)*.1f;
+                flight.Observe(66*i, .5f+.72f/depth, .5f+.12f/depth, .44f/depth,
+                    1f+.018f*i,.5f,depth,.01f*i,true);
+                Assert.That(flight.Flying, Is.False);
+            }
+        }
+
         [Test]
         public void ForearmPassesTheAntipodeWithoutRollingTheHandAroundItsAxis()
         {

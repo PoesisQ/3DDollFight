@@ -34,6 +34,8 @@ namespace DollFight
         Clip clip, buffered;
         float started, bufferUntil, leadIn, bufferedReach;
         bool bufferedRecovery;
+        long kickStamp;
+        float peakLift, observedLift, phaseAdvance, phaseAt;
         public int Serial { get; private set; }
         public int Side => clip?.side ?? -1;
         public bool IsKick => clip?.move == nameof(LiveMove.FrontKick) || clip?.move == nameof(LiveMove.SideKick);
@@ -168,6 +170,7 @@ namespace DollFight
             clip = action;
             buffered = null;
             started = now;
+            phaseAt = now; kickStamp = -1; peakLift = observedLift = phaseAdvance = 0;
             // The camera already saw preparation and the beginning of the
             // strike. Enter partway through prep, while the blend starts at zero.
             float match = MatchLead(action.reach, reach, action.activeStart, action.duration, action.playSeconds)
@@ -190,6 +193,23 @@ namespace DollFight
             if (IsStep) Name = (action.side == 1 ? "左脚上步·" : "右脚上步·") + Name;
         }
 
+        public void ObserveKick(int side, long capture, float now, float lift)
+        {
+            if (!IsKick || Side != side || capture <= kickStamp) return;
+            float elapsed = now - started + leadIn;
+            if (kickStamp >= 0 && capture-kickStamp <= 190 && peakLift > .44f &&
+                lift < observedLift - .045f && lift < peakLift - .13f)
+            {
+                // The performer's shoe is already returning. Advance continuously
+                // to the same branch of the recorded clip, without a second wind-up.
+                float end = clip.activeEnd / clip.duration;
+                float dropped = Mathf.InverseLerp(peakLift, .12f, lift);
+                float wanted = clip.playSeconds * Mathf.Lerp(end, .98f, dropped);
+                phaseAdvance = Mathf.Max(phaseAdvance, Mathf.Max(0, wanted-elapsed));
+            }
+            kickStamp = capture; observedLift = lift; peakLift = Mathf.Max(peakLift,lift);
+        }
+
         // Live pose is laid down first. The blend weight and its derivative
         // reach zero at both boundaries, so switching layers does not snap
         // back to a stale pre-fight pose.
@@ -198,6 +218,12 @@ namespace DollFight
             ActiveWindow = false;
             Weight = Extension = SourceReach = 0;
             if (clip == null) return;
+            if (IsKick && phaseAdvance > 0)
+            {
+                float advance = Mathf.Min(phaseAdvance, 1.7f * Mathf.Clamp(now-phaseAt, 0, .06f));
+                leadIn += advance; phaseAdvance -= advance;
+            }
+            phaseAt = now;
             if (buffered != null && now > bufferUntil) buffered = null;
             if (buffered != null && now >= (IsKick ? EndTime : ContactEnd + .045f))
                 Start(buffered, now, bufferedReach, bufferedRecovery);

@@ -112,7 +112,13 @@ def forward(bones, hierarchy, frame):
 
 
 def convert(
-    subject="14", trial="14_01", name="cmu_boxing", seconds=24, description=None, source_fps=120
+    subject="14",
+    trial="14_01",
+    name="cmu_boxing",
+    seconds=24,
+    description=None,
+    source_fps=120,
+    validation=False,
 ):
     raw = ROOT / "data" / "raw" / "cmu"
     bones, hierarchy = read_asf(raw / f"{subject}.asf")
@@ -167,6 +173,8 @@ def convert(
         "points": points.round(5).tolist(),
     }
     destination = ROOT / "data" / "samples"
+    if validation:
+        destination = destination / "validation"
     destination.mkdir(parents=True, exist_ok=True)
     (destination / f"{name}.json").write_text(
         json.dumps(output, separators=(",", ":")), encoding="utf-8"
@@ -181,8 +189,20 @@ def main():
     parser.add_argument(
         "--expanded", action="store_true", help="Side kick, lunge punch, kata, guard and spin"
     )
+    parser.add_argument(
+        "--jump", action="store_true", help="Forward jump used to evaluate floor contact"
+    )
     args = parser.parse_args()
-    if args.expanded:
+    if args.jump:
+        convert(
+            "16",
+            "16_05",
+            "cmu_forward_jump",
+            20,
+            "CMU 16_05 真人光学动捕，向前跳跃。",
+            validation=True,
+        )
+    elif args.expanded:
         for subject, trial, name, label, rate in (
             ("135", "135_11", "cmu_side_kick", "侧踹 / 横向收膝与蹬伸", 120),
             ("135", "135_09", "cmu_lunge_punch", "踏步冲拳 / 蹬地转髋", 120),

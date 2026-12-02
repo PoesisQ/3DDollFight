@@ -223,21 +223,110 @@ namespace DollFight
 
     // With two independent ankle detectors a fast step can release both
     // contacts. Flight needs a rising pelvis and a bilateral takeoff.
+    // The lowest of the two shoe pixels must leave its recent patch with the
+    // pelvis. A high swing leg alone cannot move that lower envelope upward.
+    public sealed class LiveOpticalTakeoff
+    {
+        struct Sample
+        {
+            public long stamp;
+            public float sole, hip, scale, depthHip, distance, floorFoot;
+            public bool grounded;
+        }
+        readonly Sample[] history = new Sample[8];
+        int count, next;
+        long last, launch, landed;
+        Sample contact;
+        public bool Flying { get; private set; }
+        public float Height { get; private set; }
+
+        public void Reset() { count = next = 0; last = -1; landed = -1000; Flying = false; Height = 0; }
+
+        public bool Observe(long stamp, float sole, float hip, float scale, float depthHip, float torsoLength,
+            float distance, float floorFoot, bool eligible)
+        {
+            if (count > 0 && stamp-last > 195) Reset();
+            if (!(sole > 0 && sole < 1 && hip > 0 && hip < sole && scale > .095f && scale < .9f && distance > .3f && distance < 8f)) return false;
+            if (count > 0 && stamp <= last+12) return true;
+            var current = new Sample { stamp=stamp, sole=sole, hip=hip, scale=scale, depthHip=depthHip,
+                distance=distance, floorFoot=floorFoot };
+            var previous = count > 0 ? history[(next+history.Length-1)%history.Length] : current;
+            float metres = torsoLength / scale;
+            float seconds = Mathf.Max(.025f, (stamp-last)*.001f);
+            // Remove perspective shrinkage about the image centre. Walking
+            // away from a fixed camera also raises both shoes in the image.
+            float Rise(float before, float after, float z) =>
+                (before-.5f - (after-.5f)*distance/z)*metres;
+            float shoeSpeed = Rise(previous.sole,sole,previous.distance)/seconds;
+            if (!Flying && eligible && count >= 2 && stamp-landed >= 160)
+            {
+                for (int k=1; k<=count; k++)
+                {
+                    var basis = history[(next+history.Length-k)%history.Length];
+                    long age = stamp-basis.stamp;
+                    if (!basis.grounded || basis.stamp < landed || age < 80 || age > 410 ||
+                        Mathf.Abs(scale/basis.scale-1) > .29f) continue;
+                    float travel = Mathf.Abs(distance-basis.distance);
+                    float gain = Rise(basis.sole, sole, basis.distance);
+                    float hipGain = Rise(basis.hip,hip,basis.distance);
+                    float previousGain = (basis.sole-.5f-(previous.sole-.5f)*previous.distance/basis.distance)*metres;
+                    bool elevatedTwice = previous.stamp-basis.stamp >= 50 && previousGain > .060f+.25f*travel
+                        && gain > .098f+.40f*travel && hipGain > .13f;
+                    bool metricRise = depthHip-basis.depthHip > .032f || floorFoot-basis.floorFoot > .058f;
+                    if ((!metricRise || shoeSpeed < .30f) && !elevatedTwice) continue;
+                    if (gain < .065f+.30f*travel || hipGain < .074f) continue;
+                    contact = basis; launch = stamp; Flying = true; break;
+                }
+            }
+            if (Flying)
+            {
+                Height = Mathf.Clamp(Rise(contact.sole,sole,contact.distance),0,.48f);
+                float rawGap = (contact.sole-sole)*torsoLength/contact.scale;
+                bool returning = stamp-launch > 55 && shoeSpeed < -.13f && rawGap < .025f;
+                if (returning || Height < .022f || stamp-launch > 570)
+                {
+                    Flying = false; Height = 0; landed = stamp;
+                }
+            }
+            current.grounded = !Flying && (count == 0 || Mathf.Abs(shoeSpeed) < .31f);
+            history[next] = current; next = (next+1)%history.Length; count = Mathf.Min(count+1,history.Length);
+            last = stamp;
+            return true;
+        }
+    }
+
     public sealed class LiveTakeoff
     {
-        float previousRise, previousLow, riseSpeed, footSpeed, flightTime;
+        float previousRise, previousLow, riseSpeed, footSpeed, flightTime, missing, sinceCompression, landingTime;
         bool ready;
         public bool Flying { get; private set; }
-        public void Reset() { ready = Flying = false; riseSpeed = footSpeed = flightTime = 0; }
+        public float Push { get; private set; }
+        public float Landing { get; private set; }
+        public void Reset() { ready = Flying = false; riseSpeed = footSpeed = flightTime = missing = Push = Landing = landingTime = 0; sinceCompression = 1; }
         public bool Step(float rise, float low, float high, bool measured, float dt)
         {
-            if (!measured) { ready = false; Flying = false; return false; }
+            if (!measured)
+            {
+                missing += dt;
+                if (missing > .09f) { ready = Flying = false; Push = Landing = landingTime = 0; sinceCompression = 1; }
+                return Flying;
+            }
+            dt += missing;
+            missing = 0;
+            sinceCompression = rise < -.04f && low < .04f ? 0 : sinceCompression+dt;
             if (ready)
             {
                 float w = 1 - Mathf.Exp(-dt * 19f);
                 riseSpeed = Mathf.Lerp(riseSpeed, (rise - previousRise) / dt, w);
                 footSpeed = Mathf.Lerp(footSpeed, (low - previousLow) / dt, w);
             }
+            // A compressed stance followed by a rising pelvis and both heels
+            // can roll onto the balls of the feet before the toes leave the floor.
+            Push = sinceCompression < .36f ? Mathf.InverseLerp(.32f,1.35f,riseSpeed)
+                * Mathf.InverseLerp(.005f,.07f,low) : 0;
+            if (Flying && footSpeed < -.20f && low < .14f) landingTime = .13f;
+            else landingTime = Mathf.Max(0, landingTime-dt);
+            Landing = Mathf.Clamp01(landingTime/.045f) * (1-Mathf.InverseLerp(.015f,.13f,low));
             if (Flying)
             {
                 flightTime += dt;

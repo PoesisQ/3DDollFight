@@ -1274,13 +1274,20 @@ def main() -> int:
                 for kind, point in body_screens.items()
             }
             cues = None
-            if colour_legs is not None:
-                shoulders = (
-                    np.array([live_screens[2], live_screens[5]]) / body.screen_size()
-                    if 2 in sure_screens and 5 in sure_screens
-                    else None
+            if colour_legs is not None and body is not None:
+                size = body.screen_size()
+
+                anchors = (
+                    np.array(
+                        [
+                            live_screens[j] if j in sure_screens else (np.nan, np.nan)
+                            for j in (2, 5, 10, 13)
+                        ]
+                    )
+                    / size
                 )
-                cues = colour_legs.sample(image, now, body.body_id, shoulders)
+                chest = np.array(live_screens[1]) / size if 1 in sure_screens else None
+                cues = colour_legs.sample(image, now, body.body_id, anchors[:2], anchors[2:], chest)
             if trace is not None and body is not None:
                 for row in body.summary():
                     torso = row.get("torso") or {}
