@@ -16,6 +16,7 @@ namespace DollFight.Environments
         public const string Credit = "Parish Church of Saint Maurice · Pavel Tanhäuser · CC BY-NC-ND 4.0";
         string status = "Loading church scan...";
         GUIStyle creditStyle;
+        bool fallback;
 
         [Serializable]
         sealed class ReviewMetrics
@@ -34,17 +35,19 @@ namespace DollFight.Environments
 
         IEnumerator Start()
         {
-            while (scan != null && (scan.isLoading || !scan.HasValidRenderSetup || (duel != null && !duel.Ready)))
+            yield return DuelScanStage.WaitForScene(scan, duel);
+            if (scan == null || !scan.HasValidRenderSetup)
             {
-                if (!string.IsNullOrEmpty(scan.loadError))
+                status = scan == null ? "Church scan renderer is missing" : scan.loadError ?? "Church scan is unavailable";
+                if (duel == null || !duel.LiveMode)
                 {
-                    status = scan.loadError;
-                    Debug.LogError("SAINT_MAURICE_LOAD_FAILED " + status);
+                    if (scan != null) Debug.LogError("SAINT_MAURICE_LOAD_FAILED " + status);
                     yield break;
                 }
-                yield return null;
+                fallback = true;
+                duel.GetComponent<DuelArtDirection>().BuildLiveCourt(false);
+                Debug.LogWarning("Saint Maurice live duel is using the stone court. " + status);
             }
-            if (scan == null) yield break;
             if (duel != null)
             {
                 duel.MainCamera.transform.position = duelCameraPosition;
@@ -54,6 +57,7 @@ namespace DollFight.Environments
                 duel.Seek(0);
                 duel.MarkEnvironmentReady();
             }
+            if (fallback) yield break;
             status = $"{scan.splatCount:N0} splats / SH{scan.sourceSHDegree}";
             Debug.Log($"SAINT_MAURICE_READY {status} bounds={scan.localBounds}");
             string review = Argument("-churchReview");
@@ -135,7 +139,7 @@ namespace DollFight.Environments
 
         void OnGUI()
         {
-            if (duel != null && duel.SelectionOpen) return;
+            if (fallback || (duel != null && duel.SelectionOpen)) return;
             Matrix4x4 previousMatrix = GUI.matrix;
             Color previousColor = GUI.color;
             GUIStyle label = GUI.skin.label;

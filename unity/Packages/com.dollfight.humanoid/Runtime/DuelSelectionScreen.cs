@@ -237,7 +237,9 @@ namespace DollFight
         void DrawChrome()
         {
             Text(new Rect(62, 24, 490, 50), "DOLL / FIGHT", 40, Paper, display);
-            Text(new Rect(1070, 32, 790, 35), "LOCAL VERSUS    /    2 PLAYERS    /    OFFLINE", 23, Muted, technical, TextAnchor.MiddleRight);
+            string mode = demo.LiveMode ? (demo.LiveSingleCamera ? "RGB-D    /    SOLO PRACTICE" : "RGB-D    /    LOCAL VERSUS") :
+                "LOCAL VERSUS    /    2 PLAYERS    /    OFFLINE";
+            Text(new Rect(1070, 32, 790, 35), mode, 23, Muted, technical, TextAnchor.MiddleRight);
             Text(new Rect(69, 112, 1640, 140), page == 0 ? "CHARACTER SELECT" : "STAGE SELECT", 117, Paper, display);
             Text(new Rect(1677, 134, 182, 63), page == 0 ? "01 / 02" : "02 / 02", 39, Muted, technical, TextAnchor.MiddleRight);
             Box(new Rect(60, 1014, 1800, 1), new Color(.56f, .42f, .64f, .4f));
@@ -322,7 +324,14 @@ namespace DollFight
             var align = left ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
             float fontSize = character.displayName.Length > 9 ? 84 : 111;
             Text(new Rect(nameX, 821, 665, 125), character.displayName, (int)fontSize, Paper, display, align);
-            Text(new Rect(nameX + (left ? 4 : 0), 945, 660, 34), "0" + (picks[player] + 1) + "    /    " + Archetype(character.id), 24, color, technical, align);
+            if (demo.LiveMode)
+            {
+                var profile = character.combatProfile;
+                Text(new Rect(nameX, 934, 660, 30),
+                    $"{profile.archetype}    {(!demo.LivePartyMode ? profile.hp : 100)} HP    步法 {profile.stepMultiplier:0.00}×", 23, color, fallback, align);
+                Text(new Rect(nameX, 964, 660, 25), profile.passive, 18, Paper, fallback, align);
+            }
+            else Text(new Rect(nameX + (left ? 4 : 0), 945, 660, 34), "0" + (picks[player] + 1) + "    /    " + Archetype(character.id), 24, color, technical, align);
             Box(new Rect(left ? 71 : 1495, 991, 350, 4), color);
         }
 

@@ -1240,12 +1240,11 @@ def main() -> int:
             # the palm measures wider than it is long - so at 24 fps the wrist
             # spent whole seconds flapping between the tracked pose and the bind
             # pose, which is the "arm will not stay under control" report.
-            # Re-send the last pose that did solve instead: a hand that holds
-            # still reads as a hand that is not moving, and half a second later
-            # it is given up on anyway.
+            # Rendering can hold this pose. Combat needs its original expiry:
+            # each retransmission must not restart the hand-loss grace period.
             for side, (entry, stamp) in held.items():
                 if side not in seen and now - stamp <= HAND_HOLD:
-                    entries.append(entry)
+                    entries.append({**entry, "held": True})
                     # Marked, because a re-sent pose is the one frame where the
                     # packet and the picture disagree on purpose.
                     trace_hand(

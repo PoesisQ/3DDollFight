@@ -1,0 +1,459 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace DollFight
+{
+    /// <summary>Measured joints in HumanoidReplay.BoneOrder, in metres relative to the pelvis.
+    /// Positive X is the player's right, positive Z is towards the opponent.</summary>
+    public sealed class LiveSensorPose
+    {
+        public readonly Vector3[] joints = new Vector3[19];
+        public readonly bool[] visible = new bool[19];
+        public float armLength = .56f, legLength = .86f, height = 1.70f;
+        public float hipDrop;
+        public readonly float[] standingAnkleY = { float.NaN, float.NaN };
+        // An optical wrist can bridge several faster body packets. Its observation
+        // time stays fixed until the optical tracker actually sees a new position.
+        public readonly bool[] wristFromHand = new bool[2];
+        public readonly float[] wristTime = { float.NaN, float.NaN };
+    }
+
+    public readonly struct LiveGestureStrike
+    {
+        public readonly LiveMove move;
+        public readonly int side;
+        public readonly bool knee, forceGlancing;
+
+        public LiveGestureStrike(LiveMove move, int side, bool knee = false, bool forceGlancing = false)
+        {
+            this.move = move;
+            this.side = side;
+            this.knee = knee;
+            this.forceGlancing = forceGlancing;
+        }
+    }
+
+    public enum LiveHandShape { Untracked, Transition, Open, Fist }
+    public enum LiveArmPhase { Ready, Chambering, Striking, Cooldown, Glancing }
+
+    /// <summary>One instance per sensor, evaluated once per new pose. All timestamps use
+    /// the caller's unscaled clock. Rendering the same pose again creates no new gesture.</summary>
+    public sealed class LiveGestureInput
+    {
+        const float HandGrace = 1.5f;
+        const float MaxSampleGap = .32f;
+        const float PalmSync = .14f;
+        const float Never = float.NegativeInfinity;
+
+        sealed class Hand
+        {
+            LiveHandShape shape;
+            float observedAt = Never;
+
+            public LiveHandShape At(float now) => now - observedAt <= HandGrace ? shape : LiveHandShape.Untracked;
+
+            public void Observe(float grip, float now)
+            {
+                if (!float.IsFinite(grip) || grip < 0 || grip > 1 || now < observedAt) return;
+                var previous = At(now);
+                if (grip >= .58f) shape = LiveHandShape.Fist;
+                else if (grip <= .35f) shape = LiveHandShape.Open;
+                else if (previous == LiveHandShape.Fist && grip >= .45f) shape = previous;
+                else if (previous == LiveHandShape.Open && grip <= .48f) shape = previous;
+                else shape = LiveHandShape.Transition;
+                observedAt = now;
+            }
+
+            public void Reset() { observedAt = Never; shape = LiveHandShape.Untracked; }
+        }
+
+        sealed class Arm
+        {
+            public bool tracked, armed, guard, parryGesture, winding, charged;
+            public float parriedAt = Never, pushingAt = Never, palmPulseAt = Never;
+            public Vector3 reach, velocity;
+            bool retracted, fastConsumed, parryFast, pushing, palmFast, chargeBlocked, glancing;
+            bool opticalWrist;
+            Vector3 pathOrigin, pathTangent, committedReach, committedDirection;
+            float pathLength, lastMotionAt, committedAt, activeUntil, retractDistance, chargeBegan, chargeReleased;
+            float wristAt, palmStartZ, extendedRestAt;
+            public bool CanPush => armed || committedAt == Never;
+
+            public void Reset()
+            {
+                committedAt = activeUntil = Never;
+                committedDirection = Vector3.zero;
+                LoseTracking();
+            }
+
+            void LoseTracking()
+            {
+                tracked = armed = retracted = guard = parryGesture = parryFast = false;
+                fastConsumed = pushing = palmFast = chargeBlocked = false;
+                parriedAt = pushingAt = palmPulseAt = Never;
+                reach = velocity = Vector3.zero;
+                wristAt = extendedRestAt = Never;
+                ClearCharge();
+            }
+
+            void ClearCharge()
+            {
+                winding = charged = false;
+                chargeBegan = chargeReleased = Never;
+            }
+
+            public void Interrupt()
+            {
+                chargeBlocked = winding;
+                ClearCharge();
+                palmPulseAt = pushingAt = Never;
+                ResetPath(reach);
+            }
+
+            void ResetPath(Vector3 origin)
+            {
+                pathOrigin = origin;
+                pathTangent = Vector3.zero;
+                pathLength = 0;
+                lastMotionAt = Never;
+            }
+
+            void Path(Vector3 previous, Vector3 delta, float scale, float now)
+            {
+                if (delta.sqrMagnitude < .0005f * .0005f * scale * scale) return;
+                var tangent = delta.normalized;
+                // A curved sweep keeps its travel. Reversing direction starts a new
+                // sweep so neither sensor noise nor back-and-forth travel adds up.
+                if (now - lastMotionAt > .14f || Vector3.Dot(pathTangent, tangent) < -.25f)
+                    ResetPath(previous);
+                pathLength += delta.magnitude;
+                pathTangent = tangent;
+                lastMotionAt = now;
+            }
+
+            public LiveArmPhase Phase(float now)
+            {
+                if (!tracked) return LiveArmPhase.Cooldown;
+                if (armed) return winding ? LiveArmPhase.Chambering : LiveArmPhase.Ready;
+                if (now >= activeUntil) return LiveArmPhase.Cooldown;
+                return glancing ? LiveArmPhase.Glancing : LiveArmPhase.Striking;
+            }
+
+            public void Commit(float now, LiveMove move, float armLength, bool palm = false)
+            {
+                armed = retracted = guard = false;
+                fastConsumed = true;
+                committedAt = now;
+                activeUntil = now + LiveCombatMoves.Get(move).window;
+                glancing = move == LiveMove.Glancing;
+                committedReach = reach;
+                // The earlier palm may already be stationary when its partner arrives.
+                committedDirection = palm ? Vector3.forward : velocity.normalized;
+                float excursion = palm ? Mathf.Abs(reach.z - palmStartZ) : (reach - pathOrigin).magnitude;
+                retractDistance = glancing || palm
+                    ? Mathf.Clamp(excursion * .60f, .06f * armLength, .22f * armLength)
+                    : .22f * armLength;
+                ClearCharge();
+                ResetPath(reach);
+            }
+
+            public void EndStrike(float now) { activeUntil = Mathf.Min(activeUntil, now); }
+
+            void UpdateCharge(bool permitted, bool posture, float scale, float now)
+            {
+                if (!posture) chargeBlocked = false;
+                if (!permitted || chargeBlocked) { ClearCharge(); return; }
+                if (posture)
+                {
+                    if (!winding) chargeBegan = now;
+                    winding = true;
+                    charged |= now - chargeBegan >= .22f;
+                    chargeReleased = Never;
+                    return;
+                }
+                // The wrist normally leaves the chamber before crossing the stroke
+                // threshold. Keep a completed charge briefly through its forward release.
+                if (!charged || velocity.z < -.25f * scale) { ClearCharge(); return; }
+                if (chargeReleased == Never) chargeReleased = now;
+                if (now - chargeReleased > .30f) ClearCharge();
+            }
+
+            public void Sample(LiveSensorPose pose, int side, LiveHandShape shape, bool spaced, float dt,
+                float armLength, float now, bool weakened, List<LiveGestureStrike> strikes)
+            {
+                int shoulder = side == 0 ? 5 : 8, wrist = shoulder + 2;
+                if (!pose.visible[shoulder] || !pose.visible[wrist]) { LoseTracking(); return; }
+                float scale = armLength / .56f;
+                bool optical = pose.wristFromHand[side];
+                float stamp = optical && float.IsFinite(pose.wristTime[side]) ? pose.wristTime[side] : now;
+                bool sameSource = tracked && optical == opticalWrist && dt <= MaxSampleGap;
+                float observationDelta = stamp - wristAt;
+                if (sameSource && observationDelta == 0)
+                {
+                    parryGesture = false;
+                    guard &= spaced && (shape == LiveHandShape.Open || shape == LiveHandShape.Untracked);
+                    if (shape != LiveHandShape.Open) parriedAt = palmPulseAt = pushingAt = Never;
+                    if (shape == LiveHandShape.Open || shape == LiveHandShape.Transition) ClearCharge();
+                    return;
+                }
+                Vector3 previous = reach;
+                reach = pose.joints[wrist] - pose.joints[shoulder];
+                bool continuous = sameSource && observationDelta > 0 && observationDelta <= MaxSampleGap;
+                if (!continuous)
+                {
+                    LoseTracking();
+                    reach = pose.joints[wrist] - pose.joints[shoulder];
+                    previous = reach;
+                    ResetPath(reach);
+                }
+                tracked = true;
+                opticalWrist = optical;
+                wristAt = stamp;
+                Vector3 delta = reach - previous;
+                velocity = continuous ? delta / observationDelta : Vector3.zero;
+                bool ready = reach.z < .48f * armLength;
+                if (!armed && ready && (committedAt == Never ||
+                    Vector3.Dot(committedReach - reach, committedDirection) >= retractDistance)) retracted = true;
+                if (!armed && retracted && (ready || previous.z < .48f * armLength) &&
+                    now >= activeUntil && now - committedAt >= .16f)
+                {
+                    armed = true;
+                    ResetPath(previous);
+                }
+                bool open = shape == LiveHandShape.Open, inferred = shape == LiveHandShape.Untracked;
+                bool wasGuard = guard;
+                bool inFront = reach.z >= .035f * scale && reach.z <= .92f * armLength;
+                float ceiling = pose.visible[4] ? pose.joints[4].y + .14f * scale : pose.joints[shoulder].y + .43f * scale;
+                float center = pose.visible[2] ? pose.joints[2].x : 0;
+                guard = now >= activeUntil && spaced && inFront && reach.y >= -.26f * scale && pose.joints[wrist].y <= ceiling &&
+                    Mathf.Abs(pose.joints[wrist].x - center) <= .83f * armLength &&
+                    (open || (inferred && velocity.sqrMagnitude < .35f * .35f));
+
+                float outward = (side == 0 ? -1 : 1) * velocity.x;
+                float swat = Mathf.Max(outward, velocity.z);
+                parryGesture = open && wasGuard && swat > .85f && !parryFast;
+                if (swat > .85f) parryFast = true;
+                if (!open || swat < .42f) parryFast = false;
+                if (!open) parriedAt = Never;
+
+                if (open && !pushing && velocity.z > .30f)
+                {
+                    pushingAt = stamp;
+                    palmStartZ = previous.z;
+                    pushing = true;
+                }
+                if (open && !palmFast && velocity.z > 1.20f) { palmPulseAt = stamp; palmFast = true; }
+                if (!open || velocity.z < .15f) pushing = false;
+                if (!open || velocity.z < .50f) palmFast = false;
+                if (!open || velocity.z < -.25f) { palmPulseAt = pushingAt = Never; }
+
+                bool canPunch = shape == LiveHandShape.Fist || inferred;
+                bool chamberPose = Mathf.Abs(reach.x) > .35f * armLength ||
+                    reach.z < .08f * scale || reach.y < -.22f * scale;
+                UpdateCharge(armed && canPunch && !weakened && !(inferred && guard), chamberPose, scale, now);
+                float speed = velocity.magnitude;
+                if (ready || speed > .40f || winding) extendedRestAt = Never;
+                else if (extendedRestAt == Never) extendedRestAt = now;
+                bool parked = extendedRestAt != Never && now - extendedRestAt >= .10f;
+                bool reversing = velocity.z < -.40f && pathTangent.z > .25f;
+                bool waitingForPalm = open && now - palmPulseAt < PalmSync;
+                if (armed && !ready && previous.z >= .48f * armLength && !winding && !waitingForPalm && (parked || reversing))
+                {
+                    // A slow extension can end without committing a move. Flicks
+                    // made from that parked hand still need a glancing contact.
+                    armed = retracted = fastConsumed = false;
+                    committedAt = activeUntil = Never;
+                    ResetPath(reach);
+                }
+                if (!canPunch) { ResetPath(reach); fastConsumed = false; return; }
+                if (!continuous) return;
+                Path(previous, delta, scale, now);
+                float horizontal = Mathf.Abs(velocity.x), vertical = Mathf.Abs(velocity.y);
+                float oldDirection = Vector3.Dot(velocity, committedDirection);
+                if (speed < .70f || oldDirection < -.45f) fastConsumed = false;
+                if (weakened || !armed)
+                {
+                    // A distinct fast sweep can graze even while the previous full
+                    // attack is recovering. A stationary overlap or its follow-through
+                    // cannot repeatedly spend stance and register new contacts.
+                    bool outwardSweep = velocity.z > 0 || horizontal > Mathf.Abs(velocity.z) || velocity.y > Mathf.Abs(velocity.z);
+                    if (!fastConsumed && speed >= 1.35f && outwardSweep)
+                    {
+                        strikes.Add(new LiveGestureStrike(LiveMove.Glancing, side));
+                        Commit(now, LiveMove.Glancing, armLength);
+                    }
+                    return;
+                }
+                bool forward = velocity.z >= 1.35f && velocity.z >= horizontal && velocity.z >= vertical;
+                bool across = horizontal > 1.50f && horizontal >= Mathf.Abs(velocity.z) && horizontal >= vertical &&
+                    (outward < 0 || reach.z > .15f * scale);
+                bool up = velocity.y > 1.45f && velocity.y >= horizontal && velocity.y >= Mathf.Abs(velocity.z) &&
+                    pathOrigin.y < -.15f * scale;
+                bool heavy = charged && speed >= 1.75f && velocity.z > .5f * speed;
+                if (!(forward || across || up || heavy)) return;
+                float required = (heavy ? .28f : across ? .34f : up ? .30f : .28f) * scale;
+                // The endpoint also has to move. This rules out repeatedly tracing a
+                // tight loop in the air, while admitting a curved hook.
+                if (pathLength < required || (reach - pathOrigin).magnitude < required * .65f) return;
+                var move = heavy ? LiveMove.Heavy : across ? LiveMove.Hook : up ? LiveMove.Uppercut : LiveMove.Jab;
+                strikes.Add(new LiveGestureStrike(move, side));
+                Commit(now, move, armLength);
+            }
+        }
+
+        sealed class Leg
+        {
+            bool tracked, kneeTracked, spent;
+            Vector3 ankle, knee;
+            public bool winding;
+
+            public void Reset() { tracked = kneeTracked = spent = winding = false; }
+            public void Interrupt() { spent |= winding; winding = false; }
+
+            public void Sample(LiveSensorPose pose, int side, float dt, List<LiveGestureStrike> strikes)
+            {
+                int k = side == 0 ? 12 : 16, a = k + 1;
+                if (!pose.visible[a]) { Reset(); return; }
+                float length = pose.legLength > .1f ? pose.legLength : .86f;
+                float restY = float.IsFinite(pose.standingAnkleY[side]) ? pose.standingAnkleY[side] : -length;
+                float lift = pose.joints[a].y - pose.hipDrop - restY;
+                bool continuous = tracked && dt > 0 && dt <= MaxSampleGap;
+                if (!continuous) spent = lift > .25f * length;
+                if (lift < .10f * length) spent = false;
+                winding = !spent && lift >= .10f * length;
+                if (continuous && !spent && lift > .25f * length)
+                {
+                    float footSpeed = (pose.joints[a].z - ankle.z) / dt;
+                    float kneeSpeed = kneeTracked && pose.visible[k] ? (pose.joints[k].z - knee.z) / dt : 0;
+                    bool leadKnee = kneeSpeed > 1.40f && pose.joints[k].z > pose.joints[a].z + .08f;
+                    if (footSpeed > 1.40f || leadKnee)
+                    {
+                        strikes.Add(new LiveGestureStrike(LiveMove.Kick, side, leadKnee));
+                        winding = false;
+                        spent = true;
+                    }
+                }
+                tracked = true;
+                kneeTracked = pose.visible[k];
+                ankle = pose.joints[a];
+                knee = pose.joints[k];
+            }
+        }
+
+        readonly Hand[] hands = { new Hand(), new Hand() };
+        readonly Arm[] arms = { new Arm(), new Arm() };
+        readonly Leg[] legs = { new Leg(), new Leg() };
+        readonly List<LiveGestureStrike> strikes = new List<LiveGestureStrike>(4);
+        float sampledAt, nextParry, overdriveHeldAt;
+        bool overdriveUsed;
+
+        public IReadOnlyList<LiveGestureStrike> Strikes => strikes;
+        public bool Guard(int side) => arms[side].guard;
+        public LiveArmPhase Phase(int side, float now) => arms[side].Phase(now);
+        public bool Parry(int side, float now, float window = .25f) => now >= arms[side].parriedAt && now - arms[side].parriedAt < window;
+        public bool Chambering(int side) => arms[side].charged;
+        public bool WindingUp => arms[0].winding || arms[1].winding;
+        // Bits 0/1 are the left/right hand, bits 2/3 the left/right leg.
+        public int WindupMask => (arms[0].winding ? 1 : 0) | (arms[1].winding ? 2 : 0) |
+            (PalmStartup ? 3 : 0) | (legs[0].winding ? 4 : 0) | (legs[1].winding ? 8 : 0);
+        public bool PalmStartup { get; private set; }
+        public bool KickStartup => legs[0].winding || legs[1].winding;
+        public bool Crouching { get; private set; }
+        public bool Dodging { get; private set; }
+        public bool ForwardLean { get; private set; }
+        public bool OverdriveGesture { get; private set; }
+
+        public LiveGestureInput() { Reset(); }
+
+        public void Reset()
+        {
+            for (int side = 0; side < 2; side++)
+            {
+                hands[side].Reset();
+                arms[side].Reset();
+                legs[side].Reset();
+            }
+            strikes.Clear();
+            sampledAt = nextParry = overdriveHeldAt = Never;
+            overdriveUsed = OverdriveGesture = PalmStartup = Crouching = Dodging = ForwardLean = false;
+        }
+
+        public void ObserveHand(int side, float grip, float now) { hands[side].Observe(grip, now); }
+        public LiveHandShape Shape(int side, float now) => hands[side].At(now);
+        public void EndStrike(int side, float now) { arms[side].EndStrike(now); }
+
+        public void InterruptWindup()
+        {
+            for (int side = 0; side < 2; side++) { arms[side].Interrupt(); legs[side].Interrupt(); }
+            PalmStartup = false;
+        }
+
+        public void Sample(LiveSensorPose pose, float now, bool weakened = false)
+        {
+            strikes.Clear();
+            OverdriveGesture = false;
+            if (!float.IsFinite(now) || now <= sampledAt) return;
+            float dt = now - sampledAt;
+            sampledAt = now;
+            float height = pose.height > .1f ? pose.height : 1.70f;
+            float armLength = pose.armLength > .1f ? pose.armLength : .56f;
+            int top = pose.visible[4] ? 4 : 2;
+            Vector3 torso = pose.joints[top] - pose.joints[0];
+            Crouching = pose.visible[0] && pose.hipDrop > .16f * height;
+            Dodging = Crouching || (pose.visible[0] && pose.visible[top] && Mathf.Abs(torso.x) > .18f * height);
+            ForwardLean = pose.visible[0] && pose.visible[top] && torso.z > .035f * height;
+
+            bool bothOpen = hands[0].At(now) == LiveHandShape.Open && hands[1].At(now) == LiveHandShape.Open;
+            bool bothWrists = pose.visible[7] && pose.visible[10];
+            float wristGap = bothWrists ? Vector3.Distance(pose.joints[7], pose.joints[10]) : float.PositiveInfinity;
+            bool spaced = wristGap > .14f;
+            for (int side = 0; side < 2; side++)
+            {
+                arms[side].Sample(pose, side, hands[side].At(now), spaced, dt, armLength, now, weakened, strikes);
+                legs[side].Sample(pose, side, dt, strikes);
+            }
+            bool pushPossible = bothOpen && arms[0].tracked && arms[1].tracked;
+            PalmStartup = pushPossible && now - Mathf.Min(arms[0].pushingAt, arms[1].pushingAt) < PalmSync;
+            if (PalmStartup)
+            {
+                foreach (var arm in arms) { arm.guard = false; arm.parriedAt = Never; }
+            }
+            if (pushPossible && now - Mathf.Min(arms[0].palmPulseAt, arms[1].palmPulseAt) < PalmSync)
+            {
+                bool glancing = !arms[0].CanPush || !arms[1].CanPush || weakened;
+                strikes.Add(new LiveGestureStrike(LiveMove.PalmPush, 0, forceGlancing: glancing));
+                foreach (var arm in arms)
+                {
+                    arm.Commit(now, glancing ? LiveMove.Glancing : LiveMove.PalmPush, armLength, palm: true);
+                    arm.palmPulseAt = arm.pushingAt = arm.parriedAt = Never;
+                }
+                PalmStartup = false;
+            }
+            else if (!PalmStartup && now >= nextParry)
+            {
+                for (int side = 0; side < 2; side++)
+                    if (arms[side].parryGesture)
+                    {
+                        arms[side].parriedAt = now;
+                        nextParry = now + .55f;
+                    }
+            }
+
+            if (dt > MaxSampleGap) { overdriveHeldAt = Never; overdriveUsed = false; }
+            bool chestFists = bothWrists && wristGap < .16f &&
+                hands[0].At(now) == LiveHandShape.Fist && hands[1].At(now) == LiveHandShape.Fist &&
+                Mathf.Abs((pose.joints[7].x + pose.joints[10].x - pose.joints[5].x - pose.joints[8].x) * .5f) < .38f * armLength &&
+                AtChest(arms[0], armLength) && AtChest(arms[1], armLength);
+            if (!chestFists) { overdriveHeldAt = Never; overdriveUsed = false; }
+            else
+            {
+                if (overdriveHeldAt == Never) overdriveHeldAt = now;
+                if (!overdriveUsed && now - overdriveHeldAt >= .30f)
+                    overdriveUsed = OverdriveGesture = true;
+            }
+        }
+
+        static bool AtChest(Arm arm, float length) => arm.tracked && arm.reach.z > 0 && arm.reach.z < .8f * length &&
+            arm.reach.y >= -.50f * length && arm.reach.y <= .12f * length;
+    }
+}

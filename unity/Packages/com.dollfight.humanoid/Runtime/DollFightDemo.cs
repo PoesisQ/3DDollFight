@@ -12,6 +12,9 @@ namespace DollFight
         public int round, roundWinner, matchWinner;
         public bool overtime;
         public float[] health, guardEnergy;
+        public float[] maxHealth, drive;
+        public bool[] burnout;
+        public bool upperBody;
         public int[] wins;
         public string intent, roundState, roundReason, roundLabel, matchState, matchLabel, lastContact;
         public DuelCapsule[] hurtCapsules, attackCapsules;
@@ -69,7 +72,7 @@ namespace DollFight
     [DefaultExecutionOrder(12000)]
     public sealed class DollFightDemo : MonoBehaviour
     {
-        public float PresentationRate => timeline?.EffectivePresentationRate ?? .75f;
+        public float PresentationRate => LiveMode ? 1 : timeline?.EffectivePresentationRate ?? .75f;
         public bool ShowcaseMode => timeline?.presentationProfile == "showcase";
         public bool playing = true, showPlayerViews = false, showSelf = true, showHitboxes;
         [Range(0.1f, 2)] public float speed = 1;
@@ -103,6 +106,21 @@ namespace DollFight
         static Camera CameraAt(Camera[] cameras, int slot) =>
             cameras != null && slot >= 0 && slot < cameras.Length ? cameras[slot] : null;
         DuelTimeline timeline;
+        LiveDuelController liveDuel;
+        public bool LiveMode => liveDuel != null;
+        public bool LivePaused => LiveMode && liveDuel.Paused;
+        public bool LivePartyMode => LiveMode && liveDuel.Party;
+        public bool LiveRingOut => LiveMode && liveDuel.RingOut;
+        public bool LiveOverdrive => LiveMode && liveDuel.Overdrive;
+        public bool LiveSingleCamera => LiveMode && liveDuel.SingleCamera;
+        public void RegisterLiveInput(int slot, ILiveDuelInput input, bool dual)
+        {
+            if (liveDuel == null) liveDuel = gameObject.AddComponent<LiveDuelController>();
+            liveDuel.Attach(this, slot, input, dual);
+            playing = false;
+        }
+
+        public void SetLiveOptions(bool party, bool ringOut, bool overdrive) => liveDuel?.SetOptions(party, ringOut, overdrive);
         DuelCollisionOverlay collisionOverlay;
         NativeClothCage[] cloth;
         Camera[] worldCameras, bodyCameras;
@@ -115,12 +133,12 @@ namespace DollFight
         public DuelFeedback Feedback { get; private set; }
         public float Duration => timeline?.duration ?? 0;
         public float DisplaySeconds(float sourceSeconds) => sourceSeconds / PresentationRate;
-        public bool KnockoutMode => timeline?.matchMode == "knockout";
-        public float RegulationDuration => KnockoutMode ? timeline.regulationDuration : Duration;
-        public float PlaybackEnd => KnockoutMode && timeline.finishTime >= 0 ? Mathf.Min(Duration, timeline.finishTime) : Duration;
-        public bool MatchFinished => CurrentFrame?.matchState == "finished" && (!KnockoutMode ||
+        public bool KnockoutMode => LiveMode ? LivePartyMode : timeline?.matchMode == "knockout";
+        public float RegulationDuration => LiveMode ? liveDuel.Rounds.Regulation : KnockoutMode ? timeline.regulationDuration : Duration;
+        public float PlaybackEnd => timeline != null && KnockoutMode && timeline.finishTime >= 0 ? Mathf.Min(Duration, timeline.finishTime) : Duration;
+        public bool MatchFinished => CurrentFrame?.matchState == "finished" && (LiveMode || !KnockoutMode ||
             (CurrentFrame.health != null && Array.Exists(CurrentFrame.health, health => health <= 0)));
-        public bool PlaybackEnded => naturalMatchEnded || MatchFinished || time >= PlaybackEnd;
+        public bool PlaybackEnded => LiveMode ? MatchFinished : naturalMatchEnded || MatchFinished || time >= PlaybackEnd;
         public int RoundCount => Mathf.Max(1, timeline?.roundCount ?? 3);
         public float Fps => fps;
         public Rect ArenaPixels => DuelPresentationLayout.Arena(Screen.width, Screen.height);
@@ -169,15 +187,18 @@ namespace DollFight
                 selection = CharacterSelection.ForSession(Catalog, Environment.GetCommandLineArgs());
                 BuildStage();
                 string root = Path.Combine(Application.streamingAssetsPath, "DollFight");
-                timeline = JsonUtility.FromJson<DuelTimeline>(File.ReadAllText(Path.Combine(root, "duel.json")));
-                if (timeline.version != "dollfight-duel-1" || timeline.frames.Length < 2)
-                    throw new InvalidDataException("Unsupported duel timeline");
+                if (!LiveMode)
+                {
+                    timeline = JsonUtility.FromJson<DuelTimeline>(File.ReadAllText(Path.Combine(root, "duel.json")));
+                    if (timeline.version != "dollfight-duel-1" || timeline.frames.Length < 2)
+                        throw new InvalidDataException("Unsupported duel timeline");
+                }
                 collisionOverlay = gameObject.AddComponent<DuelCollisionOverlay>();
                 collisionOverlay.Initialize(MainCamera, lineShader);
                 Feedback = gameObject.AddComponent<DuelFeedback>();
-                Feedback.ignoreApplicationFocus = unattendedReview;
+                Feedback.ignoreApplicationFocus = unattendedReview || LiveMode;
                 Feedback.Initialize(MainCamera, lineShader);
-                Feedback.ResetAt(0, timeline.contacts);
+                Feedback.ResetAt(0, timeline?.contacts);
                 Actors = new HumanoidReplay[2]; cloth = new NativeClothCage[2];
                 worldCameras = new Camera[2]; bodyCameras = new Camera[2];
                 for (int i = 0; i < 2; i++)
@@ -195,8 +216,9 @@ namespace DollFight
                         if (actor.existingHumanoid == null || actor.existingHumanoid.avatar == null || !actor.existingHumanoid.avatar.isHuman)
                             throw new InvalidDataException($"Character prefab requires a Humanoid Animator: {character.id}");
                     }
-                    await actor.LoadAsync(character.modelKind == "vrm" ? Path.Combine(root, character.modelFile) : null,
-                        File.ReadAllText(Path.Combine(root, $"player-{i + 1}-motion.json")));
+                    string modelPath = character.modelKind == "vrm" ? Path.Combine(root, character.modelFile) : null;
+                    if (LiveMode) await actor.LoadLiveAsync(modelPath);
+                    else await actor.LoadAsync(modelPath, File.ReadAllText(Path.Combine(root, $"player-{i + 1}-motion.json")));
                     Actors[i] = actor;
                     // Cloth bind pose must be constructed in the imported rest
                     // pose; the loader initializes at t=0, so restore initial
@@ -209,7 +231,8 @@ namespace DollFight
                         cloth[i].Initialize(actor, JsonUtility.FromJson<ClothCageData>(
                             File.ReadAllText(Path.Combine(root, character.clothFile))));
                     }
-                    actor.Apply(0);
+                    if (LiveMode) liveDuel.PlaceInitialRig(actor, i);
+                    else actor.Apply(0);
                     worldCameras[i] = MakeCamera($"Player {i + 1} opponent", 70, 2 + i * 2);
                     bodyCameras[i] = MakeCamera($"Player {i + 1} body", 78, 3 + i * 2);
                     bodyCameras[i].clearFlags = CameraClearFlags.Depth;
@@ -218,7 +241,9 @@ namespace DollFight
                     bodyCameras[i].cullingMask = (1 << (9 + i * 2)) | (1 << (12 + i));
                     rootObject.AddComponent<FirstPersonBody>().Initialize(actor, bodyCameras[i], 8 + i * 2, 9 + i * 2, character.firstPersonShoulderOffset);
                 }
-                Ready = true; artDirection.CapturePortraits(); hud.Reset(CurrentFrame); status = $"Unity / Humanoid / P1 {SelectedCharacter(0).displayName} ({selection.IdAt(0)}) / P2 {SelectedCharacter(1).displayName} ({selection.IdAt(1)})";
+                Ready = true;
+                liveDuel?.Initialize();
+                artDirection.CapturePortraits(); hud.Reset(CurrentFrame); status = $"Unity / Humanoid / P1 {SelectedCharacter(0).displayName} ({selection.IdAt(0)}) / P2 {SelectedCharacter(1).displayName} ({selection.IdAt(1)})";
                 SelectionScreen = gameObject.AddComponent<DuelSelectionScreen>();
                 SelectionScreen.Initialize(this);
                 if (initialMenu && !string.IsNullOrEmpty(menuStage)) SelectionScreen.SelectStage(StageCatalog.Get(menuStage).id);
@@ -226,6 +251,7 @@ namespace DollFight
                 else SelectionScreen.Hide();
                 StartCoroutine(EstablishPlaybackClock());
                 Debug.Log("DOLLFIGHT_READY " + status);
+                if (LiveMode) return;
                 string preview = CommandValue("-dollfightStagePreview");
                 if (!string.IsNullOrEmpty(preview)) { StartCoroutine(CaptureStagePreview(preview)); return; }
                 string selectionReview = CommandValue("-dollfightSelectionReview");
@@ -275,6 +301,12 @@ namespace DollFight
                 }
         }
 
+        void Update()
+        {
+            // The sensor may recalibrate in Update, before either retargeter's LateUpdate.
+            liveDuel?.RestorePose();
+        }
+
         void LateUpdate()
         {
             if (!Ready) { hud.Tick(null); return; }
@@ -285,7 +317,8 @@ namespace DollFight
             if (Input.GetKeyDown(KeyCode.T) && !SelectionOpen) OpenCharacterSelection();
             if (SelectionOpen || !EnvironmentReady || selectionCloseFrame == Time.frameCount)
             {
-                Feedback.Advance(time, time, timeline.contacts, false);
+                if (LiveMode) Feedback.TickLive(false);
+                else Feedback.Advance(time, time, timeline.contacts, false);
                 collisionOverlay.Show(CurrentFrame, false);
                 return;
             }
@@ -297,6 +330,7 @@ namespace DollFight
             if (Input.GetKeyDown(KeyCode.V)) TogglePlayerViews();
             if (Input.GetKeyDown(KeyCode.H)) showSelf = !showSelf;
             if (Input.GetKeyDown(KeyCode.B)) showHitboxes = !showHitboxes;
+            if (LiveMode) return; // Both tracked skeletons will be ready later this frame.
             float previousTime = time;
             if (playing)
             {
@@ -323,11 +357,27 @@ namespace DollFight
             collisionOverlay.Show(CurrentFrame, showHitboxes);
         }
 
-        public DuelFrame CurrentFrame => Ready ? timeline.FrameAt(time) : null;
+        public DuelFrame CurrentFrame => !Ready ? null : LiveMode ? liveDuel.Rounds.Frame : timeline.FrameAt(time);
+
+        internal void PresentLiveFrame()
+        {
+            time = liveDuel.Rounds.Elapsed;
+            for (int i = 0; i < Actors.Length; i++)
+            {
+                cloth[i]?.UpdateGuide();
+                Actors[i].ProcessSecondary();
+                cloth[i]?.Draw();
+            }
+            fps = Mathf.Lerp(fps, 1 / Mathf.Max(Time.unscaledDeltaTime, .001f), .05f);
+            UpdateCameras();
+            Feedback.ApplyCamera(MainCamera);
+            hud.Tick(CurrentFrame);
+            collisionOverlay.Show(CurrentFrame, showHitboxes);
+        }
 
         public void Seek(float seconds)
         {
-            if (timeline == null) return;
+            if (LiveMode || timeline == null) return;
             time = Mathf.Clamp(seconds, 0, timeline.duration);
             naturalMatchEnded = false;
             lastTime = time; seekPending = true;
@@ -335,20 +385,30 @@ namespace DollFight
             hud.Reset(CurrentFrame);
         }
 
-        public void Restart() { Seek(0); playing = true; }
+        public void Restart()
+        {
+            if (LiveMode) { liveDuel.Restart(); hud.Reset(CurrentFrame); return; }
+            Seek(0); playing = true;
+        }
         public void TogglePlayerViews() { showPlayerViews = !showPlayerViews; }
         public void CycleSpeed() { speed = speed == 1 ? .75f : speed == .75f ? .5f : speed == .5f ? .25f : speed == .25f ? 1.25f : 1; }
         public void SkipToNextContact(bool hitsOnly = false)
         {
-            if (!Ready) return;
+            if (!Ready || LiveMode) return;
             foreach (var contact in timeline.contacts ?? Array.Empty<DuelContact>())
                 if (contact.time > time + .03f && (!hitsOnly || contact.damage > 0))
                 { Seek(Mathf.Max(0, contact.time - .25f)); playing = true; return; }
         }
-        public void SkipToFinish() { if (Ready) { Seek(Mathf.Max(0, PlaybackEnd - .3f)); playing = true; } }
+        public void SkipToFinish() { if (Ready && !LiveMode) { Seek(Mathf.Max(0, PlaybackEnd - .3f)); playing = true; } }
         public void TogglePlayback()
         {
             if (!Ready) return;
+            if (LiveMode)
+            {
+                if (MatchFinished) Restart();
+                else liveDuel.SetPaused(!liveDuel.Paused);
+                return;
+            }
             if (PlaybackEnded) { Seek(0); playing = true; }
             else playing = !playing;
             if (!playing) { naturalMatchEnded = false; Feedback?.ResetAt(time, timeline.contacts); }
@@ -397,7 +457,7 @@ namespace DollFight
         {
             SelectionScreen?.Hide();
             initialMenu = false;
-            playing = resumeAfterSelection && EnvironmentReady;
+            playing = !LiveMode && resumeAfterSelection && EnvironmentReady;
             selectionCloseFrame = Time.frameCount;
             playbackSample = Time.realtimeSinceStartupAsDouble;
         }
@@ -409,7 +469,7 @@ namespace DollFight
             foreach (string option in new[] { "-dollfightRecordReview", "-dollfightPresentationReview", "-dollfightCapture",
                 "-dollfightBenchmark", "-dollfightGeometryAudit", "-dollfightSelectionReview", "-dollfightStagePreview", "-runTests" })
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), option) >= 0) diagnostic = true;
-            if (!SelectionOpen && !initialMenu && !diagnostic) playing = true;
+            if (!LiveMode && !SelectionOpen && !initialMenu && !diagnostic) playing = true;
             playbackSample = Time.realtimeSinceStartupAsDouble;
         }
 
@@ -538,7 +598,7 @@ namespace DollFight
 
         void OnApplicationFocus(bool focused)
         {
-            if (!focused && Ready && !unattendedReview) { playing = false; naturalMatchEnded = false; Feedback?.ResetAt(time, timeline.contacts); }
+            if (!focused && Ready && !unattendedReview && !LiveMode) { playing = false; naturalMatchEnded = false; Feedback?.ResetAt(time, timeline.contacts); }
         }
 
         IEnumerator PresentationReview(string folder)

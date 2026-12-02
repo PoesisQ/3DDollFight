@@ -37,7 +37,7 @@ namespace DollFight
         public float time;
         public string status = "Choose a VRM and exported replay JSON";
         public bool externallyDriven;
-        [Tooltip("World-rotation smoothing for tracked finger bones, in 1/s.")]
+        [Tooltip("Local rotation smoothing for tracked hands and fingers, in 1/s.")]
         public float handSmoothing = 18f;
         // A real wrist turn-over is 180 degrees in about a fifth of a second,
         // so the ceiling has to be above 900 deg/s or the flip is the clamp and
@@ -79,6 +79,10 @@ namespace DollFight
         public Vrm10Instance Instance => instance;
         public Transform ModelRoot => modelRoot;
         public Transform[] Bones => bones;
+        public Transform UpperChest => extraBones[0];
+        public Transform NeckTwist => extraBones[1];
+        public Transform LeftClavicle => extraBones[2];
+        public Transform RightClavicle => extraBones[3];
         /// <summary>
         /// The measured shoe surface, or null when the loader did not build one
         /// (.vrm bodies). Whoever poses the skeleton outside this component needs
@@ -99,6 +103,8 @@ namespace DollFight
         Transform modelRoot;
         Transform[] bones;
         Quaternion[] bindWorld;
+        readonly Transform[] extraBones = new Transform[4];
+        readonly Quaternion[] extraBinds = new Quaternion[4];
         Vrm10Instance instance;
         CancellationTokenSource cancellation;
         float rootScale;
@@ -109,11 +115,21 @@ namespace DollFight
         static readonly int[] Parents = { -1, 0, 1, 2, 3, 2, 5, 6, 2, 8, 9, 0, 11, 12, 13, 0, 15, 16, 17 };
         float previousTime = -1;
         bool ready;
-        Transform[] fingerBones;
-        Quaternion[] fingerBinds;
-        Vector3[] fingerAxes;
-        float[] fingerAngles;
-        int[] fingerSlots;
+        sealed class FingerJoint
+        {
+            public Transform bone;
+            public Quaternion bind, before;
+            public Vector3 aim, hinge;
+            public Vector2 flexRange;
+            public int slot, from, to;
+            public float maxSpread, curlAngle;
+        }
+        readonly FingerJoint[][] fingers = new FingerJoint[2][];
+        static readonly string[] FingerSegments = { "Proximal", "Intermediate", "Distal" };
+        static readonly float[] CurlAngles = { 82f, 98f, 58f };
+        static readonly Vector2 ThumbFlex = new Vector2(-35f, 90f);
+        static readonly Vector2 FingerMcpFlex = new Vector2(-15f, 100f);
+        static readonly Vector2 FingerHingeFlex = new Vector2(0f, 105f);
         // Hand skeleton: 21 landmarks rebuilt on the wrist bone, which is the
         // end of the arm the body tracker already poses.
         const int HandPointCount = 21;
@@ -126,7 +142,12 @@ namespace DollFight
         readonly Vector3[] handLocalX = new Vector3[2];
         readonly Vector3[] handLocalY = new Vector3[2];
         readonly Vector3[] handLocalZ = new Vector3[2];
-        readonly float[] handLengths = new float[2];
+        readonly bool[] hasPalm = new bool[2];
+        readonly Vector3[] forearmAxes = new Vector3[2];
+        readonly Quaternion[] forearmBase = new Quaternion[2];
+        readonly bool[] forearmRollApplied = new bool[2], palmFiltered = new bool[2];
+        readonly float[] forearmRoll = new float[2], previousTwist = new float[2];
+        readonly Quaternion[] filteredPalm = new Quaternion[2];
         readonly Quaternion[] handLocalBinds = new Quaternion[2];
         readonly float[] handRolls = new float[2];
         // A wrist target that arrived as a jump rather than as a movement: held
@@ -141,12 +162,6 @@ namespace DollFight
         readonly Quaternion[] wristLatched = new Quaternion[2];
         readonly bool[] wristLatch = new bool[2];
         readonly int[] wristHeld = new int[2];
-        Transform[][] handBones;
-        Vector3[][] handBindDirections;
-        Quaternion[][] handBindRotations;
-        int[][] handTargets;
-        int[][] handParents;
-        bool handsBound;
         // How far the hand actually got from what the tracker asked for, in
         // degrees, and how far the middle fingertip sits out of the palm plane
         // (0 straight, 90 folded into the palm). Two numbers that tell "the
@@ -169,14 +184,21 @@ namespace DollFight
             await LoadAsync(vrmPath, replayJson != null ? replayJson.text : null);
         }
 
-        public async Task LoadAsync(string modelPath, string json)
+        public Task LoadAsync(string modelPath, string json) => LoadRig(modelPath, json, false);
+
+        public Task LoadLiveAsync(string modelPath) => LoadRig(modelPath, null, true);
+
+        async Task LoadRig(string modelPath, string json, bool live)
         {
             cancellation = new CancellationTokenSource();
             try
             {
-                if (string.IsNullOrWhiteSpace(json)) throw new InvalidOperationException("Assign an exported Unity replay JSON");
-                clip = JsonUtility.FromJson<MotionClip>(json);
-                ValidateClip(clip);
+                if (!live)
+                {
+                    if (string.IsNullOrWhiteSpace(json)) throw new InvalidOperationException("Assign an exported Unity replay JSON");
+                    clip = JsonUtility.FromJson<MotionClip>(json);
+                    ValidateClip(clip);
+                }
                 Animator animator = existingHumanoid;
                 if (animator == null)
                 {
@@ -196,14 +218,13 @@ namespace DollFight
                     animator = instance.GetComponent<Animator>();
                 }
                 Bind(animator);
-                BindFingers(animator);
                 BindHandSkeletons(animator);
                 restNodes = modelRoot.GetComponentsInChildren<Transform>();
                 restPositions = Array.ConvertAll(restNodes, t => t.localPosition);
                 restRotations = Array.ConvertAll(restNodes, t => t.localRotation);
                 ready = true;
-                status = "19/19 Humanoid bones bound; deterministic replay";
-                Apply(0);
+                status = live ? "19/19 Humanoid bones bound for live tracking" : "19/19 Humanoid bones bound; deterministic replay";
+                if (!live) Apply(0);
             }
             catch (OperationCanceledException) { }
             catch (Exception error)
@@ -253,12 +274,18 @@ namespace DollFight
                 if (bones[i] == null) throw new ArgumentException("Missing mapped bone: " + BoneOrder[i]);
                 bindWorld[i] = Quaternion.Inverse(modelRoot.rotation) * bones[i].rotation;
             }
+            extraBones[0] = BodyOrNamed(animator, HumanBodyBones.UpperChest, "UpperChest");
+            extraBones[1] = FindBone("Neck_Twist_A");
+            extraBones[2] = BodyOrNamed(animator, HumanBodyBones.LeftShoulder, "LeftShoulder");
+            extraBones[3] = BodyOrNamed(animator, HumanBodyBones.RightShoulder, "RightShoulder");
+            for (int i = 0; i < extraBones.Length; i++)
+                if (extraBones[i] != null) extraBinds[i] = extraBones[i].localRotation;
             bindHipHeight = transform.InverseTransformPoint(bones[0].position).y;
             float targetLeg = (Vector3.Distance(bones[11].position, bones[12].position) +
                 Vector3.Distance(bones[12].position, bones[13].position) +
                 Vector3.Distance(bones[15].position, bones[16].position) +
                 Vector3.Distance(bones[16].position, bones[17].position)) * 0.5f;
-            float sourceLeg = (Vector3.Distance(clip.rest[11], clip.rest[12]) +
+            float sourceLeg = clip == null ? targetLeg : (Vector3.Distance(clip.rest[11], clip.rest[12]) +
                 Vector3.Distance(clip.rest[12], clip.rest[13]) +
                 Vector3.Distance(clip.rest[15], clip.rest[16]) +
                 Vector3.Distance(clip.rest[16], clip.rest[17])) * 0.5f;
@@ -287,7 +314,7 @@ namespace DollFight
 
         void LateUpdate()
         {
-            if (!ready || externallyDriven) return;
+            if (!ready || externallyDriven || clip == null) return;
             float duration = clip.frames[clip.frames.Length - 1].time;
             if (playing) time = Mathf.Repeat(time + Time.deltaTime * speed, duration);
             Apply(time);
@@ -296,7 +323,12 @@ namespace DollFight
 
         public void Apply(float seconds)
         {
-            if (!ready) return;
+            if (!ready || clip == null) return;
+            RemoveForearmRoll();
+            // Clips contain no keys for the optional joints. Release any live
+            // deformation before evaluating the clip's 19 global targets.
+            for (int i = 0; i < extraBones.Length; i++)
+                if (extraBones[i] != null) extraBones[i].localRotation = extraBinds[i];
             int low = 0, high = clip.frames.Length - 1;
             while (low < high) { int m = (low + high + 1) / 2; if (clip.frames[m].time <= seconds) low = m; else high = m - 1; }
             MotionFrame a = clip.frames[low], b = clip.frames[Math.Min(low + 1, clip.frames.Length - 1)];
@@ -331,15 +363,16 @@ namespace DollFight
             // makes the live pose the only writer while it is live, instead of
             // the last one to run.
             if (handPoseOverridden) return;
-            for (int i = 0; i < fingerBones.Length; i++)
-                fingerBones[i].localRotation = fingerBinds[i] *
-                    Quaternion.AngleAxis((0.08f + close) * fingerAngles[i], fingerAxes[i]);
+            foreach (var hand in fingers)
+                foreach (var joint in hand)
+                    joint.bone.localRotation = joint.bind *
+                        Quaternion.AngleAxis((.08f + close) * joint.curlAngle, joint.hinge);
         }
-
         public void ProcessSecondary() { if (ready && instance != null) instance.Runtime.Process(); }
 
         public void RestoreBindPose()
         {
+            ResetHandRoll();
             for (int i = 0; i < restNodes.Length; i++)
             {
                 restNodes[i].localPosition = restPositions[i];
@@ -366,66 +399,22 @@ namespace DollFight
             if (ready && instance != null) instance.Runtime.SpringBone.RestoreInitialTransform();
         }
 
-        void BindFingers(Animator animator)
-        {
-            var nodes = new System.Collections.Generic.List<Transform>();
-            var binds = new System.Collections.Generic.List<Quaternion>();
-            var axes = new System.Collections.Generic.List<Vector3>();
-            var angles = new System.Collections.Generic.List<float>();
-            var slots = new System.Collections.Generic.List<int>();
-            // Curl slots follow the dollfight-hands-1 order: Thumb, Index, Middle,
-            // Ring, Little, and Left before Right.
-            string[] fingers = { "Thumb", "Index", "Middle", "Ring", "Little" };
-            for (int sideIndex = 0; sideIndex < 2; sideIndex++)
-            {
-                string side = sideIndex == 0 ? "Left" : "Right";
-                for (int fingerIndex = 0; fingerIndex < fingers.Length; fingerIndex++)
-                {
-                    string finger = fingers[fingerIndex];
-                    for (int segment = 0; segment < 3; segment++)
-                    {
-                        string suffix = new[] { "Proximal", "Intermediate", "Distal" }[segment];
-                        Transform node = FingerBone(animator, side, finger, suffix);
-                        if (node == null) continue;
-                        Vector3 axis = finger == "Thumb" ? Vector3.up : Vector3.forward;
-                        axis *= side == "Left" ? -1 : 1;
-                        axis = new Vector3(axis.x, -axis.y, -axis.z);
-                        // Display prior, not inferred finger tracking. Map its
-                        // canonical axis into the imported raw bone basis.
-                        axes.Add(node.InverseTransformDirection(modelRoot.TransformDirection(axis)));
-                        angles.Add(finger == "Thumb" ? 32 : new[] { 82f, 98f, 58f }[segment]);
-                        nodes.Add(node); binds.Add(node.localRotation);
-                        slots.Add(sideIndex * 15 + fingerIndex * 3 + segment);
-                    }
-                }
-            }
-            fingerBones = nodes.ToArray(); fingerBinds = binds.ToArray();
-            fingerAxes = axes.ToArray(); fingerAngles = angles.ToArray();
-            fingerSlots = slots.ToArray();
-        }
+        public bool FingersReady => ready && CurlBoneCount > 0;
 
-        public bool FingersReady { get { return ready && fingerBones != null && fingerBones.Length > 0; } }
-
-        /// <summary>
-        /// Applies tracked finger curls indexed as
-        /// ``side * 15 + finger * 3 + segment`` (left = 0, right = 1).
-        /// A negative value keeps that joint at its bind pose, which lets one
-        /// hand stay tracked while the other is out of view.
-        /// </summary>
+        // Version 1 uses the same anatomical hinge as the 21-landmark solver.
+        // Negative slots leave the corresponding finger alone.
         public void ApplyFingerCurls(float[] curls)
         {
             if (!FingersReady || curls == null || curls.Length < 30) return;
-            for (int i = 0; i < fingerBones.Length; i++)
-            {
-                int slot = fingerSlots[i];
-                if (slot < 0 || slot >= curls.Length) continue;
-                float curl = curls[slot];
-                if (curl < 0f) continue;
-                float angle = Mathf.Lerp(0.06f, 1f, Mathf.Clamp01(curl)) * fingerAngles[i];
-                fingerBones[i].localRotation = fingerBinds[i] * Quaternion.AngleAxis(angle, fingerAxes[i]);
-            }
+            foreach (var hand in fingers)
+                foreach (var joint in hand)
+                {
+                    float curl = curls[joint.slot];
+                    if (curl < 0f) continue;
+                    float angle = Mathf.Lerp(.06f, 1f, Mathf.Clamp01(curl)) * joint.curlAngle;
+                    joint.bone.localRotation = joint.bind * Quaternion.AngleAxis(angle, joint.hinge);
+                }
         }
-
         void CacheBoneNames()
         {
             bonesByName = new System.Collections.Generic.Dictionary<string, Transform>();
@@ -472,125 +461,86 @@ namespace DollFight
             return node;
         }
 
+        static Vector3 TipDirection(Transform distal, Vector3 fallback)
+        {
+            foreach (Transform child in distal)
+            {
+                string name = NormaliseBoneName(child.name);
+                Vector3 offset = child.position - distal.position;
+                if ((name.EndsWith("distalend", StringComparison.Ordinal) || name == "end") &&
+                    offset.sqrMagnitude > 1e-10f) return offset;
+            }
+            return fallback;
+        }
+
         void BindHandSkeletons(Animator animator)
         {
-            handBones = new Transform[2][];
-            handBindDirections = new Vector3[2][];
-            handBindRotations = new Quaternion[2][];
-            handTargets = new int[2][];
-            handParents = new int[2][];
-            handsBound = false;
-            bool any = false;
-            for (int sideIndex = 0; sideIndex < 2; sideIndex++)
+            HandBoneCount = CurlBoneCount = 0;
+            for (int side = 0; side < 2; side++)
             {
-                string side = sideIndex == 0 ? "Left" : "Right";
-                Transform hand = BodyOrNamed(animator, sideIndex == 0
-                    ? HumanBodyBones.LeftHand : HumanBodyBones.RightHand, side + "Hand");
-                Transform index = FingerBone(animator, side, "Index", "Proximal");
-                Transform middle = FingerBone(animator, side, "Middle", "Proximal");
-                Transform little = FingerBone(animator, side, "Little", "Proximal");
-                bool usable = hand != null && index != null && middle != null && little != null;
-                Vector3 along = usable ? middle.position - hand.position : Vector3.zero;
-                Vector3 across = usable ? little.position - index.position : Vector3.zero;
-                if (along.sqrMagnitude < 1e-8f) usable = false;
-                else
+                int fore = side == 0 ? 6 : 9;
+                Transform hand = handRoots[side] = bones[fore + 1];
+                string prefix = side == 0 ? "Left" : "Right";
+                var index = FingerBone(animator, prefix, "Index", "Proximal");
+                var middle = FingerBone(animator, prefix, "Middle", "Proximal");
+                var little = FingerBone(animator, prefix, "Little", "Proximal");
+                Vector3 arm = (hand.position - bones[fore].position).normalized;
+                Vector3 along = middle != null ? (middle.position - hand.position).normalized : arm;
+                Vector3 across = index != null && little != null ? little.position - index.position : Vector3.zero;
+                Vector3 normal = Vector3.Cross(across.normalized, along).normalized;
+                hasPalm[side] = middle != null && along.sqrMagnitude > .5f && normal.sqrMagnitude > .5f;
+                // Sparse rigs can still use v1 curls even without all three knuckles.
+                if (!hasPalm[side]) normal = modelRoot.up * (side == 0 ? 1f : -1f);
+                Vector3 palm = normal * (side == 0 ? -1f : 1f);
+                handLocalX[side] = hand.InverseTransformDirection(Vector3.Cross(along, normal).normalized);
+                handLocalY[side] = hand.InverseTransformDirection(along);
+                handLocalZ[side] = hand.InverseTransformDirection(normal);
+                handLocalBinds[side] = hand.localRotation;
+                forearmAxes[side] = bones[fore].InverseTransformDirection(arm);
+
+                var bound = new System.Collections.Generic.List<FingerJoint>(15);
+                var chain = new Transform[3];
+                for (int f = 0; f < HandFingers.Length; f++)
                 {
-                    across -= along.normalized * Vector3.Dot(across, along.normalized);
-                    if (across.sqrMagnitude < 1e-8f) usable = false;
-                }
-                if (!usable)
-                {
-                    handBones[sideIndex] = new Transform[0];
-                    handBindDirections[sideIndex] = new Vector3[0];
-                    handBindRotations[sideIndex] = new Quaternion[0];
-                    handTargets[sideIndex] = new int[0];
-                    handParents[sideIndex] = new int[0];
-                    continue;
-                }
-                Vector3 y = along.normalized;
-                Vector3 x = across.normalized;
-                Vector3 z = Vector3.Cross(x, y);
-                handRoots[sideIndex] = hand;
-                handLengths[sideIndex] = along.magnitude;
-                handLocalBinds[sideIndex] = hand.localRotation;
-                handRolls[sideIndex] = 0f;
-                // Store the anatomical frame in the hand bone's own space so it
-                // follows the wrist when the arm moves.
-                handLocalX[sideIndex] = hand.InverseTransformDirection(x);
-                handLocalY[sideIndex] = hand.InverseTransformDirection(y);
-                handLocalZ[sideIndex] = hand.InverseTransformDirection(z);
-                var bones = new System.Collections.Generic.List<Transform>();
-                var directions = new System.Collections.Generic.List<Vector3>();
-                var rotations = new System.Collections.Generic.List<Quaternion>();
-                var targets = new System.Collections.Generic.List<int>();
-                var parents = new System.Collections.Generic.List<int>();
-                for (int finger = 0; finger < HandFingers.Length; finger++)
-                {
-                    var chain = HandChains[finger];
-                    var segments = new System.Collections.Generic.List<Transform>();
-                    for (int segment = 0; segment < 3; segment++)
+                    for (int k = 0; k < 3; k++) chain[k] = FingerBone(animator, prefix, HandFingers[f], FingerSegments[k]);
+                    Transform previous = null;
+                    for (int k = 0; k < 3; k++)
                     {
-                        string suffix = new[] { "Proximal", "Intermediate", "Distal" }[segment];
-                        Transform node = FingerBone(animator, side, HandFingers[finger], suffix);
-                        if (node != null) segments.Add(node);
-                    }
-                    int count = segments.Count;
-                    for (int k = 0; k < count; k++)
-                    {
-                        Transform bone = segments[k];
-                        // Three bones cover MCP->PIP, PIP->DIP, DIP->TIP. Fewer
-                        // bones spread over the same chain instead of skipping
-                        // the fingertip.
-                        int target = count == 1 ? chain[4] : chain[2 + Mathf.RoundToInt(k * 2f / (count - 1))];
-                        Vector3 direction;
-                        if (k + 1 < count) direction = segments[k + 1].position - bone.position;
-                        else if (k > 0) direction = bone.position - segments[k - 1].position;
-                        // A finger exported as a single bone has no child to
-                        // point at. This used to fall back to the wrist, which is
-                        // the *opposite* direction: the aim then treated the
-                        // bone as reversed and every frame pushed it 180 degrees
-                        // away from where the camera said the finger was, so the
-                        // finger folded back into the palm and stayed there.
-                        else direction = along;
-                        if (direction.sqrMagnitude < 1e-10f) continue;
-                        bones.Add(bone);
-                        directions.Add(bone.InverseTransformDirection(direction.normalized));
-                        rotations.Add(bone.localRotation);
-                        targets.Add(target);
-                        parents.Add(chain[1 + k]);
+                        var bone = chain[k];
+                        if (bone == null) continue;
+                        int next = k + 1;
+                        while (next < 3 && chain[next] == null) next++;
+                        Vector3 direction = next < 3 ? chain[next].position - bone.position :
+                            TipDirection(bone, previous != null ? bone.position - previous.position : along);
+                        previous = bone;
+                        direction.Normalize();
+                        // Thumb opposition travels across the palm towards the middle finger.
+                        Vector3 fold = f == 0 ? Vector3.ProjectOnPlane(along, direction).normalized + .35f * palm : palm;
+                        Vector3 hinge = Vector3.Cross(direction, fold).normalized;
+                        if (hinge.sqrMagnitude < .5f) continue;
+                        bound.Add(new FingerJoint {
+                            bone = bone, bind = bone.localRotation, aim = bone.InverseTransformDirection(direction),
+                            hinge = bone.InverseTransformDirection(hinge), slot = side * 15 + f * 3 + k,
+                            flexRange = f == 0 ? ThumbFlex : (k == 0 ? FingerMcpFlex : FingerHingeFlex),
+                            maxSpread = k == 0 ? (f == 0 ? 45f : 20f) : 0f,
+                            curlAngle = f == 0 ? 32f : CurlAngles[k],
+                            from = HandChains[f][k + 1], to = HandChains[f][next + 1]
+                        });
                     }
                 }
-                handBones[sideIndex] = bones.ToArray();
-                handBindDirections[sideIndex] = directions.ToArray();
-                handBindRotations[sideIndex] = rotations.ToArray();
-                handTargets[sideIndex] = targets.ToArray();
-                handParents[sideIndex] = parents.ToArray();
-                any |= bones.Count > 0;
+                fingers[side] = bound.ToArray();
+                CurlBoneCount += bound.Count;
+                if (hasPalm[side]) HandBoneCount += bound.Count;
             }
-            handsBound = any;
-            if (!any) Debug.LogWarning("No finger bones resolved on " + name + "; hand tracking will be ignored. Check the avatar hierarchy.", this);
+            if (HandBoneCount == 0) Debug.LogWarning("No anatomical hand frame on " + name, this);
         }
 
-        public bool HandsReady { get { return ready && handsBound; } }
-
-        /// <summary>Number of finger bones resolved for the 21-point skeleton.</summary>
-        public int HandBoneCount
-        {
-            get
-            {
-                if (handBones == null) return 0;
-                int total = 0;
-                for (int i = 0; i < handBones.Length; i++)
-                    if (handBones[i] != null) total += handBones[i].Length;
-                return total;
-            }
-        }
-
-        /// <summary>Number of curl-driven finger bones (the version 1 fallback).</summary>
-        public int CurlBoneCount { get { return fingerBones == null ? 0 : fingerBones.Length; } }
+        public bool HandsReady => ready && HandBoneCount > 0;
+        public int HandBoneCount { get; private set; }
+        public int CurlBoneCount { get; private set; }
 
         /// <summary>
-        /// Current wrist roll in degrees, or 0 when the hand is not driven.
+        /// Signed axial rotation shared by the forearm and wrist, in degrees.
         /// Exposed for diagnostics: if this does not move while the palm turns,
         /// the sender's basis is not reaching this hand.
         /// </summary>
@@ -635,200 +585,157 @@ namespace DollFight
                                       Vector3 humanX, Vector3 humanY, Vector3 humanZ,
                                       float grip = 0f)
         {
-            if (!HandsReady || points == null || points.Length < HandPointCount) return;
+            ApplyHandSkeleton(isLeft, points, humanX, humanY, humanZ, grip, Time.deltaTime);
+        }
+
+        public void ApplyHandSkeleton(bool isLeft, Vector3[] points, Vector3 humanX, Vector3 humanY,
+                                      Vector3 humanZ, float grip, float deltaTime)
+        {
             int side = isLeft ? 0 : 1;
+            if (!HandsReady || !hasPalm[side] || points == null || points.Length < HandPointCount) return;
             Transform hand = handRoots[side];
-            var bones = handBones[side];
-            if (hand == null || bones == null || bones.Length == 0) return;
-            // A packet without curls cannot say, and "cannot say" has to behave
-            // like an open hand rather than like a fist.
-            if (grip < 0f) grip = 0f;
-            float t = Mathf.Clamp01(1f - Mathf.Exp(-Mathf.Max(0.01f, handSmoothing) * Time.deltaTime));
-            if (humanY.sqrMagnitude > 1e-6f && humanZ.sqrMagnitude > 1e-6f)
-            {
-                Vector3 avatarY = hand.rotation * handLocalY[side];
-                Vector3 avatarZ = hand.rotation * handLocalZ[side];
-                if (avatarY.sqrMagnitude > 1e-8f && avatarZ.sqrMagnitude > 1e-8f)
-                {
-                    // Map the avatar's own hand frame onto the tracked one: the
-                    // knuckle axis and the finger direction both line up, so
-                    // palm-up/palm-down, the half turn of a palm and the wrist
-                    // pitch all follow the real hand.
-                    Quaternion from = Quaternion.LookRotation(avatarZ, avatarY);
-                    Quaternion to = Quaternion.LookRotation(humanZ, humanY);
-                    Quaternion target = to * Quaternion.Inverse(from) * hand.rotation;
-                    // A wrist cannot turn faster than about 1000 deg/s, and the
-                    // palm frame it is aimed at can flip to the other side of the
-                    // hand in a single frame when MediaPipe's world landmarks
-                    // lose the palm. Slerping a quarter of the way towards that
-                    // target every frame turned the hand 180 degrees round and
-                    // back within a few frames, which is the twitch that made
-                    // the puppet's hand unreadable. Capping the turn rate makes
-                    // a frame like that a 12 degree step instead - still wrong,
-                    // but no longer a different pose.
-                    float step = Quaternion.Angle(hand.rotation, target);
-                    // A target that jumped most of a half turn did not come from a
-                    // wrist that moved. The sender reads which side of the hand is
-                    // on show off the 2D landmarks, and on a palm held edge-on that
-                    // reading is a coin toss: a frame can land the normal on the far
-                    // side of the hand. Following it at wristTurnRate is a hand that
-                    // spins - and a straightened arm holds the palm edge-on, which is
-                    // why it is the straight-arm pose that draws a circle.
-                    //
-                    // So a jumped target is held until it has asked for the same
-                    // thing for wristJumpConfirm: a real turn-over asks for the new
-                    // side on every frame and clears the wait in a tenth of a
-                    // second; a noisy one alternates, never settles, and the hand
-                    // stays where it is instead of spinning.
-                    //
-                    // Once it does clear, the answer is latched. The hand is still
-                    // most of a half turn from the target when it starts moving, so
-                    // the next frame sees the same jump again - and this block,
-                    // re-entered, used to hold it for another wristJumpConfirm for
-                    // a step of one frame's turn. 180 degrees that way is 0.12 s per
-                    // 12 degrees: the better part of three seconds to show a palm
-                    // that was turned over in a fifth of one. A latched target is
-                    // followed every frame until the hand has reached it.
-                    bool follow = true;
-                    if (wristLatch[side])
-                    {
-                        // A latched turn gives way when the target is no longer the
-                        // one that was confirmed - a different pose, or the noise
-                        // that started it - and the decision starts again.
-                        if (Quaternion.Angle(wristLatched[side], target) > 60f)
-                        {
-                            wristLatch[side] = false;
-                            wristPendingValid[side] = false;
-                            wristPendingFor[side] = 0f;
-                            follow = false;
-                            wristHeld[side]++;
-                        }
-                        else if (step <= wristJumpDegrees * 0.5f)
-                        {
-                            // Arrived: back to ordinary following, so a slow turn
-                            // afterwards is not mistaken for the latched one.
-                            wristLatch[side] = false;
-                            wristPendingValid[side] = false;
-                        }
-                    }
-                    else if (step > wristJumpDegrees)
-                    {
-                        follow = false;
-                        wristHeld[side]++;
-                        // A closed hand cannot be asked. Hold the wait open and do
-                        // not latch: what clears wristJumpConfirm here is not a
-                        // wrist that turned but four fingers folding onto the
-                        // palm, and latching that would park the hand on the wrong
-                        // side until the fingers opened again.
-                        if (grip >= wristClosedGrip)
-                        {
-                            wristPendingValid[side] = false;
-                            wristPendingFor[side] = 0f;
-                        }
-                        else
-                        {
-                            if (wristPendingValid[side] && Quaternion.Angle(wristPending[side], target) <= 45f)
-                                wristPendingFor[side] += Time.deltaTime;
-                            else
-                            {
-                                wristPending[side] = target;
-                                wristPendingFor[side] = 0f;
-                                wristPendingValid[side] = true;
-                            }
-                            if (wristPendingFor[side] >= wristJumpConfirm)
-                            {
-                                follow = true;
-                                wristPendingFor[side] = 0f;
-                                wristLatched[side] = target;
-                                wristLatch[side] = true;
-                                wristHeld[side] = 0;
-                            }
-                        }
-                    }
-                    if (follow)
-                    {
-                        float rate = wristTurnRate;
-                        if (grip > 0.2f)
-                            rate *= Mathf.Lerp(1f, wristClosedRate, Mathf.InverseLerp(0.2f, 0.9f, grip));
-                        float allowed = step > 1e-4f
-                            ? Mathf.Max(rate * Time.deltaTime, 0.01f) / step : 1f;
-                        hand.rotation = Quaternion.Slerp(hand.rotation, target, Mathf.Min(t, allowed));
-                    }
-                    handRolls[side] = Quaternion.Angle(hand.localRotation, handLocalBinds[side]);
-                }
-            }
+            float t = 1f - Mathf.Exp(-Mathf.Max(.01f, handSmoothing) * deltaTime);
+            if (RetargetRotation.TryFrame(humanZ, humanY, out var measured))
+                PosePalm(side, measured, grip, deltaTime, t);
+
             Vector3 x = hand.rotation * handLocalX[side];
             Vector3 y = hand.rotation * handLocalY[side];
             Vector3 z = hand.rotation * handLocalZ[side];
-            // Aim *from where the bone already is*, not from the bind pose.
-            //
-            // This loop used to reset every bone to its bind local rotation and
-            // then slerp `t` of the way to the target. Because the reset undid
-            // the previous frame's progress, the bones never accumulated it: the
-            // pose held at a fixed fraction `t` of the target instead of
-            // converging on it. At 60 fps that is 26 %, so a fist closed to
-            // 114 degrees of the 255 a real one reaches (84 at 90 fps) - a loose
-            // claw, and the wrist, having the same defect, turned only 23 of 90
-            // degrees. Both were reported as "the hand skeleton is a mess and I
-            // cannot get a fist".
-            //
-            // Aiming with a relative rotation is safe from frame to frame:
-            // `handBindDirections` is a direction in the bone's own space, so
-            // `bone.rotation * direction` is the bone's real direction no matter
-            // how the bone got there. `FromToRotation` therefore only has to
-            // remove the difference that is left, and the slerp is a genuine
-            // first-order filter that settles on the tracked pose in about four
-            // frames (67 ms).
-            for (int i = 0; i < bones.Length; i++)
+            var joints = fingers[side];
+            // Evaluate the entire target hierarchy before filtering. A child reads
+            // the intended parent pose, including on the first frame of a fist.
+            foreach (var joint in joints)
             {
-                Transform bone = bones[i];
-                if (bone == null) continue;
-                int target = handTargets[side][i];
-                int from = handParents[side][i];
-                if (target < 0 || target >= points.Length) continue;
-                if (from < 0 || from >= points.Length) continue;
-                // Aim along the *tracked* segment, not at the tracked joint.
-                // Aiming at the joint mixes in the difference between the
-                // avatar's bone lengths and the real hand's, which is what made
-                // a closing fist look like fingers merely sliding together.
-                Vector3 a = points[from];
-                Vector3 b = points[target];
-                Vector3 desired = x * (b.x - a.x) + y * (b.y - a.y) + z * (b.z - a.z);
-                if (desired.sqrMagnitude < 1e-10f) continue;
-                Vector3 current = bone.rotation * handBindDirections[side][i];
-                if (Vector3.Angle(current, desired) < 0.15f) continue;
-                bone.rotation = Quaternion.Slerp(bone.rotation,
-                    Quaternion.FromToRotation(current, desired.normalized) * bone.rotation, t);
+                var bone = joint.bone;
+                joint.before = bone.localRotation;
+                Vector3 offset = points[joint.to] - points[joint.from];
+                if (offset.sqrMagnitude < 1e-10f) continue;
+                Vector3 desired = (x * offset.x + y * offset.y + z * offset.z).normalized;
+                Vector3 d = Quaternion.Inverse(bone.parent.rotation * joint.bind) * desired;
+                Vector3 bend = Vector3.Cross(joint.hinge, joint.aim);
+                float flex = Mathf.Atan2(Vector3.Dot(d, bend), Vector3.Dot(d, joint.aim)) * Mathf.Rad2Deg;
+                Quaternion rotation = Quaternion.AngleAxis(Mathf.Clamp(flex, joint.flexRange.x, joint.flexRange.y), joint.hinge);
+                if (joint.maxSpread > 0f)
+                {
+                    float spread = Mathf.Asin(Mathf.Clamp(Vector3.Dot(d, joint.hinge), -1f, 1f)) * Mathf.Rad2Deg;
+                    Vector3 aim = rotation * (Quaternion.AngleAxis(Mathf.Clamp(spread, -joint.maxSpread, joint.maxSpread), -bend) * joint.aim);
+                    rotation = Quaternion.FromToRotation(joint.aim, aim);
+                }
+                bone.localRotation = joint.bind * rotation;
             }
-            // What the hand ended up doing, measured after the fact: the mean
-            // angle left between each finger bone and the direction it was
-            // aimed at, and how far the middle fingertip sits out of the palm
-            // plane. A hand that is following the camera shows an error near
-            // zero and a bend that moves; one held in a fist by somebody else
-            // shows the error growing while the bend stays put.
             float residual = 0f;
-            int counted = 0;
-            for (int i = 0; i < bones.Length; i++)
+            int count = 0;
+            foreach (var joint in joints)
             {
-                Transform bone = bones[i];
-                if (bone == null) continue;
-                int target = handTargets[side][i];
-                int from = handParents[side][i];
-                if (target < 0 || target >= points.Length) continue;
-                if (from < 0 || from >= points.Length) continue;
-                Vector3 a = points[from];
-                Vector3 b = points[target];
-                Vector3 desired = x * (b.x - a.x) + y * (b.y - a.y) + z * (b.z - a.z);
-                if (desired.sqrMagnitude < 1e-10f) continue;
-                Vector3 current = bone.rotation * handBindDirections[side][i];
-                residual += Vector3.Angle(current, desired);
-                counted++;
-                if (target == 12) handFingerBend[side] = Vector3.Angle(current, y);
+                var bone = joint.bone;
+                bone.localRotation = Quaternion.Slerp(joint.before, bone.localRotation, t);
+                Vector3 offset = points[joint.to] - points[joint.from];
+                if (offset.sqrMagnitude < 1e-10f) continue;
+                Vector3 current = bone.rotation * joint.aim;
+                residual += Vector3.Angle(current, x * offset.x + y * offset.y + z * offset.z);
+                count++;
+                if (joint.to == 12) handFingerBend[side] = Vector3.Angle(current, y);
             }
-            handAimError[side] = counted > 0 ? residual / counted : 0f;
-            if (counted == 0) handFingerBend[side] = 0f;
+            handAimError[side] = count > 0 ? residual / count : 0f;
+            if (count == 0) handFingerBend[side] = 0f;
         }
 
+        void PosePalm(int side, Quaternion measured, float grip, float dt, float t)
+        {
+            RemoveForearmRoll(side);
+            Transform fore = bones[side == 0 ? 6 : 9], hand = handRoots[side];
+            Quaternion neutral = hand.parent.rotation * handLocalBinds[side];
+            Quaternion palmFrame = Quaternion.LookRotation(handLocalZ[side], handLocalY[side]);
+            Quaternion target = measured * Quaternion.Inverse(palmFrame);
+            // Express the complete change in the untwisted forearm's frame.
+            Quaternion intoFore = Quaternion.Inverse(fore.rotation);
+            Quaternion neutralInFore = intoFore * neutral;
+            Quaternion requested = (intoFore * target) * Quaternion.Inverse(neutralInFore);
+            if (!palmFiltered[side])
+            {
+                filteredPalm[side] = (intoFore * hand.rotation) * Quaternion.Inverse(neutralInFore);
+                palmFiltered[side] = true;
+            }
+            float step = Quaternion.Angle(filteredPalm[side], requested);
+            if (FollowWrist(side, requested, step, grip, dt))
+            {
+                float rate = wristTurnRate * Mathf.Lerp(1f, wristClosedRate, Mathf.InverseLerp(.2f, .9f, grip));
+                float allowed = step > 1e-4f ? rate * dt / step : 1f;
+                filteredPalm[side] = Quaternion.Slerp(filteredPalm[side], requested, Mathf.Min(t, allowed));
+            }
+
+            Vector3 axis = forearmAxes[side];
+            Quaternion delta = filteredPalm[side];
+            float twist = RetargetRotation.TwistDegrees(delta, axis, previousTwist[side]);
+            previousTwist[side] = Mathf.Clamp(twist, -180f, 180f);
+            Quaternion swing = delta * Quaternion.AngleAxis(-twist, axis);
+            forearmRoll[side] = Mathf.Clamp(.68f * twist, -85f, 85f);
+            float wrist = Mathf.Clamp(.32f * twist, -25f, 25f);
+            Quaternion limited = swing * Quaternion.AngleAxis(forearmRoll[side] + wrist, axis);
+            Quaternion world = fore.rotation * limited * neutralInFore;
+            ApplyForearmRoll(side);
+            hand.rotation = world;
+            handRolls[side] = forearmRoll[side] + wrist;
+        }
+
+        bool FollowWrist(int side, Quaternion target, float step, float grip, float dt)
+        {
+            if (wristLatch[side])
+            {
+                if (Quaternion.Angle(wristLatched[side], target) > 60f)
+                {
+                    wristLatch[side] = wristPendingValid[side] = false;
+                    wristPendingFor[side] = 0f;
+                    wristHeld[side]++;
+                    return false;
+                }
+                if (step <= wristJumpDegrees * .5f) wristLatch[side] = wristPendingValid[side] = false;
+                return true;
+            }
+            if (step <= wristJumpDegrees) { wristPendingValid[side] = false; return true; }
+            wristHeld[side]++;
+            if (grip >= wristClosedGrip) { wristPendingValid[side] = false; return false; }
+            if (!wristPendingValid[side] || Quaternion.Angle(wristPending[side], target) > 45f)
+            {
+                wristPending[side] = target;
+                wristPendingFor[side] = 0f;
+                wristPendingValid[side] = true;
+            }
+            else wristPendingFor[side] += dt;
+            if (wristPendingFor[side] < wristJumpConfirm) return false;
+            wristLatched[side] = target;
+            wristLatch[side] = true;
+            wristHeld[side] = 0;
+            return true;
+        }
+
+        // Body and replay both author an untwisted forearm. Remove the last
+        // overlay before either writer, then reapply it even on a held hand.
+        public void RemoveForearmRoll()
+        {
+            for (int side = 0; side < 2; side++) RemoveForearmRoll(side);
+        }
+
+        void RemoveForearmRoll(int side)
+        {
+            if (!forearmRollApplied[side]) return;
+            bones[side == 0 ? 6 : 9].localRotation = forearmBase[side];
+            forearmRollApplied[side] = false;
+        }
+
+        public void ApplyHeldForearmRoll()
+        {
+            for (int side = 0; side < 2; side++) ApplyForearmRoll(side);
+        }
+
+        void ApplyForearmRoll(int side)
+        {
+            if (forearmRollApplied[side] || Mathf.Abs(forearmRoll[side]) < .001f) return;
+            Transform fore = bones[side == 0 ? 6 : 9];
+            forearmBase[side] = fore.localRotation;
+            fore.localRotation = forearmBase[side] * Quaternion.AngleAxis(forearmRoll[side], forearmAxes[side]);
+            forearmRollApplied[side] = true;
+        }
         /// <summary>Mean angle, in degrees, between the finger bones and the tracked aim.</summary>
         public float HandAimError(bool isLeft) { return handAimError[isLeft ? 0 : 1]; }
 
@@ -838,35 +745,30 @@ namespace DollFight
         /// <summary>Drops the wrist roll so the next frame re-derives it from scratch.</summary>
         public void ResetHandRoll()
         {
-            for (int i = 0; i < handRolls.Length; i++) handRolls[i] = 0f;
-            for (int i = 0; i < wristPendingValid.Length; i++)
-            { wristPendingValid[i] = false; wristPendingFor[i] = 0f; wristLatch[i] = false; }
+            RemoveForearmRoll();
+            for (int i = 0; i < 2; i++)
+            {
+                handRolls[i] = forearmRoll[i] = previousTwist[i] = wristPendingFor[i] = 0f;
+                wristPendingValid[i] = wristLatch[i] = palmFiltered[i] = false;
+                wristHeld[i] = 0;
+            }
         }
 
-        /// <summary>Eases one hand back to its bind pose when tracking is lost.</summary>
         public void RelaxHand(bool isLeft)
         {
-            if (!HandsReady) return;
             int side = isLeft ? 0 : 1;
-            var bones = handBones[side];
-            if (bones == null) return;
+            if (!HandsReady || !hasPalm[side]) return;
             float t = 1f - Mathf.Exp(-8f * Time.deltaTime);
+            RemoveForearmRoll(side);
+            forearmRoll[side] = Mathf.Lerp(forearmRoll[side], 0f, t);
+            palmFiltered[side] = wristPendingValid[side] = wristLatch[side] = false;
+            previousTwist[side] = handRolls[side] = Mathf.Lerp(handRolls[side], 0f, t);
+            ApplyForearmRoll(side);
             Transform hand = handRoots[side];
-            if (hand != null)
-            {
-                // Ease the wrist itself back; handRolls is now a measurement, not
-                // the angle being applied, so replaying it here would add a
-                // rotation that was never commanded.
-                hand.localRotation = Quaternion.Slerp(hand.localRotation, handLocalBinds[side], t);
-                handRolls[side] = Mathf.LerpAngle(handRolls[side], 0f, t);
-            }
-            for (int i = 0; i < bones.Length; i++)
-            {
-                if (bones[i] == null) continue;
-                bones[i].localRotation = Quaternion.Slerp(bones[i].localRotation, handBindRotations[side][i], t);
-            }
+            hand.localRotation = Quaternion.Slerp(hand.localRotation, handLocalBinds[side], t);
+            foreach (var joint in fingers[side])
+                joint.bone.localRotation = Quaternion.Slerp(joint.bone.localRotation, joint.bind, t);
         }
-
         void OnDestroy()
         {
             ready = false;

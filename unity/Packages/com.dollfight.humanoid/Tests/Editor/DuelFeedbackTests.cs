@@ -74,6 +74,29 @@ namespace DollFight.Tests
         }
 
         [Test]
+        public void LiveTradeShowsBothPlayersAndNeverStopsTheInputClock()
+        {
+            var glance = Contact("glance", .02f, 0, "glancing");
+            var dodge = Contact("evaded", .02f, 0, "perfect_dodge");
+            dodge.damage = 0;
+            feedback.TickLive(true);
+            feedback.EmitLive(glance);
+            feedback.EmitLive(dodge);
+            Assert.AreEqual(2, PulseCount);
+            Assert.AreSame(glance, feedback.LiveContact(0, out _));
+            Assert.AreSame(dodge, feedback.LiveContact(1, out _));
+
+            var heavy = Contact("heavy", .03f, 1);
+            heavy.action = "heavy"; heavy.damage = 16;
+            feedback.EmitLive(heavy);
+            Assert.AreEqual(.03f, feedback.PlaybackDelta(.03f));
+            feedback.TickLive(false);
+            feedback.EmitLive(glance);
+            Assert.AreEqual(0, PulseCount);
+            Assert.IsNull(feedback.LiveContact(0, out _));
+        }
+
+        [Test]
         public void HitstopUsesRealTimeAndPreservesTheUnfrozenPartOfALongFrame()
         {
             float originalTimeScale = Time.timeScale;
@@ -161,7 +184,7 @@ namespace DollFight.Tests
         public void ProceduralClipsHaveNoClippedSamplesOrMaterialDcOffset()
         {
             var make = typeof(DuelFeedback).GetMethod("MakeClip", BindingFlags.Static | BindingFlags.NonPublic);
-            for (int kind = 0; kind < 5; kind++)
+            for (int kind = 0; kind < 7; kind++)
             {
                 var clip = (AudioClip)make.Invoke(null, new object[] { kind });
                 try

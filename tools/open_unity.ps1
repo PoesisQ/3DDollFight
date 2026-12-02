@@ -25,6 +25,6 @@ if ($ExecuteMethod) {
     # the Editor open. Licensing remains Unity's normal official flow.
     $arguments += @('-executeMethod', 'DollFight.Editor.DemoBuild.CreateScene')
 } else {
-    $arguments += @('-executeMethod', 'DollFight.Editor.DemoBuild.OpenScene')
+    $arguments += @('-executeMethod', 'AstraUnity.Editor.AstraDualGameScene.Open')
 }
 Start-Process -FilePath $EditorPath -ArgumentList $arguments

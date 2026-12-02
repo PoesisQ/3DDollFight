@@ -6,4 +6,4 @@ if not exist "outputs\arcade-select\DollFight.exe" (
     pause
     exit /b 1
 )
-start "DollFight - Saint Maurice" "outputs\arcade-select\DollFight.exe" -dollfightMenuStage saint-maurice -force-d3d12 -screen-width 1440 -screen-height 900 -screen-fullscreen 0 %*
+start "DollFight - Saint Maurice" "outputs\arcade-select\DollFight.exe" -dollfightDualCamera -dollfightMenuStage saint-maurice -force-d3d12 -screen-width 1440 -screen-height 900 -screen-fullscreen 0 %*

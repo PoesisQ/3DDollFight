@@ -59,6 +59,21 @@ namespace DollFight
             go.transform.rotation = Quaternion.FromToRotation(Vector3.up, b - a);
         }
 
+        public void BuildLiveCourt(bool floating)
+        {
+            const float edge = LiveArena.HalfWidth;
+            var stone = Surface("Live court stone", floating ? new Color(.38f, .44f, .50f) : new Color(.38f, .35f, .31f));
+            var trim = Surface("Live court edge", floating ? new Color(.82f, .63f, .27f) : new Color(.55f, .50f, .42f));
+            float depth = floating ? 2.1f : 3.4f;
+            Box("Duel platform", Vector3.down * .12f, new Vector3(edge * 2, .24f, depth), stone);
+            for (int sign = -1; sign <= 1; sign += 2)
+            {
+                Box("Boundary inlay", new Vector3(sign * (edge - .032f), .003f, 0), new Vector3(.064f, .006f, depth), trim);
+                if (!floating)
+                    Box("Court parapet", new Vector3(sign * (edge + .09f), .25f, 0), new Vector3(.18f, .5f, depth), stone);
+            }
+        }
+
         void BuildUndergroundArena()
         {
             var concrete = Surface("Worn concrete / Poly Haven CC0", new Color(.38f, .39f, .4f), .12f);
