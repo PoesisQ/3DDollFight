@@ -46,16 +46,73 @@ def recorded(path, slot):
             yield elapsed, 7001 + slot, packet
 
 
-def optical_points(p):
-    # CMU canonical +X is anatomical left, +Z faces the opponent. The Astra
-    # body wire uses +X from image left to right and +Z away from the lens.
-    pose = p * [-1, 1, -1] + [0, -0.90, 2.28]
+def body_joints(pose):
     mapped = pose[[4, 2, 5, 6, 7, 8, 9, 10, 1, 0, 11, 12, 13, 15, 16, 17, 7, 10, 3]].copy()
     mapped[1] = (pose[5] + pose[8]) / 2
     for hand, elbow, wrist in ((4, 3, 16), (7, 6, 17)):
         line = mapped[wrist] - mapped[elbow]
         mapped[hand] += line / max(0.001, np.linalg.norm(line)) * 0.065
     return mapped
+
+
+def optical_points(p):
+    return body_joints(p * [-1, 1, -1] + [0, -0.90, 2.28])
+
+
+def motion_quality_check():
+    """Replay an uninterrupted three-beat phrase, walking, and a noisy stationary pose."""
+    boxing, _ = normalized_clip("cmu_boxing")
+    walk, _ = normalized_clip("cmu_walk")
+    backwards, _ = normalized_clip("cmu_backwalk")
+    # These takes retain both limbs' measured timing. There are no move labels
+    # or contact flags in the packets sent to the game.
+    phrase = boxing[222:278]  # 14_01, 7.40–9.23 seconds
+    origin = np.array([0.0, 0.0, 2.28])
+
+    def take(clip, view):
+        return np.array([body_joints((p - clip[0, 0]) @ view + origin) for p in clip])
+
+    packets = []
+    for slot, walking in enumerate((walk[23:103], backwards[226:306])):
+        neutral = np.asarray(points(0, slot)[0]) * [-1, 1, 1]
+        yaw = np.deg2rad(17 if slot else 0)
+        c, s = np.cos(yaw), np.sin(yaw)
+        view = np.array([[c, 0, s], [0, 1, 0], [s, 0, -c]])
+
+        punches, steps = take(phrase, view), take(walking, view)
+        rest = punches[0]
+        for n in range(24 * FPS):
+            t = n / FPS
+            motion = rest.copy()
+            hidden = set()
+            if t < 2.0:
+                weight = np.clip((t - 1.4) / 0.5, 0, 1)
+                motion = neutral + (rest - neutral) * weight * weight * (3 - 2 * weight)
+            for start in (3.0, 8.0):
+                phase = t - start
+                if 0 <= phase < len(punches) / FPS:
+                    motion = punches[min(len(punches) - 1, round(phase * FPS))].copy()
+                    if start == 8.0 and 0.36 <= phase < 1.35:
+                        hidden = {3, 6}
+                elif len(punches) / FPS <= phase < 2.5:
+                    w = np.clip((phase - len(punches) / FPS) / 0.63, 0, 1)
+                    motion = punches[-1] + (rest - punches[-1]) * w * w * (3 - 2 * w)
+            if 12 <= t < 18:
+                index = int(np.clip(round((t - 13) * FPS), 0, len(steps) - 1))
+                w = min(1.0, t - 12, 18 - t)
+                motion = rest + (steps[index] - rest) * w * w * (3 - 2 * w)
+            if 18 <= t < 23:
+                # Paired palms/wrists move together. The underlying person is
+                # stationary, so rendered motion here measures noise rejection.
+                for j in (3, 6, 11, 12, 14, 15, 16, 17):
+                    offset = np.sin(n * np.array([1.25, 1.83, 0.95]) + j) * 0.018
+                    motion[j] += offset
+                    if j in (16, 17):
+                        motion[4 if j == 16 else 7] += offset
+            packet = body_packet("motion-quality", n, motion, hidden, True)
+            packet["jointSides"] = "anatomical"
+            packets.append((t, 7001 + slot, json.dumps(packet, separators=(",", ":")).encode()))
+    return sorted(packets, key=lambda e: e[0])
 
 
 def compound_check():
@@ -81,23 +138,15 @@ def compound_check():
         source += [0, 0, 2.4]
         tpose = np.asarray(points(0, slot)[0]) * [-1, 1, 1]
 
-        def mapped(p):
-            a = p[[4, 2, 5, 6, 7, 8, 9, 10, 1, 0, 11, 12, 13, 15, 16, 17, 7, 10, 3]].copy()
-            a[1] = (p[5] + p[8]) * 0.5
-            for palm, elbow, wrist in ((4, 3, 16), (7, 6, 17)):
-                v = a[wrist] - a[elbow]
-                a[palm] += v / max(0.001, np.linalg.norm(v)) * 0.065
-            return a
-
         for n in range(15 * FPS):
             t = n / FPS
             cycle = 0 if t < 5 else 1 if t < 10 else 2
             phase = t - 5 * cycle
             sample = min(len(source) - 1, max(0, round((phase - 2.4) * FPS)))
-            body = mapped(source[sample])
+            body = body_joints(source[sample])
             blend = np.clip((phase - 1.45) / 0.5, 0, 1)
             if cycle == 2:
-                rest = mapped(source[0])
+                rest = body_joints(source[0])
                 for shoulder, elbow, palm, wrist in ((2, 3, 4, 16), (5, 6, 7, 17)):
                     body[[elbow, palm, wrist]] = (
                         body[shoulder] + rest[[elbow, palm, wrist]] - rest[shoulder]
@@ -164,12 +213,17 @@ def main():
         action="store_true",
         help="15 s CMU left/right step, elbow loss, and footwork-only control",
     )
+    mode.add_argument(
+        "--motion-check", action="store_true", help="24 s CMU sequence, elbow loss, gait and noise"
+    )
     for slot in (1, 2):
         parser.add_argument(
             f"--p{slot}", type=Path, default=ROOT / f"tools/hand_tracking/P{slot}-joints.csv"
         )
     args = parser.parse_args()
-    if args.step_check:
+    if args.motion_check:
+        packets = motion_quality_check()
+    elif args.step_check:
         packets = compound_check()
     else:
         packets = session_packets(args.session) if args.session else schedule([args.p1, args.p2])

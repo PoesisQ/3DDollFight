@@ -8,6 +8,143 @@ namespace DollFight.Tests
         const float Sample = 1f / 30f;
 
         [Test]
+        public void PunchNeedsAnotherRetractionBeforeItCanFireAgain()
+        {
+            var stroke = new LivePunchStroke();
+            Vector3 guard = new Vector3(.12f, -.12f, .39f);
+            int hits = 0;
+            for (int n = 0; n < 47; n++)
+            {
+                float reach = n < 8 ? 0 : n < 15 ? (n-8)/6f : n < 24 ? 1 :
+                    n < 30 ? (30-n)/6f : n < 37 ? (n-30)/6f : 1;
+                Vector3 wrist = guard + Vector3.forward * (.52f*reach);
+                var move = stroke.Observe(wrist, true, Sample, .7f+.24f*reach);
+                if (move == LiveMove.None) continue;
+                Assert.That(move, Is.EqualTo(LiveMove.Straight));
+                stroke.Consume(wrist,move);
+                hits++;
+            }
+            Assert.That(hits,Is.EqualTo(2));
+        }
+
+        [Test]
+        public void OpticalSweepRequiresBothElbowAndTorsoToAgree()
+        {
+            for (int condition = 0; condition < 3; condition++)
+            {
+                var arc = new LiveOpticalPunch();
+                arc.Reset();
+                arc.Observe(new Vector3(.57f,0,-.06f),new Vector3(.37f,0,.06f),-.22f,.49f,1000);
+                var w = new Vector3(-.07f,.14f,.53f);
+                var elbow = new Vector3(condition==1 ? .37f : .15f,0,.20f);
+                float turn = condition==2 ? -.22f : .27f;
+                var move = arc.Observe(w,elbow,turn,.50f,1100);
+                Assert.That(move,Is.EqualTo(condition==0 ? LiveMove.Hook : LiveMove.None));
+                Assert.That(arc.Observe(w,elbow,turn,.50f,1100),Is.EqualTo(LiveMove.None));
+            }
+        }
+
+        [Test]
+        public void ReappearingOpticalArmRequiresAnImprovingElbowAndTwoFreshConfirmations()
+        {
+            var stroke=new LiveOpticalPunch(); stroke.Reset();
+            Assert.That(stroke.Observe(new Vector3(.36f,.12f,.76f),new Vector3(.31f,.13f,.31f),
+                -.24f,.44f,1000,.40f),Is.EqualTo(LiveMove.None));
+            Assert.That(stroke.Observe(new Vector3(-.17f,.08f,.67f),new Vector3(.18f,.12f,.32f),
+                .13f,.48f,1067,.46f),Is.EqualTo(LiveMove.None));
+            var finish=new Vector3(-.60f,-.24f,.67f);
+            Assert.That(stroke.Observe(finish,new Vector3(-.34f,-.15f,.25f),.58f,.54f,1067,.52f),
+                Is.EqualTo(LiveMove.None));
+            Assert.That(stroke.Observe(finish,new Vector3(-.34f,-.15f,.25f),.58f,.54f,1134,.52f),
+                Is.EqualTo(LiveMove.Hook));
+        }
+
+        [Test]
+        public void GaitKeepsAQuietSoleAndFinishesAMovingStepOnTheFloor()
+        {
+            LiveActionPlayer.Prepare();
+            var gait = new LiveGaitStep();
+            gait.Reset(Vector3.zero,0);
+            for (int i=0;i<40;i++)
+                Assert.That(gait.Step(Vector3.right*(i%2==0 ? .018f : -.018f),0,Vector3.forward,
+                    .85f,true,false,Sample).magnitude,Is.LessThan(.001f));
+            float high = 0;
+            Vector3 goal = Vector3.forward*.26f;
+            for (int i=0;i<65;i++)
+                high = Mathf.Max(high,gait.Step(goal,0,Vector3.forward,.85f,true,false,Sample).y);
+            Assert.That(high,Is.GreaterThan(.01f));
+            Assert.That(gait.Position.z,Is.EqualTo(goal.z).Within(.045f));
+            Assert.That(gait.Position.y,Is.EqualTo(0).Within(.001f));
+            Assert.That(gait.Contact,Is.EqualTo(1).Within(.001f));
+            Assert.That(LiveActionPlayer.GaitSample(0,.36f).y,Is.GreaterThan(LiveActionPlayer.GaitSample(0,.72f).y));
+            Assert.That(LiveActionPlayer.GaitSample(1,.36f).y,Is.LessThan(LiveActionPlayer.GaitSample(1,.62f).y));
+        }
+
+        [Test]
+        public void BackAndForthAnkleNoiseCannotProvideAStepOrUnpinAStillShoe()
+        {
+            var travel=new LiveFootTravel();
+            var shoe=new LiveGaitStep(); shoe.Reset(Vector3.zero,0);
+            for (int i=0;i<18;i++)
+                travel.Observe(new Vector3(.018f*Mathf.Sin(1.25f*i),0,.018f*Mathf.Sin(.95f*i)),Sample);
+            Assert.That(travel.Still,Is.True);
+            for (int i=0;i<20;i++)
+                shoe.Step(Vector3.forward*.30f,0,Vector3.forward,.85f,true,travel.Still,Sample,travel.Speed);
+            Assert.That(shoe.Position,Is.EqualTo(Vector3.zero));
+            for (int i=0;i<6;i++) travel.Observe(Vector3.back*(i*.034f),Sample);
+            Assert.That(travel.Speed,Is.GreaterThan(.5f));
+            Assert.That(travel.Still,Is.False);
+        }
+
+        [Test]
+        public void UnloadingAWideTrailingShoeStillConstrainsTheHeightOfItsHip()
+        {
+            Vector3 hip=Vector3.up*.85f, ankle=Vector3.back*.58f;
+            float floor=LiveBalance.PelvisDropForShoe(hip,ankle,.85f);
+            float swing=LiveBalance.PelvisDropForShoe(hip,ankle+Vector3.up*.04f,.85f);
+            Assert.That(Vector3.Distance(hip-Vector3.up*floor,ankle),Is.EqualTo(.85f).Within(.002f));
+            Assert.That(floor-swing,Is.EqualTo(.04f).Within(.001f));
+        }
+
+        [Test]
+        public void VisibleTravellingShoeKeepsTheMeasuredTimeAndStopsAtTheObservedLanding()
+        {
+            var gait = new LiveGaitStep();
+            gait.Reset(Vector3.zero,0);
+            for (int i=1;i<=9;i++)
+                gait.Step(Vector3.back*(i*.035f),0,Vector3.forward,.85f,true,false,Sample,1.05f);
+            Assert.That(gait.Position.z,Is.LessThan(-.26f));
+            for (int i=0;i<23;i++)
+                gait.Step(Vector3.back*.315f,0,Vector3.forward,.85f,true,true,Sample,0);
+            Assert.That(gait.Position.z,Is.EqualTo(-.315f).Within(.025f));
+            Assert.That(gait.Contact,Is.EqualTo(1).Within(.001f));
+        }
+
+        [Test]
+        public void HandStopsAtFirstCapsuleContactButCanPassBehindWithoutTeleporting()
+        {
+            Vector3 a=Vector3.down*.25f, b=Vector3.up*.25f;
+            var crossing=LiveBodySurface.Slide(Vector3.forward*.4f,Vector3.back*.4f,a,b,.16f,Vector3.forward);
+            Assert.That(crossing.z,Is.EqualTo(.16f).Within(.001f));
+            Vector3 far= new Vector3(.02f,0,-.23f);
+            Assert.That(LiveBodySurface.Slide(new Vector3(.22f,0,-.23f),far,a,b,.16f,Vector3.forward),Is.EqualTo(far));
+            Vector3 cap=LiveBodySurface.Slide(Vector3.up*.7f,Vector3.zero,a,b,.16f,Vector3.forward);
+            Assert.That(cap.y,Is.EqualTo(.41f).Within(.001f));
+        }
+
+        [Test]
+        public void AClipChangeStartsAtTheLastVisibleHandAndRejoinsTheNewMotion()
+        {
+            var join = new LiveHandJoin();
+            join.Record(Vector3.right*.20f,1f);
+            join.Record(Vector3.right*.22f,1.02f);
+            var fresh = new Vector3(0,.04f,.31f);
+            Assert.That((join.Apply(fresh,2,1.03f)-Vector3.right*.22f).magnitude,Is.LessThan(.001f));
+            join.Apply(fresh,2,1.05f);
+            Assert.That((join.Apply(fresh,2,1.16f)-fresh).magnitude,Is.LessThan(.001f));
+        }
+
+        [Test]
         public void ARealCrossoverAndAnSdkLegSwapHaveDifferentContinuity()
         {
             var pair = new LiveLegIdentity();

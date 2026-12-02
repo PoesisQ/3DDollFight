@@ -126,6 +126,13 @@ namespace DollFight
             return ankle + Vector3.ClampMagnitude(flat, Mathf.Min(radius, length * .58f)) - flat;
         }
 
+        public static float PelvisDropForShoe(Vector3 hip, Vector3 ankle, float legReach)
+        {
+            float flat = Mathf.Min(Vector3.ProjectOnPlane(hip-ankle,Vector3.up).magnitude,legReach*.79f);
+            float vertical = Mathf.Sqrt(Mathf.Max(0,legReach*legReach-flat*flat));
+            return Mathf.Clamp(hip.y-ankle.y-vertical,-.16f,.24f);
+        }
+
         // Transfer a measured bend onto the avatar's own femur and shin.
         public static float LegSpan(Vector3 thigh, Vector3 shin, float upper, float lower)
         {
@@ -329,21 +336,31 @@ namespace DollFight
 
     public sealed class LiveSoleWitness
     {
-        Vector2 previous;
+        Vector2 previous, patch;
         long stamp = -1;
-        float quiet, moving;
+        float quiet, moving, unsupported;
         public bool Planted { get; private set; }
-        public void Reset() { stamp = -1; quiet = moving = 0; Planted = false; }
+        public void Reset() { stamp = -1; quiet = moving = unsupported = 0; Planted = false; }
         public void Observe(Vector2 uv, long now, bool extendedBelowHip)
         {
             if (stamp == now) return;
             float dt = (now-stamp)*.001f;
             float distance = Vector2.Distance(uv,previous);
-            if (!extendedBelowHip || stamp < 0 || dt is <= 0 or > .19f || distance > .012f + .40f*dt)
-            { quiet = moving = 0; Planted = false; }
-            else if (distance > .004f + .115f*dt)
-            { quiet = 0; moving += dt; if (moving >= .115f) Planted = false; }
-            else { quiet += dt; moving = 0; if (quiet >= .11f) Planted = true; }
+            if (stamp < 0 || dt is <= 0 or > .22f)
+            { quiet = moving = unsupported = 0; Planted = false; patch = uv; }
+            else if (Planted)
+            {
+                // A single jump in reconstructed depth cannot unload a shoe
+                // whose projection still rests on its original floor patch.
+                float travel = Vector2.Distance(uv,patch);
+                moving = travel > .027f || (!extendedBelowHip && travel > .014f) ? moving+dt : 0;
+                unsupported = extendedBelowHip ? 0 : unsupported+dt;
+                if (moving >= .09f || travel > .040f || unsupported > .26f)
+                { Planted = false; quiet = moving = unsupported = 0; patch = uv; }
+            }
+            else if (!extendedBelowHip || distance > .004f + .115f*dt || Vector2.Distance(uv,patch) > .020f)
+            { quiet = 0; patch = uv; }
+            else { quiet += dt; if (quiet >= .11f) Planted = true; }
             previous = uv; stamp = now;
         }
     }
@@ -396,6 +413,50 @@ namespace DollFight
 
     public static class LiveBodySurface
     {
+        static float SphereEntry(Vector3 start, Vector3 path, float radius)
+        {
+            float speed2 = path.sqrMagnitude, along = Vector3.Dot(start,path);
+            float disc = along*along-speed2*(start.sqrMagnitude-radius*radius);
+            if (along >= 0 || disc < 0 || speed2 < 1e-10f) return 2;
+            float t = (-along-Mathf.Sqrt(disc))/speed2;
+            return t >= 0 ? t : 2;
+        }
+
+        // Sweep the segment between two rendered samples. A hand that moves
+        // around an opponent can also leave on the far side without popping.
+        public static Vector3 Slide(Vector3 previous, Vector3 desired, Vector3 a, Vector3 b,
+            float radius, Vector3 fallback)
+        {
+            Vector3 axis = b-a, path = desired-previous, start = previous-a;
+            float span = axis.magnitude;
+            Vector3 unit = span > .0001f ? axis/span : Vector3.zero;
+            float along = Vector3.Dot(start,unit);
+            Vector3 offset = start-unit*Mathf.Clamp(along,0,span);
+            float clearance = offset.magnitude-radius;
+            if (clearance > path.magnitude) return desired;
+            float entry = 0;
+            if (clearance > 0)
+            {
+                entry = Mathf.Min(SphereEntry(start,path,radius),SphereEntry(previous-b,path,radius));
+                if (span > .0001f)
+                {
+                    float travel = Vector3.Dot(path,unit);
+                    float cylinder = SphereEntry(start-unit*along,path-unit*travel,radius);
+                    float at = along+cylinder*travel;
+                    if (at >= 0 && at <= span) entry = Mathf.Min(entry,cylinder);
+                }
+                if (entry > 1) return desired;
+            }
+            Vector3 hit = previous+entry*path;
+            Vector3 center = a+unit*Mathf.Clamp(Vector3.Dot(hit-a,unit),0,span);
+            Vector3 normal = hit-center;
+            normal = normal.sqrMagnitude > 1e-8f ? normal.normalized : fallback.normalized;
+            if (normal.sqrMagnitude < .5f) normal = Vector3.forward;
+            Vector3 surface = center+normal*radius;
+            Vector3 remaining = desired-surface;
+            return desired-normal*Mathf.Min(0,Vector3.Dot(remaining,normal));
+        }
+
         // Clearance is measured perpendicular to the axis of a bone capsule.
         // For the opponent retain the near surface even when one sample jumps
         // completely through the volume. A grazing trajectory keeps its tangent.

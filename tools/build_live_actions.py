@@ -33,6 +33,7 @@ def bake(name, side, points, rotations, begin, active, end, recovery, source, of
     arm_or_leg = points[start : stop + 1, base : joint + 1]
     lengths = np.linalg.norm(np.diff(arm_or_leg, axis=1), axis=2).sum(axis=1)
     reach = np.linalg.norm(arm_or_leg[:, 2] - arm_or_leg[:, 0], axis=1) / lengths
+    ray = (arm_or_leg[:, 2] - arm_or_leg[:, 0]) / lengths[:, None]
     duration = (stop - start) / FPS
     return {
         "move": name,
@@ -45,9 +46,32 @@ def bake(name, side, points, rotations, begin, active, end, recovery, source, of
         "duration": duration,
         "playSeconds": min(duration, 1.0 if "Kick" in name else 0.64),
         "reach": reach.round(5).tolist(),
+        "speed": np.linalg.norm(np.gradient(ray, axis=0) * FPS, axis=1).round(4).tolist(),
         "frames": export_animation(
             {"frames": frames, "fps": FPS, "target_rest": rest_pose(), "name": source}
         )["frames"],
+    }
+
+
+def gait_profile(source, strides):
+    """Resample measured ankle advance and clearance between successive planted positions."""
+    points = np.asarray(json.loads((ROOT / f"data/samples/{source}.json").read_text())["points"])
+    progress, clearance = [], []
+    for ankle, begin, end in strides:
+        p = points[begin : end + 1, ankle]
+        travel = p[-1] - p[0]
+        travel[1] = 0
+        length = np.linalg.norm(travel)
+        phase = np.linspace(0, 1, len(p))
+        grid = np.linspace(0, 1, 25)
+        advance = np.maximum.accumulate(((p - p[0]) @ travel / length**2).clip(0, 1))
+        height = p[:, 1] - np.interp(phase, (0, 1), p[[0, -1], 1])
+        progress.append(np.interp(grid, phase, advance))
+        clearance.append(np.interp(grid, phase, np.maximum(height, 0) / length))
+    return {
+        "source": source,
+        "progress": np.mean(progress, axis=0).round(5).tolist(),
+        "clearance": np.mean(clearance, axis=0).round(5).tolist(),
     }
 
 
@@ -98,10 +122,25 @@ def main():
                 0,
             )
         )
+    # A more extended starting arm than the compact boxing examples. Replay
+    # selects the take using the incoming wrist reach and speed.
+    p, q = normalized_clip("cmu_lunge_punch")
+    for side, peak in enumerate((4.40, 2.53)):
+        clips.append(
+            bake(
+                "Straight", side, p, q, peak - 0.37, peak - 0.07, peak + 0.08,
+                peak + 0.34, "CMU 135_09", 0,
+            )
+        )
     # Avoid noise in diffs while retaining ample precision for local rotations.
     payload = {
         "version": "dollfight-live-actions-1",
         "clips": clips,
+        "gaits": [
+            gait_profile("cmu_walk", [(13, 29, 52), (17, 49, 72)]),
+            gait_profile("cmu_backwalk", [(13, 266, 291), (17, 239, 255)]),
+            gait_profile("cmu_strafe", [(13, 10, 26), (17, 28, 42)]),
+        ],
     }
     for clip in clips:
         for frame in clip["frames"]:

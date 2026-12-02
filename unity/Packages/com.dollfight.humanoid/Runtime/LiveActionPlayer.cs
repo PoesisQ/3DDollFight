@@ -12,8 +12,14 @@ namespace DollFight
             public string move;
             public int side;
             public float activeStart, activeEnd, duration, playSeconds;
-            public float[] reach;
+            public float[] reach, speed;
             public MotionFrame[] frames;
+        }
+
+        [Serializable]
+        sealed class Gait
+        {
+            public float[] progress, clearance;
         }
 
         [Serializable]
@@ -21,6 +27,7 @@ namespace DollFight
         {
             public string version;
             public Clip[] clips;
+            public Gait[] gaits;
         }
 
         static Library library;
@@ -36,6 +43,35 @@ namespace DollFight
         public float SourceReach { get; private set; }
         public string Name { get; private set; }
         float EndTime => started + clip.playSeconds - leadIn;
+        float ContactEnd => started + clip.playSeconds * clip.activeEnd / clip.duration - leadIn;
+
+        public static int GaitDirection(Vector3 travel, Vector3 forward)
+        {
+            float heading = Vector3.Dot(travel.normalized, forward.normalized);
+            return Mathf.Abs(heading) < .56f ? 2 : heading < 0 ? 1 : 0;
+        }
+
+        public static Vector2 GaitSample(int direction, float phase)
+        {
+            float t = Mathf.Clamp01(phase);
+            if (library?.gaits == null || (uint)direction >= library.gaits.Length)
+                return new Vector2(t*t*(3-2*t), .10f*Mathf.Pow(Mathf.Sin(Mathf.PI*t),2));
+            var gait = library.gaits[direction];
+            return new Vector2(Curve(gait.progress,t), Mathf.Max(0, Curve(gait.clearance,t)));
+        }
+
+        static float Curve(float[] samples, float phase)
+        {
+            float index = phase*(samples.Length-1);
+            int a = Mathf.Min((int)index, samples.Length-2), b = a+1;
+            float t = index-a, d = samples[b]-samples[a];
+            float m0 = a == 0 ? 0 : Tangent(samples[a]-samples[a-1],d);
+            float m1 = b == samples.Length-1 ? 0 : Tangent(d,samples[b+1]-samples[b]);
+            return Mathf.LerpUnclamped(samples[a], samples[b], t*t*(3-2*t))
+                + t*(1-t)*((1-t)*m0-t*m1);
+        }
+
+        static float Tangent(float a, float b) => a*b <= 0 ? 0 : 2*a*b/(a+b);
 
         public static void Prepare()
         {
@@ -54,6 +90,11 @@ namespace DollFight
                     if (frame == null || frame.rotations == null || frame.rotations.Length != 19)
                         throw new InvalidDataException("Invalid live action skeleton");
             }
+            if (bank.gaits != null)
+                foreach (var gait in bank.gaits)
+                    if (gait?.progress == null || gait.progress.Length < 3 ||
+                        gait.clearance?.Length != gait.progress.Length)
+                        throw new InvalidDataException("Invalid live gait curve");
             library = bank;
         }
 
@@ -66,23 +107,38 @@ namespace DollFight
             Name = null;
         }
 
-        public bool Trigger(LiveMove move, int side, float now, float reach = -1)
+        public bool Trigger(LiveMove move, int side, float now, float reach = -1, float speed = -1)
         {
             if (move == LiveMove.None || library == null) return false;
             string id = move.ToString();
+            Clip best = null;
+            float lowest = float.PositiveInfinity;
             foreach (var candidate in library.clips)
             {
                 if (candidate.move != id || candidate.side != side) continue;
-                if (clip == null || now >= EndTime) { Start(candidate, now, reach); return true; }
-                if (now - started + leadIn > clip.playSeconds * .66f)
+                float cost = 0;
+                if (reach >= 0 && candidate.reach?.Length > 2)
                 {
-                    buffered = candidate;
-                    bufferedReach = reach;
-                    bufferUntil = now + .22f;
+                    float time = MatchLead(candidate.reach,reach,candidate.activeStart,candidate.duration,candidate.playSeconds);
+                    int index = Mathf.RoundToInt(time/candidate.playSeconds*(candidate.reach.Length-1));
+                    cost = Mathf.Abs(candidate.reach[index]-reach);
+                    if (speed >= 0 && candidate.speed?.Length == candidate.reach.Length)
+                        cost += .038f*Mathf.Abs(candidate.speed[index]-speed);
                 }
-                break;
+                if (cost < lowest) { best = candidate; lowest = cost; }
             }
-            return false;
+            if (best == null) return false;
+            if (clip == null || now >= EndTime) { Start(best, now, reach); return true; }
+            // Each confirmed hand keeps its contact window. A following hand
+            // may enter during recovery, including a rapid alternating phrase.
+            float allow = IsKick ? EndTime : ContactEnd + .045f;
+            if (now >= allow) { Start(best, now, reach); return true; }
+            if (allow - now > .22f || buffered != null || (clip.side == side && now < ContactEnd))
+                return false;
+            buffered = best;
+            bufferedReach = reach;
+            bufferUntil = now + .24f;
+            return true;
         }
 
         public static float MatchLead(float[] reach, float measured, float active, float duration, float play)
@@ -138,10 +194,13 @@ namespace DollFight
             ActiveWindow = false;
             Weight = Extension = SourceReach = 0;
             if (clip == null) return;
-            if (now >= EndTime)
+            if (buffered != null && now > bufferUntil) buffered = null;
+            if (buffered != null && now >= (IsKick ? EndTime : ContactEnd + .045f))
+                Start(buffered, now, bufferedReach);
+            else if (now >= EndTime)
             {
-                if (buffered != null && now <= bufferUntil) Start(buffered, now, bufferedReach);
-                else { Reset(); return; }
+                Reset();
+                return;
             }
             float elapsed = now - started;
             float phase = SourcePhase((elapsed + leadIn) / clip.playSeconds,

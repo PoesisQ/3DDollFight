@@ -1723,6 +1723,8 @@ namespace AstraUnity
             foreach (var hand in frame.hands)
             {
                 if (live && (hand.stale || hand.confidence < .5f)) continue;
+                if (live && !movePlayer.IsKick && movePlayer.Side == (hand.IsLeft ? 0 : 1) &&
+                    movePlayer.Weight > .42f) continue; // the committed fist releases through PoseLiveHands
                 if (hand.HasSkeleton)
                 {
                     for (int i = 0; i < HandEntry.JointCount; i++)
