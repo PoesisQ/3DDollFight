@@ -33,6 +33,53 @@ namespace DollFight
         }
     }
 
+    // Stabilize the displayed shoulder-relative wrist after the arm and torso solvers.
+    // The recognizer still receives the original timing and the committed strike owns its reach.
+    public sealed class LiveHandRest
+    {
+        Vector3 reference, position, velocity;
+        long stamp = -1, began;
+        float seenAt;
+        bool quiet, ready;
+
+        public void Reset() { stamp = -1; quiet = ready = false; }
+
+        public void Observe(Vector3 shoulderRay, long captured, float now)
+        {
+            if (stamp == captured) return;
+            long interval = captured - stamp;
+            if (stamp < 0 || interval <= 0 || interval > 190 ||
+                Vector3.Distance(shoulderRay, reference) > (quiet ? .044f : .034f))
+            {
+                began = captured;
+                reference = shoulderRay;
+                quiet = false;
+            }
+            else if (captured - began >= 105) quiet = true;
+            stamp = captured;
+            seenAt = now;
+        }
+
+        public Vector3 Sample(Vector3 target, float now, float dt, bool striking)
+        {
+            if (!ready || striking)
+            {
+                ready = true;
+                position = target;
+                velocity = Vector3.zero;
+            }
+            else if (dt > 0)
+            {
+                bool current = stamp >= 0 && now - seenAt < .22f;
+                bool resting = current && quiet;
+                float response = resting ? .13f : current ? .042f : .070f;
+                position = Vector3.SmoothDamp(position, target, ref velocity, response,
+                    resting ? .36f : 4.5f, dt);
+            }
+            return position;
+        }
+    }
+
     // A visible shoe can travel while its partner stays on the same patch. Anchor in
     // arena coordinates only after the projected sole has actually settled there.
     public sealed class LiveObservedFoot

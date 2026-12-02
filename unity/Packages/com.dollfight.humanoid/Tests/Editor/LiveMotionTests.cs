@@ -595,6 +595,31 @@ namespace DollFight.Tests
         }
 
         [Test]
+        public void RestingWristNeedsDistinctExposuresAndImmediatelyStartsReleasingForAPunch()
+        {
+            var hand = new LiveHandRest();
+            Vector3 pose = new Vector3(.08f, .17f, .23f), badDepth = pose + .27f * Vector3.forward;
+            hand.Sample(pose, 0, Sample, false);
+            for (int n = 0; n < 7; ++n)
+            {
+                hand.Observe(pose, 1, n * Sample);
+                hand.Sample(badDepth, n * Sample, Sample, false);
+            }
+            Assert.That(Vector3.Distance(hand.Sample(badDepth, .24f, Sample, false), badDepth), Is.LessThan(.01f));
+            hand.Reset();
+            for (int n = 1; n < 12; ++n)
+            {
+                hand.Observe(pose, n * 33, n * Sample);
+                hand.Sample(pose, n * Sample, Sample, false);
+            }
+            Assert.That(Vector3.Distance(hand.Sample(badDepth, .40f, Sample, false), pose), Is.LessThan(.012f));
+            Assert.That(hand.Sample(badDepth, .43f, Sample, true), Is.EqualTo(badDepth));
+            hand.Observe(badDepth, 465, .47f);
+            hand.Sample(pose, .47f, Sample, false);
+            Assert.That(Vector3.Distance(hand.Sample(pose, .50f, Sample, false), badDepth), Is.GreaterThan(.08f));
+        }
+
+        [Test]
         public void StationaryShoeToleratesSlowAnklePixelDriftButReleasesOnARealStep()
         {
             var pin = new LiveSolePin();

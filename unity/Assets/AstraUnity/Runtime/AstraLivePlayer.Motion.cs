@@ -110,6 +110,7 @@ namespace AstraUnity
         readonly LiveMove[] pendingPunch = new LiveMove[2], opticalSweep = new LiveMove[2];
         readonly float[] pendingAt = new float[2];
         readonly LiveAimTarget[] armTargets = { new LiveAimTarget(), new LiveAimTarget() };
+        readonly LiveHandRest[] restingHands = { new LiveHandRest(), new LiveHandRest() };
         readonly LiveHandJoin[] armJoins = { new LiveHandJoin(), new LiveHandJoin() };
         readonly Vector3[] strokePoint = new Vector3[2];
         readonly float[] sampledReach = new float[2], lastArmAction = { -100, -100 };
@@ -147,7 +148,7 @@ namespace AstraUnity
             for (int s = 0; s < 2; s++)
             {
                 armIntent[s].Reset(); legIntent[s].Reset(); colourReach[s].Reset();
-                strokes[s].Reset(); armTargets[s].Reset(); armJoins[s].Reset(); opticalPunch[s].Reset();
+                strokes[s].Reset(); armTargets[s].Reset(); armJoins[s].Reset(); restingHands[s].Reset(); opticalPunch[s].Reset();
                 pendingPunch[s] = LiveMove.None;
                 soleWitness[s].Reset();
                 supports[s].travel.Reset();
@@ -218,7 +219,7 @@ namespace AstraUnity
             for (int i = 0; i < 2; i++)
             {
                 colourReach[i].Reset();
-                strokes[i].Reset(); armTargets[i].Reset(); armJoins[i].Reset(); opticalPunch[i].Reset();
+                strokes[i].Reset(); armTargets[i].Reset(); armJoins[i].Reset(); restingHands[i].Reset(); opticalPunch[i].Reset();
                 pendingPunch[i] = LiveMove.None;
                 soleWitness[i].Reset();
                 lastArmAction[i] = -100;
@@ -679,6 +680,11 @@ namespace AstraUnity
             Vector3 oright = Measure(body,Shoulders[1],out _) + opticalRay[1]-origin;
             if (opticalArm[0] && opticalArm[1] && !armIdentity.ColourContinuous(ol,oright,dt))
                 opticalArm[0] = opticalArm[1] = false;
+            for (int side = 0; side < 2; ++side)
+            {
+                if (opticalArm[side] && colourPose.TryVector(side, 4 + side, .76f, out var measuredRay))
+                    restingHands[side].Observe(measuredRay, colourPose.capturedMs, now);
+            }
             armIdentity.Observe(wl,wr,core > 0 && lq==2 && rq==2,dt,ol,oright,opticalArm[0] && opticalArm[1]);
             var k0 = Measure(body, Knees[0], out int q0); var a0 = Measure(body, Ankles[0], out int q1);
             var k1 = Measure(body, Knees[1], out int q2); var a1 = Measure(body, Ankles[1], out int q3);
@@ -1334,6 +1340,12 @@ namespace AstraUnity
             for (int side = 0; side < 2; ++side)
             {
                 int wrist = 7 + side * 3, forearm = wrist - 1;
+                Transform shoulder = bones[forearm - 1];
+                Vector3 target = Quaternion.Inverse(liveFacing) * (bones[wrist].position - shoulder.position);
+                Vector3 displayed = restingHands[side].Sample(target, now, dt, !movePlayer.IsKick && movePlayer.Side == side);
+                if ((displayed - target).sqrMagnitude > .00000025f)
+                    HumanoidLimbIK.Solve(shoulder, bones[forearm], bones[wrist], shoulder.position + liveFacing * displayed,
+                        bones[forearm].position - shoulder.position);
                 Vector3 ray = bones[wrist].position - bones[forearm].position;
                 Quaternion frame = forearms[side].Step(ray, forearmAxes[side], BodyFacing * bindRotations[forearm], dt);
                 bones[forearm].rotation = frame;
