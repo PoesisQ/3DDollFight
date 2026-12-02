@@ -229,7 +229,7 @@ def foundation_check(frames=None, session="foundation"):
     return packets
 
 
-def motion_quality_check():
+def motion_quality_check(*, hand_shapes=False):
     """Replay an uninterrupted three-beat phrase, walking, and a noisy stationary pose."""
     boxing, _ = normalized_clip("cmu_boxing")
     walk, _ = normalized_clip("cmu_walk")
@@ -281,6 +281,31 @@ def motion_quality_check():
                         motion[4 if j == 16 else 7] += offset
             packet = body_packet("motion-quality", n, motion, hidden, True)
             packet["jointSides"] = "anatomical"
+            if hand_shapes:
+                # P1 opens both palms for the first phrase, P2 closes them. Before
+                # the second phrase both open and then lose optical hand tracking.
+                open_palm = slot == 0 or t >= 6.5
+                entries = [
+                    {
+                        "side": side,
+                        "confidence": 0.95,
+                        "curls": [0.12 if open_palm else 0.82] * 15,
+                        "gesture": "open" if open_palm else "fist",
+                    }
+                    for side in ("Left", "Right")
+                ]
+                if t >= 7.4:
+                    for entry in entries:
+                        entry["held" if slot == 0 else "stale"] = True
+                hands = {
+                    "version": 1,
+                    "session": "hand-shapes",
+                    "jointSides": "anatomical",
+                    "sequence": n,
+                    "timestampMs": packet["timestampMs"],
+                    "hands": entries,
+                }
+                packets.append((t, 7011 + slot * 10, json.dumps(hands).encode()))
             packets.append((t, 7001 + slot, json.dumps(packet, separators=(",", ":")).encode()))
     return sorted(packets, key=lambda e: e[0])
 
@@ -387,6 +412,9 @@ def main():
         "--motion-check", action="store_true", help="24 s CMU sequence, elbow loss, gait and noise"
     )
     mode.add_argument(
+        "--hand-check", action="store_true", help="Same CMU phrase with open, closed and held hands"
+    )
+    mode.add_argument(
         "--foundation-check",
         action="store_true",
         help="24 s crouch, supported lifts and a measured step-turn",
@@ -408,8 +436,8 @@ def main():
         packets = foundation_check(ground_frames(), "ground-contact")
     elif args.foundation_check:
         packets = foundation_check()
-    elif args.motion_check:
-        packets = motion_quality_check()
+    elif args.motion_check or args.hand_check:
+        packets = motion_quality_check(hand_shapes=args.hand_check)
     elif args.step_check:
         packets = compound_check()
     else:

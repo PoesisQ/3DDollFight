@@ -79,6 +79,7 @@ namespace DollFight
         public Vrm10Instance Instance => instance;
         public Transform ModelRoot => modelRoot;
         public Transform[] Bones => bones;
+        public Transform Clavicle(int side) => clavicles[side];
         /// <summary>
         /// The measured shoe surface, or null when the loader did not build one
         /// (.vrm bodies). Whoever poses the skeleton outside this component needs
@@ -98,6 +99,7 @@ namespace DollFight
         MotionClip clip;
         Transform modelRoot;
         Transform[] bones;
+        readonly Transform[] clavicles = new Transform[2];
         Quaternion[] bindWorld;
         Vrm10Instance instance;
         CancellationTokenSource cancellation;
@@ -253,6 +255,16 @@ namespace DollFight
                 bones[i] = animator.GetBoneTransform(BoneOrder[i]);
                 if (bones[i] == null) throw new ArgumentException("Missing mapped bone: " + BoneOrder[i]);
                 bindWorld[i] = Quaternion.Inverse(modelRoot.rotation) * bones[i].rotation;
+            }
+            for (int side = 0; side < 2; side++)
+            {
+                var clavicle = BodyOrNamed(animator, side == 0 ? HumanBodyBones.LeftShoulder : HumanBodyBones.RightShoulder,
+                    side == 0 ? "LeftShoulder" : "RightShoulder");
+                Transform arm = bones[5 + 3 * side];
+                if (clavicle != null && clavicle != arm && clavicle != bones[2] &&
+                    clavicle.IsChildOf(bones[2]) && arm.IsChildOf(clavicle))
+                    clavicles[side] = clavicle;
+                else clavicles[side] = null;
             }
             bindHipHeight = transform.InverseTransformPoint(bones[0].position).y;
             float targetLeg = (Vector3.Distance(bones[11].position, bones[12].position) +

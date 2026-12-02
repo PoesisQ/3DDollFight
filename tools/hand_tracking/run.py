@@ -1380,7 +1380,7 @@ def main() -> int:
             # it is given up on anyway.
             for side, (entry, stamp) in held.items():
                 if side not in seen and now - stamp <= HAND_HOLD:
-                    entries.append({**entry, "stale": True})
+                    entries.append({**entry, "stale": True, "held": True})
                     # Marked, because a re-sent pose is the one frame where the
                     # packet and the picture disagree on purpose.
                     trace_hand(

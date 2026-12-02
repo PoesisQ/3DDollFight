@@ -178,20 +178,39 @@ namespace DollFight
         }
     }
 
+    // A recently seen open palm vetoes that hand's punch. Once it disappears,
+    // the shoulder/elbow/wrist trajectory can again supply independent evidence.
+    public sealed class LivePalmEvidence
+    {
+        float lastObserved = float.NegativeInfinity;
+        bool open;
+
+        public void Reset() { lastObserved = float.NegativeInfinity; open = false; }
+        public bool OpenAt(float now) => open && now - lastObserved <= .24f;
+        public void Observe(float grip, float observedAt)
+        {
+            if (!float.IsFinite(grip) || grip < 0 || grip > 1 || observedAt <= lastObserved) return;
+            open = grip <= .35f || (OpenAt(observedAt) && grip <= .48f);
+            lastObserved = observedAt;
+        }
+    }
+
     // RGB torso twist and elbow travel corroborate a sweeping arm when a
     // camera-facing fist obscures its own wrist. Each exposure contributes once.
     public sealed class LiveOpticalPunch
     {
-        long last = -1, wideAt, firedAt, revealAt;
+        long last = -1, wideAt, firedAt, revealAt, lowSample, lowSwing;
         int samples, revealVotes;
         float outer, elbowStart, turnStart;
         float revealWrist, revealElbow, revealTurn;
         readonly Vector3[] window = new Vector3[5];
         readonly long[] stamps = new long[5];
         public bool Corroborates { get; private set; } = true;
+        public bool RisingFromRest => last >= 0 && last - lowSwing < 500;
         public void Reset()
         {
-            last = -1; wideAt = firedAt = revealAt = -10000; samples = revealVotes = 0; Corroborates = true;
+            last = -1; wideAt = firedAt = revealAt = lowSample = lowSwing = -10000;
+            samples = revealVotes = 0; Corroborates = true;
         }
 
         public LiveMove Observe(Vector3 wrist, Vector3 elbow, float turn, float confidence, long stamp,
@@ -200,6 +219,18 @@ namespace DollFight
             if (stamp == last) return LiveMove.None;
             if (last < 0 || stamp <= last || stamp-last > 200) Reset();
             last = stamp;
+            if (confidence >= .70f && elbowConfidence >= .60f)
+            {
+                // A low hanging arm sweeping back up across the body can look like
+                // a hook, especially in the weight transfer preceding a leg lift.
+                if (wrist.y < -.70f && wrist.magnitude > .82f)
+                {
+                    if (stamp - lowSample <= 170) lowSwing = stamp;
+                    lowSample = stamp;
+                }
+                else if (wrist.magnitude < .69f && wrist.y > -.56f && wrist.z > .04f)
+                    lowSample = lowSwing = -10000;
+            }
             // After a turn uncovers an arm, its earliest elbow is uncertain.
             // Retain that exposure as a candidate. Two further exposures must
             // agree on travel, with a visible finishing elbow and shoulder turn.

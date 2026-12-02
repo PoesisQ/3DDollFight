@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Collections.Generic;
 using DollFight;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace AstraUnity
 {
@@ -545,7 +546,7 @@ namespace AstraUnity
         void StartPreviewSlot(int slot)
         {
             var python = PipelinePython();
-            var root = Path.GetFullPath(Path.Combine(Application.dataPath, "../.."));
+            var root = ProjectRoot();
             var script = Path.Combine(root, "tools", "hand_tracking", "run.py");
             if (!File.Exists(python))
             {
@@ -721,7 +722,7 @@ namespace AstraUnity
         /// <summary>Path of the interpreter that runs <c>run.py</c>.</summary>
         string PipelinePython()
         {
-            var root = Path.GetFullPath(Path.Combine(Application.dataPath, "../.."));
+            var root = ProjectRoot();
             return Path.Combine(root, "tools", "hand_tracking", ".venv", "Scripts", "python.exe");
         }
 
@@ -751,7 +752,7 @@ namespace AstraUnity
                     : "双摄发送程序未能启动";
                 return;
             }
-            var root = Path.GetFullPath(Path.Combine(Application.dataPath, "../.."));
+            var root = ProjectRoot();
             var folder = Path.Combine(root, "tools", "hand_tracking");
             var python = PipelinePython();
             var script = Path.Combine(folder, "run.py");
@@ -935,8 +936,31 @@ namespace AstraUnity
         /// <summary>Path of the sender this project builds.</summary>
         static string BridgePath()
         {
-            var root = Path.GetFullPath(Path.Combine(Application.dataPath, "../.."));
+            var root = ProjectRoot();
             return Path.Combine(root, "integrations/astra-unity-bridge/build/bin/Release/AstraUnityBridge.exe");
+        }
+
+        static string ProjectRoot()
+        {
+            for (var dir = new DirectoryInfo(Application.dataPath); dir != null; dir = dir.Parent)
+                if (File.Exists(Path.Combine(dir.FullName, "tools", "hand_tracking", "run.py"))) return dir.FullName;
+            return Path.GetFullPath(Path.Combine(Application.dataPath, "../.."));
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+        static void StartRequestedCameras()
+        {
+            var args = Environment.GetCommandLineArgs();
+            bool single = Array.IndexOf(args, "-dollfightSingleCamera") >= 0;
+            bool dual = Array.IndexOf(args, "-dollfightDualCamera") >= 0;
+            if ((!single && !dual) || Array.IndexOf(args, "-dollfightReplay") >= 0 ||
+                FindFirstObjectByType<AstraLivePlayer>() != null) return;
+            foreach (string option in args)
+                if (option is "-dollfightRecordReview" or "-dollfightPresentationReview" or "-dollfightCapture" or
+                    "-dollfightBenchmark" or "-dollfightGeometryAudit" or "-dollfightSelectionReview" or "-dollfightStagePreview") return;
+            var bootstrap = FindFirstObjectByType<DollFightDemo>();
+            if (bootstrap != null) bootstrap.enabled = false;
+            SceneManager.LoadScene(single ? "SingleCameraGame" : "DualCameraGame");
         }
 
         /// <summary>True when something is listening on the bridge's colour port.</summary>
@@ -979,6 +1003,8 @@ namespace AstraUnity
             if (survivor != null && survivor != this && survivor.isActiveAndEnabled)
             { enabled = false; Destroy(gameObject); return; }
             live[Slot] = this;
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-dollfightExternalSensors") >= 0)
+                autoStartPipeline = false;
             if (receiver == null) receiver = GetComponent<AstraSkeletonReceiver>();
             if (handReceiver == null) handReceiver = GetComponent<AstraHandReceiver>();
             // Dual mode used to skip this because its bridge had no colour feed

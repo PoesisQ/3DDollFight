@@ -231,6 +231,17 @@ namespace DollFight
 
     public static class LiveAnatomy
     {
+        // Share arm elevation and forward reach with the shoulder girdle, in the rib cage's bind frame.
+        public static Quaternion ClavicleSwing(Vector3 arm, Vector3 outward, Vector3 forward)
+        {
+            arm.Normalize();
+            float elevation = Mathf.Asin(Mathf.Clamp(arm.y, -1, 1)) * Mathf.Rad2Deg;
+            float reach = Mathf.Asin(Mathf.Clamp(Vector3.Dot(arm, forward), -1, 1)) * Mathf.Rad2Deg;
+            var lift = Quaternion.AngleAxis(Mathf.Clamp(.25f * elevation, -10f, 25f), Vector3.Cross(outward, Vector3.up));
+            var advance = Quaternion.AngleAxis(Mathf.Clamp(.25f * reach, 0, 15f), Vector3.Cross(outward, forward));
+            return advance * lift;
+        }
+
         public static float Heading(float previous, float measured, bool valid, float partner,
             bool partnerValid, float rate, float dt)
         {

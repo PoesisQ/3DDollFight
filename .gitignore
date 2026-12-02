@@ -130,6 +130,7 @@ tools/gemini_tracking/__pycache__/
 !integrations/astra-unity-bridge/build/**
 !outputs/
 !outputs/**
+/outputs/arcade-select/
 !unity/Assets/StreamingAssets/DollFight/
 !unity/Assets/StreamingAssets/DollFight/**
 !unity/Assets/StreamingAssets/DollFight.meta

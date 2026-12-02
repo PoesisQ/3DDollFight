@@ -36,7 +36,9 @@ namespace AstraUnity
         /// <summary>Wrist position in sensor millimetres: x right, y up, z into the scene.</summary>
         public float[] wrist;
         // Optional v4 fields. Legacy senders continue to use the original wrist.
-        public bool estimatedDepth, stale;
+        public bool estimatedDepth, stale, held;
+        // The two camera senders use different v4 names for a repeated observation.
+        public bool Repeated => stale || held;
         public float[] palmSpan;
 
         public bool IsLeft { get { return side == "Left"; } }

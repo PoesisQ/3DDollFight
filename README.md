@@ -4,6 +4,8 @@
 
 3D 视觉课程的双人体感格斗项目。我们负责骨骼处理与动作识别，以及 VRM 皮套与全身动作映射。**DollFight Unity v0.10** 接入原生引擎，**Motion Lab v0.9** 保留为浏览器算法实验与对照入口。
 
+**双摄试玩**　有本机 Windows 构建时，双击写实版的 `Play-DualCamera.cmd`，或在组员原版快照里双击 `Play-DollFight-Unity.cmd`。选择地下竞技场，退出游戏后再切换版本。2 分 17 秒的录像先并排比较肩、手和脚，再播放写实版完整现场输入。[组员原版 87992b4](https://github.com/PoesisQ/3DDollFight/tree/snapshot/dual-camera-87992b4) · [Unity 对照录像](data/avatars/experiments/dollfight-branch-comparison.mp4) · [测量和回放方法](docs/live-motion-validation.md)
+
 **Unity 动作对照**　先看同一段真人动捕里的蹬地前跳、前走和倒走，再看两款皮套重放同一人的两次侧向抬腿。开头约 17 秒并排播放前后两版，后面是 117.7 秒原速现场输入。 [观看支撑脚、起跳与落地](data/avatars/experiments/dollfight-ground-contact.mp4) · [测量与复现](docs/live-motion-validation.md) · [上一版腕部与下肢对照](data/avatars/experiments/dollfight-anatomy.mp4)
 
 Unity 现有街机美术升级：工业擂台、角色补光与接触阴影、面部头像、双色斜切 HUD、分段防守槽、开场/KO 演出及重赛界面；普通场地与教堂共用新版 UI，新增材质、字体和接触音效均本地加载。实现与素材来源见[对战画面说明](docs/combat-presentation.md)。

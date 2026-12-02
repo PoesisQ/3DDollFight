@@ -1,5 +1,27 @@
 # 双 Astra 实时动作与动捕衔接
 
+## 双摄像头新与写实版的同输入对照
+
+组员原版按 35 秒一局、三局两胜运行。追踪到的手势可以触发直拳、拨挡或推掌，随后由双方的身体位置和动作时序决定命中。双路回放里，两次近身直拳让对手从 100 HP 降到 84 HP。斗气是可选规则，默认关闭。两版分别驱动角色位移和胜负，且使用同名但定义不同的 `LiveMove`。这次单独接入了组员的肩部绑定和手型判断思路，写实版继续使用原有的支撑脚和动捕招式衔接。[组员原始提交](https://github.com/PoesisQ/3DDollFight/commit/87992b477f13b8e1ef4a38789934beb0bafd5554) · [原版骨骼映射](https://github.com/PoesisQ/3DDollFight/blob/87992b477f13b8e1ef4a38789934beb0bafd5554/unity/Assets/AstraUnity/Runtime/AstraBodyRetarget.cs) · [原版近身判定](https://github.com/PoesisQ/3DDollFight/blob/87992b477f13b8e1ef4a38789934beb0bafd5554/unity/Packages/com.dollfight.humanoid/Runtime/LiveCombatGeometry.cs)
+
+| 同一段输入，按角色成品骨骼或游戏事件测量 | 结果 |
+| --- | --- |
+| 三连拳期间，每侧肩窝相对胸口的任意两帧之间的最大位移 | 写实旧版 `8c4c840` 两款皮套四侧均约 0 cm。组员版为 2.57–2.75 cm，新写实版为 1.96–2.33 cm。 |
+| 两遍三连拳，第二遍遮挡双肘约一秒 | 单用身体骨架，新写实版两款角色各识别 6/6。步行、静立对照均无出拳事件。 |
+| 保持相同手臂轨迹，改变传入手型 | 第一遍金发张掌触发 0/3，紫衣握拳触发 3/3。第二遍两路都只重发遮挡前的旧手型，均从身体轨迹恢复到 3/3。 |
+| 金发前走时，两只鞋底同时高于地面 2.5 cm 的帧数 | 同一段 2.55 秒、77 帧中，组员版 8/77，新写实版 0/77。这个指标衡量腾空，水平滑步另见下节。 |
+
+肩部在动作伸展时分担部分上臂的抬起和前伸，手腕保留已经求出的方向。新近观察到的张掌能抑制同侧拳击，手型丢失 0.24 秒后交回身体轨迹判读。接收端兼容两版表示旧观测的 `stale` 和 `held`。原现场录像 96.08 秒，金发以前会把侧踹前保持平衡的摆臂认成右摆拳。这次该处的摆拳误报消失，约 96 秒和 101 秒的两次右侧踹两款角色均被识别。两台摄像头拍的是同一人，双人实战的端到端延迟、贴身时的角色穿插和遮挡后的膝姿仍待现场检验。
+
+录像前约 19 秒依次并排展示肩部、遮肘三连拳、组员版与写实版的近身交锋以及侧踹前的摆臂，随后完整播放 117.7 秒原速现场输入。[观看两版 Unity 对照](../data/avatars/experiments/dollfight-branch-comparison.mp4)
+
+两版均已构建并用正式双路 UDP 输入验证，P1、P2 都收到身体和手部数据并完成标定。用硬件试玩时，先退出上一版，再进入地下竞技场。组员原版快照用 `Play-DollFight-Unity.cmd`，本分支用 `Play-DualCamera.cmd`。要在写实版复测上表，从仓库根目录运行 `.\Play-DualCamera.cmd -dollfightExternalSensors -dollfightSkipSelection`，再运行下列命令之一。每次复测重新进入对战。Unity EditMode 测试组员原版通过 146/146，写实版通过 127/127。
+
+```powershell
+uv run --locked python tools/replay_motion_review.py --motion-check
+uv run --locked python tools/replay_motion_review.py --hand-check
+```
+
 ## 让支撑脚带动身体
 
 [观看 2 分 15 秒的原生 Unity 新旧对照](../data/avatars/experiments/dollfight-ground-contact.mp4)。前约 17 秒依次是向前跳、前走、倒走和现场录像的两次侧向抬腿，后面保留 117.7 秒原速回放。前后版本使用相同输入和皮套，上一版为 `69dd026`。现场两台 Astra 拍的是同一人，每台相机独立驱动一个角色。原始真人画面保留在本地。

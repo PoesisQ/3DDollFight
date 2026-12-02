@@ -45,6 +45,7 @@ namespace AstraUnity
         readonly LiveStrikeIntent[] armIntent = { new LiveStrikeIntent(), new LiveStrikeIntent() };
         readonly LiveStrikeIntent[] legIntent = { new LiveStrikeIntent(), new LiveStrikeIntent() };
         readonly LivePalmDepth[] palmDepth = { new LivePalmDepth(), new LivePalmDepth() };
+        readonly LivePalmEvidence[] palmEvidence = { new LivePalmEvidence(), new LivePalmEvidence() };
         readonly long[] handSequence = { -1, -1 };
         readonly string[] handSession = new string[2];
         readonly Vector3[] handSensor = new Vector3[2];
@@ -54,6 +55,7 @@ namespace AstraUnity
         readonly LiveOpticalTakeoff opticalFlight = new LiveOpticalTakeoff();
         readonly Vector3[] rememberedElbow = new Vector3[2], lastAim = new Vector3[2];
         readonly LiveForearmFrame[] forearms = { new LiveForearmFrame(), new LiveForearmFrame() };
+        readonly Quaternion[] clavicleRest = new Quaternion[2], heldClavicles = new Quaternion[2];
         readonly Vector3[] forearmAxes = new Vector3[2];
         readonly float[] wristRoll = new float[2];
         float lastHandPoseAt, colourPoseUntil, restAnkleDifference, shoeSupportDrop;
@@ -129,6 +131,8 @@ namespace AstraUnity
             var b = actor.Bones;
             heldRoot = b[0].position;
             for (int i = 0; i < heldRotations.Length; i++) heldRotations[i] = b[i].localRotation;
+            for (int side = 0; side < 2; side++)
+                if (actor.Clavicle(side) is Transform clavicle) heldClavicles[side] = clavicle.localRotation;
             hasRenderedPose = true;
         }
 
@@ -138,6 +142,9 @@ namespace AstraUnity
             b[0].position = Vector3.Lerp(heldRoot, b[0].position, liveWeight);
             for (int i = 0; i < heldRotations.Length; i++)
                 b[i].localRotation = Quaternion.Slerp(heldRotations[i], b[i].localRotation, liveWeight);
+            for (int side = 0; side < 2; side++)
+                if (actor.Clavicle(side) is Transform clavicle)
+                    clavicle.localRotation = Quaternion.Slerp(heldClavicles[side], clavicle.localRotation, liveWeight);
         }
 
         void HoldTracking()
@@ -236,7 +243,7 @@ namespace AstraUnity
                 lastArmAction[i] = -100;
                 armIntent[i].Reset();
                 legIntent[i].Reset();
-                palmDepth[i].Reset();
+                palmDepth[i].Reset(); palmEvidence[i].Reset();
                 handSequence[i] = -1;
                 handSession[i] = null;
                 aimReady[i] = false;
@@ -297,6 +304,7 @@ namespace AstraUnity
                 support.clearance = support.opticalWeight = 0;
                 support.solvedPole = Vector3.zero;
                 int forearm = 6 + side * 3;
+                if (actor.Clavicle(side) is Transform clavicle) clavicleRest[side] = clavicle.localRotation;
                 forearmAxes[side] = Quaternion.Inverse(bindRotations[forearm]) *
                     (bones[forearm + 1].position - bones[forearm].position).normalized;
                 modelLegLength += support.reach * .5f;
@@ -370,12 +378,19 @@ namespace AstraUnity
             var frame = handReceiver.LatestFrame;
             foreach (var hand in frame.hands)
             {
-                if (hand.IsLeft != (side == 0) || hand.confidence < .56f || hand.stale) continue;
-                if (!hand.HasWrist) continue;
+                if (hand.IsLeft != (side == 0) || hand.confidence < .56f || hand.Repeated) continue;
+                if (handSession[side] != frame.session) palmEvidence[side].Reset();
                 bool fresh = frame.sequence != handSequence[side] || frame.session != handSession[side];
                 handSequence[side] = frame.sequence;
                 handSession[side] = frame.session;
                 grip[side] = hand.Grip;
+                if (fresh && hand.confidence >= .70f)
+                {
+                    float shape = grip[side] >= 0 ? grip[side] :
+                        hand.gesture == "open" ? 0 : hand.gesture == "fist" ? 1 : -1;
+                    palmEvidence[side].Observe(shape, now - (float)handReceiver.AgeSeconds);
+                }
+                if (!hand.HasWrist) continue;
                 Vector3 sensor = fresh ? hand.Wrist : handSensor[side];
                 bool observed = !hand.estimatedDepth;
                 // If the body sender had only elbow or torso depth, the palm
@@ -568,6 +583,11 @@ namespace AstraUnity
                 else if (opticalCheck && pendingPunch[side] != LiveMove.None && intent == LiveMove.None)
                     intent = pendingPunch[side];
                 bool independent = opticalSweep[side] != LiveMove.None;
+                if (palmEvidence[side].OpenAt(now) ||
+                    (opticalCheck && opticalPunch[side].RisingFromRest && intent == LiveMove.Hook))
+                {
+                    intent = pendingPunch[side] = opticalSweep[side] = LiveMove.None;
+                }
                 armMove[side] = (strokes[side].Available || independent) && now-lastArmAction[side] > .29f
                     ? intent : LiveMove.None;
                 sampledReach[side] = relative.magnitude / sourceArmLength[side];
@@ -1242,10 +1262,27 @@ namespace AstraUnity
                 int layer = movePlayer.Side >= 0 ? movePlayer.Serial : 0;
                 Vector3 joined = liveFacing * armJoins[side].Apply(
                     Quaternion.Inverse(liveFacing) * targetRay, layer, now);
+                PoseClavicle(bones, side, dt);
                 if (movePlayer.Weight > 0 || (targetRay-joined).sqrMagnitude > .000001f)
                     HumanoidLimbIK.Solve(bones[arm],bones[arm+1],bones[arm+2],bones[arm].position+joined,pole);
             }
             if (game.CameraDuel == null) PoseLiveHands(bones, now);
+        }
+
+        void PoseClavicle(Transform[] bones, int side, float dt)
+        {
+            Transform clavicle = actor.Clavicle(side);
+            if (clavicle == null) return;
+            int arm = 5 + 3 * side;
+            Quaternion chest = bones[2].rotation * Quaternion.Inverse(bindRotations[2]);
+            Vector3 upper = Quaternion.Inverse(chest) * (bones[arm+1].position - bones[arm].position);
+            Quaternion swing = LiveAnatomy.ClavicleSwing(upper, side == 0 ? -modelRight : modelRight, modelDepth);
+            Quaternion parent = clavicle.parent.rotation;
+            Quaternion target = Quaternion.Inverse(parent) * chest * swing * Quaternion.Inverse(chest) * parent * clavicleRest[side];
+            // Move the shoulder socket while preserving the arm and wrist directions already solved by the clip/IK.
+            Quaternion solvedArm = bones[arm].rotation;
+            clavicle.localRotation = Quaternion.RotateTowards(clavicle.localRotation, target, 150f * dt);
+            bones[arm].rotation = solvedArm;
         }
 
         void MatchTorsoIncline(Transform[] bones, float now, float dt)
@@ -1401,7 +1438,7 @@ namespace AstraUnity
                 float closure = Mathf.Lerp(.21f, .80f, guarded);
                 if (packet?.hands != null)
                     foreach (var hand in packet.hands)
-                        if (hand.IsLeft == (side == 0) && !hand.stale && hand.confidence >= .78f && hand.Grip >= 0)
+                        if (hand.IsLeft == (side == 0) && !hand.Repeated && hand.confidence >= .78f && hand.Grip >= 0)
                             closure = Mathf.Clamp01(hand.Grip);
                 actor.EaseUnseenGrip(side, Mathf.Lerp(closure, .98f, active), dt);
             }

@@ -789,6 +789,48 @@ namespace DollFight.Tests
                 Quaternion.identity, Sample), Quaternion.identity), Is.LessThan(.1f));
         }
 
+        [TestCase(-1)]
+        [TestCase(1)]
+        public void ReachingMovesTheShoulderSocketForwardOnEitherSide(int side)
+        {
+            Vector3 outward = side * Vector3.right;
+            Quaternion rest = LiveAnatomy.ClavicleSwing(outward, outward, Vector3.forward);
+            Assert.That(Quaternion.Angle(Quaternion.identity, rest), Is.LessThan(.01f));
+            Quaternion reach = LiveAnatomy.ClavicleSwing(Vector3.forward, outward, Vector3.forward);
+            Vector3 socket = reach * outward;
+            Assert.That(Vector3.Dot(socket, Vector3.forward), Is.EqualTo(Mathf.Sin(15 * Mathf.Deg2Rad)).Within(.001f));
+            Assert.That(Vector3.Dot(socket, outward), Is.GreaterThan(.95f));
+        }
+
+        [Test]
+        public void OpenPalmVetoExpiresAndAClosedPalmReleasesItImmediately()
+        {
+            var hand = new LivePalmEvidence();
+            hand.Observe(.20f, 1); hand.Observe(.45f, 1.04f);
+            Assert.IsTrue(hand.OpenAt(1.23f));
+            hand.Observe(.9f, 1.02f);
+            Assert.IsTrue(hand.OpenAt(1.23f));
+            Assert.IsFalse(hand.OpenAt(1.30f));
+            hand.Observe(.25f, 2); hand.Observe(.78f, 2.04f);
+            Assert.IsFalse(hand.OpenAt(2.04f));
+        }
+
+        [Test]
+        public void RaisingALowArmNeedsANewPreparationBeforeItCanBeReadAsAHook()
+        {
+            var cue = new LiveOpticalPunch();
+            var low = new Vector3(.25f,-.86f,.12f);
+            cue.Observe(low, .5f*low, 0, .9f, 1000);
+            cue.Observe(low, .5f*low, 0, .9f, 1060);
+            cue.Observe(new Vector3(-.17f,-.33f,.65f), Vector3.down*.3f, .4f, .9f, 1130);
+            Assert.IsTrue(cue.RisingFromRest);
+            cue.Observe(new Vector3(.2f,-.24f,.30f), Vector3.down*.3f, 0, .9f, 1200);
+            Assert.IsFalse(cue.RisingFromRest);
+            cue.Observe(low, .5f*low, 0, .9f, 1300);
+            cue.Observe(low, .5f*low, 0, .9f, 1300);
+            Assert.IsFalse(cue.RisingFromRest);
+        }
+
         [Test]
         public void HitRequiresProximityToTheRenderedBody()
         {
