@@ -82,6 +82,17 @@ namespace DollFight
             Restart();
         }
 
+        void RestorePracticeTargetPose()
+        {
+            if (!SingleCamera || demo == null) return;
+            var target = demo.Actors[1];
+            if (target == null || target.ModelRoot == null) return;
+            // P2 has no sensor to replace the last frame of a paired performance.
+            // Rebuild its standing pose at its current arena position, including knockback.
+            target.RestoreBindPose();
+            PlaceInitialRig(target, 1);
+        }
+
         public void SetOptions(bool newParty, bool newRingOut)
         {
             if (party == newParty && ringOut == newRingOut) return;
@@ -113,6 +124,7 @@ namespace DollFight
                 reactions[i].Clear();
                 SetHorizontal(i);
             }
+            RestorePracticeTargetPose();
             demo.Feedback.ResetAt(0, null);
             CopyVitals();
             suspended = false;
@@ -132,8 +144,8 @@ namespace DollFight
         void Suspend()
         {
             if (suspended || combat == null) return;
-            if (!Cinematic) ReleaseSkill();
             combat.ResetTracking();
+            lastSkillSample = float.NaN; // Never sweep through motion that occurred while the match was stopped.
             for (int i = 0; i < 2; i++) inputs[i]?.ResetSamples();
             suspended = true;
         }
@@ -141,9 +153,15 @@ namespace DollFight
         void LateUpdate()
         {
             if (combat == null || !demo.Ready) return;
-            if (demo.SelectionOpen || !demo.EnvironmentReady)
+            if (!demo.EnvironmentReady)
             {
-                if (Cinematic) ReleaseSkill();
+                ReleaseSkill();
+                Suspend();
+                return;
+            }
+            if (demo.SelectionOpen)
+            {
+                ultimateStage.SyncAudio(false, demo.Feedback);
                 Suspend();
                 return;
             }
@@ -158,6 +176,9 @@ namespace DollFight
             }
             if (Paused || (!tracking && !Rounds.Finished))
             {
+                if (!Paused) ReleaseSkill(); // An unconfirmed lunge needs both live poses.
+                else if (skillAnimation.Attacker >= 0)
+                    skillAnimation.PoseLunge(demo.Actors[1 - skillAnimation.Attacker], Rounds.Elapsed);
                 Suspend();
                 frame.intent = Paused ? "对战暂停" : WaitingHint();
             }
@@ -188,7 +209,8 @@ namespace DollFight
                 else Fight(dt, now);
             }
             if (demo.showHitboxes && frame.roundState != "waiting")
-                combat.WriteGeometry(frame, poses[0], poses[1], !frame.upperBody);
+                combat.WriteGeometry(frame, poses[0], poses[1], !frame.upperBody,
+                    skillAnimation.IsContactWindow(Rounds.Elapsed));
             frame.distance = arena.Gap;
             for (int i = 0; i < 2; i++)
             {
@@ -226,6 +248,7 @@ namespace DollFight
                     versions[i] = input.BindingVersion;
                     lastLegSeen[i] = now;
                     combat.ResetTracking();
+                    lastSkillSample = float.NaN;
                 }
                 var f = combat.Fighters[i];
                 fresh[i] = input.ReadSample(now, f.staggerUntil > Rounds.Elapsed || f.burnoutUntil > Rounds.Elapsed);
@@ -306,7 +329,8 @@ namespace DollFight
             bool suddenDeath = frame.overtime && !Party;
             combat.Step(end, poses[0], poses[1], !frame.upperBody, suddenDeath ? 2f : 1f, frame.round, suddenDeath);
             if (deadline || arena.Outside(0) || arena.Outside(1) ||
-                skillAttacker >= 0 && skillAnimation.IsContactWindow(end)) combat.FlushContacts();
+                skillAttacker >= 0 && skillAnimation.OverlapsContactWindow(
+                    float.IsNaN(lastSkillSample) ? end : lastSkillSample, end)) combat.FlushContacts();
             float first = float.PositiveInfinity, second = float.PositiveInfinity;
             for (int i = 0; i < combat.Events.Count; i++)
             {

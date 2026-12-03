@@ -54,6 +54,7 @@ namespace AstraUnity
         [Tooltip("Flip if a forward reach puts the avatar's arms behind its back.")]
         public bool flipArmDepth;
         public string status = "Waiting for game and camera";
+        string calibratedStatus;
         public bool Calibrated { get; private set; }
         public int CalibratedBodyId { get; private set; }
         private string calibratedSession;
@@ -1125,7 +1126,7 @@ namespace AstraUnity
                     }
                 }
             }
-            if (!Calibrated) status = "Waiting for automatic T-pose calibration";
+            status = Calibrated ? calibratedStatus : "Waiting for automatic T-pose calibration";
         }
 
         bool IsCalibrationPose(SkeletonBody body)
@@ -1233,7 +1234,8 @@ namespace AstraUnity
             BindLiveSkeleton(body, useRestPose);
             calibrateNote = null;
             stanceBound = !useRestPose; calibratedAt = Time.unscaledTime;
-            status = "实时控制 " + PlayerTag + (useRestPose ? "" : "（站姿绑定）");
+            calibratedStatus = "实时控制 " + PlayerTag + (useRestPose ? "" : "（站姿绑定）");
+            status = calibratedStatus;
             return true;
         }
 

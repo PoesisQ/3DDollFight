@@ -561,7 +561,8 @@ namespace DollFight
         }
 
         /// <summary>Build the existing B-key debug overlay from the exact rule geometry, only while it is visible.</summary>
-        public void WriteGeometry(DuelFrame frame, LiveCombatFrame p0, LiveCombatFrame p1, bool legsEnabled)
+        public void WriteGeometry(DuelFrame frame, LiveCombatFrame p0, LiveCombatFrame p1, bool legsEnabled,
+            bool skillContactWindow = false)
         {
             var hurt = new List<DuelCapsule>(20); var attack = new List<DuelCapsule>(6);
             for (int p = 0; p < 2; p++)
@@ -577,6 +578,8 @@ namespace DollFight
                     LiveCombatGeometry.AddWeapon(attack, p, p == 0 ? p0 : p1, strike.Leg,
                         strike.BothHands ? hand : strike.command.side, strike.command.knee);
             }
+            if (skillContactWindow && ActiveSkill != DuelSkill.None && !skillConfirmed)
+                LiveCombatGeometry.AddWeapon(attack, SkillAttacker, SkillAttacker == 0 ? p0 : p1, false, 1, false);
             frame.hurtCapsules = hurt.ToArray(); frame.attackCapsules = attack.ToArray();
         }
     }

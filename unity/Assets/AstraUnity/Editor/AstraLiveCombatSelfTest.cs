@@ -16,6 +16,7 @@ namespace AstraUnity.Editor
 {
     // -batchmode -executeMethod AstraUnity.Editor.AstraLiveCombatSelfTest.Run
     // -dollfightExternalSensors -dollfightSkipSelection (the test exits the editor itself).
+    // Add -dollfightTestP2 to drive the second station and exercise its Stone ultimate.
     [InitializeOnLoad]
     public static class AstraLiveCombatSelfTest
     {
@@ -50,7 +51,8 @@ namespace AstraUnity.Editor
             if (state != PlayModeStateChange.EnteredPlayMode || running != null || SessionState.GetString(DeadlineKey, "") == "") return;
             try
             {
-                running = new MatchCheck();
+                int attacker = Array.IndexOf(Environment.GetCommandLineArgs(), "-dollfightTestP2") >= 0 ? 1 : 0;
+                running = new MatchCheck(attacker);
                 await running.Execute();
                 Finish(null);
             }
@@ -94,13 +96,24 @@ namespace AstraUnity.Editor
             readonly AstraLivePlayer[] rigs = new AstraLivePlayer[2];
             readonly float[] stepMm = new float[2];
             readonly HashSet<string> moves = new HashSet<string>(), hits = new HashSet<string>();
-            readonly IPEndPoint[] ports = { Local(7001), Local(7002), Local(7011) };
+            readonly IPEndPoint[] bodyPorts = { Local(7001), Local(7002) };
+            readonly IPEndPoint handPort;
+            readonly int attacker, defender;
+            readonly string ultimateName;
             DollFightDemo game;
             string phase = "loading", lastImpact = "none", undergroundSummary;
             bool feeding, tPose = true, fist, hideLegs, attacking, chestFists;
             float extension, openingGap, hitHp = float.NaN, minimumStance = 100, closestTorso = float.PositiveInfinity;
             long sequence;
             double nextPacket;
+
+            public MatchCheck(int attacker)
+            {
+                this.attacker = attacker;
+                defender = 1 - attacker;
+                handPort = Local(7011 + attacker * 10);
+                ultimateName = attacker == 0 ? "焰环" : "落岳";
+            }
 
             static IPEndPoint Local(int port) => new IPEndPoint(IPAddress.Loopback, port);
             public void Dispose() { feeding = false; udp.Dispose(); }
@@ -136,44 +149,44 @@ namespace AstraUnity.Editor
                 var frame = game.CurrentFrame;
                 openingGap = frame.distance;
                 Check(Mathf.Abs(openingGap - LiveArena.OpeningGap) < .03f && !frame.upperBody &&
-                    frame.health[1] == frame.maxHealth[1] && frame.roundRemaining > 54f,
+                    frame.health[defender] == frame.maxHealth[defender] && frame.roundRemaining > 54f,
                     "Unexpected initial distance, tracking mode, health or round timer.");
-                float initialHp = frame.health[1];
+                float initialHp = frame.health[defender];
                 fist = true;
-                await Pump("stepping into range before P2 holds position", 4, age => {
+                await Pump("stepping into range before the defender holds position", 4, age => {
                     // Both stations start at 2.40 m. The extra closing step leaves room
                     // for the first jab's knockback. From here the target stays still.
                     float approach = Mathf.Clamp01(age / .65f);
-                    stepMm[0] = approach * 590;
-                    stepMm[1] = approach * 150;
-                    return age > .9f && frame.distance < .75f && rigs[0].Gestures.Shape(1, Time.unscaledTime) == LiveHandShape.Fist;
+                    stepMm[attacker] = approach * 590;
+                    stepMm[defender] = approach * 150;
+                    return age > .9f && frame.distance < .75f && rigs[attacker].Gestures.Shape(1, Time.unscaledTime) == LiveHandShape.Fist;
                 });
                 attacking = true;
-                await Pump("retracted P1 jabs against stationary P2", 8, age => {
+                await Pump($"P{attacker + 1} jabs against stationary P{defender + 1}", 8, age => {
                     float beat = Mathf.Repeat(age, 1.0f);
                     extension = beat < .17f ? beat / .17f : beat < .40f ? 1f : Mathf.Clamp01(1f - (beat - .40f) / .25f);
-                    return hits.Count >= 2 && minimumStance < 100 && frame.health[1] < initialHp;
+                    return hits.Count >= 2 && minimumStance < 100 && frame.health[defender] < initialHp;
                 });
                 attacking = false;
                 extension = 0;
-                Check(frame.health[0] == frame.maxHealth[0] && rigs[1].Gestures.Shape(1, Time.unscaledTime) == LiveHandShape.Untracked,
+                Check(frame.health[attacker] == frame.maxHealth[attacker] && rigs[defender].Gestures.Shape(1, Time.unscaledTime) == LiveHandShape.Untracked,
                     "The stationary skeleton-only player unexpectedly attacked or received a hand stream.");
                 Debug.Log("ASTRA_LIVE_COMBAT_HITS " + Diagnostics());
                 await VerifyUltimate(frame);
                 hideLegs = true;
-                await Pump("half-body fairness after P2 loses both legs", 6, _ => frame.upperBody);
+                await Pump("half-body fairness after the defender loses both legs", 6, _ => frame.upperBody);
                 float frozen = frame.roundRemaining;
                 game.TogglePlayback();
                 Check(game.LivePaused, "Pause was not routed to the live match.");
                 await Pump("sending packets while paused", 2, age => age >= .40f);
-                Check(Mathf.Abs(frame.roundRemaining - frozen) < .001f && frame.health[1] == hitHp, "The live clock or HP advanced during pause.");
+                Check(Mathf.Abs(frame.roundRemaining - frozen) < .001f && frame.health[defender] == hitHp, "The live clock or HP advanced during pause.");
                 game.TogglePlayback();
                 await Pump("resuming live play", 3, _ => !game.LivePaused && frame.roundRemaining < frozen - .10f);
                 game.Restart();
                 Check(frame.roundState == "waiting" && frame.time == 0 && frame.round == 1 &&
-                    frame.health[0] == frame.maxHealth[0] && frame.health[1] == initialHp &&
+                    frame.health[attacker] == frame.maxHealth[attacker] && frame.health[defender] == initialHp &&
                     frame.guardEnergy[0] == 100 && frame.guardEnergy[1] == 100 && game.Feedback.LastContact == null &&
-                    !frame.ultimateUsed[0] && frame.power[0] == 0,
+                    !frame.ultimateUsed[attacker] && frame.power[attacker] == 0,
                     "Rematch did not reset live clock, HP, stance and contact feedback.");
                 phase = "rematch verified";
                 undergroundSummary = Diagnostics();
@@ -188,7 +201,7 @@ namespace AstraUnity.Editor
                     !game.SelectionOpen && game.LiveRingOut, "Cloud did not open its two-camera ring-out match.");
                 await Pump("Cloud dual calibration and countdown", 15, _ => rigs[0].Tracked && rigs[1].Tracked &&
                     rigs[0].receiver.LatestFrame.sequence > sentBeforeCloud && rigs[1].receiver.LatestFrame.sequence > sentBeforeCloud &&
-                    rigs[0].handReceiver.LatestFrame?.sequence > sentBeforeCloud && game.CurrentFrame.roundState == "fighting");
+                    rigs[attacker].handReceiver.LatestFrame?.sequence > sentBeforeCloud && game.CurrentFrame.roundState == "fighting");
                 Check(rigs[0].receiver.GetInstanceID() == p0Receiver && rigs[1].receiver.GetInstanceID() == p1Receiver &&
                     rigs[0].receiver.IsListening && rigs[1].receiver.IsListening && rigs[0].handReceiver.IsListening &&
                     rigs[1].handReceiver.IsListening && game.CurrentFrame.round == 1,
@@ -199,11 +212,11 @@ namespace AstraUnity.Editor
             async Task VerifyUltimate(DuelFrame frame)
             {
                 attacking = true;
-                await Pump("charge P1 from five live hits", 10, age => {
+                await Pump($"charge P{attacker + 1} from five live hits", 10, age => {
                     float beat = Mathf.Repeat(age, 1.0f);
                     extension = beat < .17f ? beat / .17f : beat < .40f ? 1f : Mathf.Clamp01(1f - (beat - .40f) / .25f);
-                    stepMm[1] = 150 + Mathf.Min(hits.Count, 5) * 68;
-                    return frame.power[0] == LiveCombat.FullPower;
+                    stepMm[defender] = 150 + Mathf.Min(hits.Count, 5) * 68;
+                    return frame.power[attacker] == LiveCombat.FullPower;
                 });
                 attacking = false;
                 extension = 0;
@@ -213,23 +226,51 @@ namespace AstraUnity.Editor
                 int mask = camera.cullingMask;
                 float fov = camera.fieldOfView;
                 Vector3 position = camera.transform.position;
-                float hp = frame.health[1];
-                await Pump("chest fists accepted and ultimate started", 5, _ => game.ActiveUltimate == "焰环");
-                Check(frame.power[0] == 0, "Ultimate did not consume all five gauges.");
+                float hp = frame.health[defender];
+                await Pump("chest fists spend five gauges on the opening lunge", 5, _ => frame.power[attacker] == 0);
+                Check(game.ActiveUltimate == null && !frame.ultimateUsed[attacker] && frame.health[defender] == hp,
+                    "Expected the paid lunge before contact and damage.");
+                chestFists = false;
+                game.TogglePlayback();
+                float frozen = frame.roundRemaining;
+                await Pump("pause the paid lunge past its normal duration", 3, age => age >= .70f);
+                Check(game.LivePaused && game.ActiveUltimate == null && frame.health[defender] == hp &&
+                    frame.roundRemaining == frozen, "The lunge or round clock advanced during pause.");
+                game.TogglePlayback();
+                await Pump("resumed lunge hits and starts " + ultimateName, 5, _ => game.ActiveUltimate == ultimateName);
                 if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
                     Check(camera.cullingMask != mask, "Ultimate stage did not change the main camera's layers.");
-                chestFists = false;
-                await Pump("ultimate deducts 35 HP", 6, _ => frame.ultimateUsed[0]);
-                Check(frame.health[1] == hp - LiveCombat.SuperDamage, "Ultimate damage was not applied once.");
+                Check(rigs[0].Calibrated && rigs[1].Calibrated, "Both stations must be calibrated before opening selection.");
+                string[] statusBeforeSelection = { rigs[0].status, rigs[1].status };
+                game.OpenCharacterSelection();
+                Check(game.SelectionOpen && game.CanResumeMatch, "Expected to be able to return to the active match.");
+                int opened = Time.frameCount;
+                await Pump("hold character selection past the ultimate impact time", 8,
+                    age => age >= 3.1f && Time.frameCount >= opened + 2);
+                Check(game.ActiveUltimate == ultimateName && !frame.ultimateUsed[attacker] && frame.health[defender] == hp,
+                    "Entering selection cancelled or advanced the confirmed ultimate.");
+                game.SelectionScreen.Back();
+                Check(!game.SelectionOpen && ReferenceEquals(game.CurrentFrame, frame),
+                    "Cancelling selection did not resume the same match.");
+                await Pump("ultimate deducts 35 HP", 6, _ => frame.ultimateUsed[attacker]);
+                var contact = game.Feedback.LastContact;
+                Check(frame.health[defender] == hp - LiveCombat.SuperDamage && !frame.ultimateUsed[defender] &&
+                    contact != null && contact.action == "ultimate" && contact.label == ultimateName &&
+                    contact.attacker == attacker && contact.defender == defender && contact.damage == LiveCombat.SuperDamage,
+                    "Ultimate damage or feedback was attributed to the wrong player.");
                 await Pump("ultimate restores the main camera", 6, _ => game.ActiveUltimate == null);
-                Check(frame.health[1] == hp - LiveCombat.SuperDamage && frame.ultimateUsed[0] &&
+                Check(frame.health[defender] == hp - LiveCombat.SuperDamage && frame.ultimateUsed[attacker] &&
                     camera.cullingMask == mask && Mathf.Abs(camera.fieldOfView - fov) < .001f &&
                     Vector3.Distance(camera.transform.position, position) < .01f && frame.roundState == "fighting",
-                    $"Unexpected return from ultimate. HP={frame.health[1]}, mask={camera.cullingMask}/{mask}, " +
+                    $"Unexpected return from ultimate. HP={frame.health[defender]}, mask={camera.cullingMask}/{mask}, " +
                     $"FOV={camera.fieldOfView}/{fov}, camera offset={Vector3.Distance(camera.transform.position, position)}, " +
-                    $"round={frame.roundState}, used={frame.ultimateUsed[0]}.");
-                hitHp = frame.health[1];
-                Debug.Log("ASTRA_LIVE_ULTIMATE_TEST_PASS");
+                    $"round={frame.roundState}, used={frame.ultimateUsed[attacker]}.");
+                for (int slot = 0; slot < rigs.Length; slot++)
+                    Check(rigs[slot].Calibrated && rigs[slot].status == statusBeforeSelection[slot],
+                        $"P{slot + 1} calibration status changed after returning from selection: " +
+                        $"'{statusBeforeSelection[slot]}' -> '{rigs[slot].status}'.");
+                hitHp = frame.health[defender];
+                Debug.Log($"ASTRA_LIVE_ULTIMATE_TEST_PASS attacker=P{attacker + 1} defender=P{defender + 1} ultimate={ultimateName} damage={hp - hitHp}");
             }
 
             bool FindGame(string scene)
@@ -262,16 +303,16 @@ namespace AstraUnity.Editor
             void ObserveFight()
             {
                 var frame = game.CurrentFrame;
-                minimumStance = Mathf.Min(minimumStance, frame.guardEnergy[0]);
-                foreach (var strike in rigs[0].Gestures.Strikes) moves.Add(strike.move.ToString());
+                minimumStance = Mathf.Min(minimumStance, frame.guardEnergy[attacker]);
+                foreach (var strike in rigs[attacker].Gestures.Strikes) moves.Add(strike.move.ToString());
                 var contact = game.Feedback.LastContact;
                 if (contact != null)
                 {
                     lastImpact = $"{contact.id}/{contact.attacker}/{contact.action}/{contact.outcome}/{contact.damage}";
-                    if (contact.attacker == 0 && contact.defender == 1 && contact.action == "jab" &&
-                        contact.outcome == "hit" && contact.damage > 0 && hits.Add(contact.id)) hitHp = frame.health[1];
+                    if (contact.attacker == attacker && contact.defender == defender && contact.action == "jab" &&
+                        contact.outcome == "hit" && contact.damage > 0 && hits.Add(contact.id)) hitHp = frame.health[defender];
                 }
-                var a = game.Actors[0].Bones; var b = game.Actors[1].Bones;
+                var a = game.Actors[attacker].Bones; var b = game.Actors[defender].Bones;
                 Vector3 tip = a[10].position + (a[10].position - a[9].position).normalized * .03f;
                 Vector3 trunk = b[2].position - b[0].position;
                 float u = Mathf.Clamp01(Vector3.Dot(tip - b[0].position, trunk) / Mathf.Max(.0001f, trunk.sqrMagnitude));
@@ -293,7 +334,7 @@ namespace AstraUnity.Editor
                 return $"phase={phase} scene={SceneManager.GetActiveScene().name} elapsed={clock.Elapsed.TotalSeconds:F1} " +
                     $"round={frame?.roundState} openingGap={openingGap:F3} gap={frame?.distance:F3} minWristTorso={closestTorso:F3} " +
                     $"jabHits={hits.Count} moves={string.Join(",", moves)} lastImpact={lastImpact} hitHP={(float.IsNaN(hitHp) ? "none" : hitHp.ToString("F0"))} " +
-                    $"currentHP={frame?.health?[1]} minStance={minimumStance:F1} upperBody={frame?.upperBody}{portsText}" +
+                    $"attacker=P{attacker + 1} defenderHP={frame?.health?[defender]} minStance={minimumStance:F1} upperBody={frame?.upperBody}{portsText}" +
                     (undergroundSummary == null ? "" : " underground=[" + undergroundSummary + "]");
             }
 
@@ -310,7 +351,7 @@ namespace AstraUnity.Editor
                     {
                         joints[j].position = TPose[j] + depth;
                         bool leg = j == 11 || j == 12 || j == 14 || j == 15;
-                        joints[j].status = i == 1 && hideLegs && leg ? 0 : 2;
+                        joints[j].status = i == defender && hideLegs && leg ? 0 : 2;
                     }
                     if (!tPose)
                     {
@@ -322,7 +363,7 @@ namespace AstraUnity.Editor
                             joints[wrist].position = new Vector3(sign * 270, -35, 2000) + depth;
                             joints[elbow + 1].position = joints[wrist].position + Vector3.down * 75;
                         }
-                        if (i == 0)
+                        if (i == attacker)
                         {
                             if (chestFists)
                             {
@@ -340,7 +381,7 @@ namespace AstraUnity.Editor
                             joints[7].position = joints[17].position + (joints[17].position - joints[6].position).normalized * 70;
                         }
                     }
-                    Transmit(body, ports[i]);
+                    Transmit(body, bodyPorts[i]);
                 }
                 handFrame.sequence = sequence; handFrame.timestampMs = clock.ElapsedMilliseconds;
                 var hand = fist ? closedHand : openHand;
@@ -352,12 +393,12 @@ namespace AstraUnity.Editor
                     UpdateWrist(closedLeft, 16);
                     handFrame.hands[1] = closedLeft;
                 }
-                Transmit(handFrame, ports[2]);
+                Transmit(handFrame, handPort);
             }
 
             void UpdateWrist(HandEntry hand, int index)
             {
-                Vector3 wrist = bodies[0].bodies[0].joints[index].position;
+                Vector3 wrist = bodies[attacker].bodies[0].joints[index].position;
                 hand.wrist[0] = wrist.x; hand.wrist[1] = wrist.y; hand.wrist[2] = wrist.z;
             }
 

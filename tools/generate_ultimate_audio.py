@@ -37,7 +37,7 @@ class Sound:
         if count <= 0:
             return
         balance = np.array([np.cos((pan + 1) * np.pi / 4), np.sin((pan + 1) * np.pi / 4)])
-        self.samples[start:start + count] += signal[:count, None] * volume * balance
+        self.samples[start : start + count] += signal[:count, None] * volume * balance
 
     def swell(self, when, seconds, band, volume, pan):
         t = time_axis(seconds)
@@ -56,7 +56,7 @@ class Sound:
     def write(self, name):
         samples = np.tanh(self.samples * 1.11)
         ramp = np.linspace(1, 0, round(RATE * 0.12))
-        samples[-len(ramp):] *= ramp[:, None]
+        samples[-len(ramp) :] *= ramp[:, None]
         peak = np.max(np.abs(samples))
         pcm = (32767 * samples * (0.84 / peak)).astype("<i2")
         with wave.open(str(OUTPUT / name), "wb") as file:
@@ -71,12 +71,12 @@ def ember():
     audio.swell(0.85, 1.20, (240, 3100), 0.23, 0.52)
     audio.swell(1.91, 0.82, (125, 2180), 0.24, -0.23)
     t = time_axis(2.43)
-    phase = 75 * t + 86 * t ** 2 + 21 * t ** 3
+    phase = 75 * t + 86 * t**2 + 21 * t**3
     shimmer = np.sin(2 * np.pi * phase + 0.5 * np.sin(320 * t)) * np.sin(np.pi * t / 2.43) ** 1.6
     audio.add(0.10, shimmer, 0.095, -0.09)
     audio.bass_hit(2.76, 1.12)
     audio.swell(2.77, 0.79, (470, 5800), 0.26, 0.15)
-    for i in range(26):
+    for _ in range(26):
         t = time_axis(0.065)
         when = 2.81 + audio.random.random() * 1.39
         grain = audio.noise(len(t), 850, 7100) * envelope(t, 0.0007, 0.012)
@@ -95,14 +95,18 @@ def stone():
     audio.swell(2.19, 0.76, (105, 1900), 0.21, 0.23)
     audio.bass_hit(2.96, 1.32, dark=True)
     audio.swell(2.98, 0.94, (115, 1230), 0.19, 0.25)
-    for i in range(22):
+    for _ in range(22):
         t = time_axis(0.19)
         pitch = audio.random.uniform(170, 740)
         crack = audio.noise(len(t), 390, 3500) * envelope(t, 0.0007, 0.017)
-        resonant = (np.sin(2 * np.pi * pitch * t) + 0.35 * np.sin(2 * np.pi * pitch * 2.44 * t))
+        resonant = np.sin(2 * np.pi * pitch * t) + 0.35 * np.sin(2 * np.pi * pitch * 2.44 * t)
         when = 2.98 + audio.random.random() ** 1.8 * 1.30
-        audio.add(when, 0.49 * crack + 0.25 * resonant * envelope(t, 0.001, 0.045),
-                  0.29 * np.exp(-1.6 * (when - 2.98)), audio.random.uniform(-0.94, 0.94))
+        audio.add(
+            when,
+            0.49 * crack + 0.25 * resonant * envelope(t, 0.001, 0.045),
+            0.29 * np.exp(-1.6 * (when - 2.98)),
+            audio.random.uniform(-0.94, 0.94),
+        )
     audio.write("ultimate-stone.wav")
 
 

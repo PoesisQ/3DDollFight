@@ -34,11 +34,10 @@ namespace DollFight
         public Vector3 Direction => direction;
         public float Age(float clock) => clock - startAt;
         public bool Owns(int player) => Attacker == player || Cinematic;
-        public bool IsContactWindow(float clock)
-        {
-            float age = Age(clock);
-            return age >= .19f && age <= LungeDuration;
-        }
+        public float ContactStart => startAt + .19f;
+        public float ContactEnd => startAt + LungeDuration;
+        public bool IsContactWindow(float clock) => OverlapsContactWindow(clock, clock);
+        public bool OverlapsContactWindow(float from, float to) => from <= ContactEnd && to >= ContactStart;
         public bool TakeBeat(float clock, out int beat)
         {
             beat = nextBeat;

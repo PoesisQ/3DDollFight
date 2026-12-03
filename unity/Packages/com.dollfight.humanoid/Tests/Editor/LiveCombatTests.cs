@@ -383,6 +383,28 @@ namespace DollFight.Tests
             Assert.That(combat.TryStartSkill(0, DuelSkill.Combo, 7.25f), Is.True);
         }
 
+        [TestCase(0, DuelSkill.Combo)]
+        [TestCase(1, DuelSkill.Super)]
+        public void SkillOverlayShowsTheAttackingRightHandOnlyDuringContact(int attacker, DuelSkill skill)
+        {
+            ChargeByHitting(attacker, 0, 5);
+            Assert.That(combat.TryStartSkill(attacker, skill, 3), Is.True);
+            var frame = new DuelFrame();
+            combat.WriteGeometry(frame, pose[0], pose[1], true);
+            Assert.That(frame.attackCapsules, Is.Empty);
+
+            combat.WriteGeometry(frame, pose[0], pose[1], true, true);
+            Assert.That(frame.attackCapsules.Length, Is.EqualTo(1));
+            var fist = frame.attackCapsules[0];
+            Assert.That(fist.player, Is.EqualTo(attacker));
+            Assert.That(fist.a, Is.EqualTo(HumanoidReplay.StageToUnity(pose[attacker].bones[10])));
+            Assert.That(Vector3.Distance(fist.a, fist.b), Is.EqualTo(.10f).Within(.0001f));
+
+            combat.ResolveSkillContact(false, 3.25f);
+            combat.WriteGeometry(frame, pose[0], pose[1], true, true);
+            Assert.That(frame.attackCapsules, Is.Empty);
+        }
+
         void ChargeByHitting(int player, float time, int hits)
         {
             Hand(player, 0, 2 * (1 - player));

@@ -8,7 +8,7 @@ namespace DollFight
         readonly LiveCombatFrame[] previousSkillPose = { new LiveCombatFrame(), new LiveCombatFrame() };
         DuelUltimateStage ultimateStage;
         float skillClock, lastSkillSample;
-        bool sweepingSkill, skillScored, ultimateImpact;
+        bool skillScored, ultimateImpact;
         int skillEvent;
 
         public bool Cinematic => skillAnimation.Cinematic;
@@ -18,7 +18,15 @@ namespace DollFight
         {
             if (!combat.TryStartSkill(player, skill, Rounds.Elapsed)) return;
             skillAnimation.BeginLunge(demo.Actors, player, skill, Rounds.Elapsed);
-            sweepingSkill = false;
+            // poses still holds the preceding combat frame, before this frame's lunge is applied.
+            RememberSkillPose(Rounds.Elapsed);
+        }
+
+        void RememberSkillPose(float time)
+        {
+            previousSkillPose[0].CopyPose(poses[0]);
+            previousSkillPose[1].CopyPose(poses[1]);
+            lastSkillSample = time;
         }
 
         void ResolveSkillLunge(float end)
@@ -31,17 +39,13 @@ namespace DollFight
                 return;
             }
 
-            if (skillAnimation.IsContactWindow(end))
+            // A pause invalidates the preceding sensor sample. A current overlap still counts.
+            if (float.IsNaN(lastSkillSample)) RememberSkillPose(end);
+            if (skillAnimation.OverlapsContactWindow(lastSkillSample, end))
             {
-                if (!sweepingSkill)
-                {
-                    previousSkillPose[0].CopyPose(poses[0]);
-                    previousSkillPose[1].CopyPose(poses[1]);
-                    lastSkillSample = end;
-                    sweepingSkill = true;
-                }
                 DuelSkillContact result = combat.SweepSkill(previousSkillPose[attacker], poses[attacker],
                     previousSkillPose[defender], poses[defender], lastSkillSample, end,
+                    skillAnimation.ContactStart, skillAnimation.ContactEnd,
                     !Rounds.Frame.upperBody, out Vector3 point, out _);
                 if (result == DuelSkillContact.Block)
                 {
@@ -57,12 +61,10 @@ namespace DollFight
                     BeginPerformance(end);
                     return;
                 }
-                previousSkillPose[0].CopyPose(poses[0]);
-                previousSkillPose[1].CopyPose(poses[1]);
-                lastSkillSample = end;
             }
 
-            if (skillAnimation.Age(end) >= DuelSkillAnimation.LungeDuration) ReleaseSkill(end);
+            if (end >= skillAnimation.ContactEnd) ReleaseSkill(end);
+            else RememberSkillPose(end);
         }
 
         void BeginPerformance(float end)
@@ -84,14 +86,13 @@ namespace DollFight
             skillAnimation.PoseCinematic(skillClock);
             float age = skillAnimation.Age(skillClock);
             if (!Paused) ProcessSkillImpacts(age);
-            if (age >= skillAnimation.Duration)
+            int attacker = skillAnimation.Attacker;
+            bool finished = age >= skillAnimation.Duration;
+            if (finished)
             {
-                int attacker = skillAnimation.Attacker;
                 arena.PushBack(1 - attacker, skillAnimation.Ultimate ? .52f : .66f);
                 ReleaseSkill();
                 for (int player = 0; player < 2; player++) SetHorizontal(player);
-                Rounds.AdvanceFight(0, skillScored && attacker == 0, skillScored && attacker == 1, false, false);
-                if (!Rounds.Fighting) Rounds.Frame.intent = Rounds.Frame.roundLabel;
             }
             else
             {
@@ -99,6 +100,11 @@ namespace DollFight
                 if (skillAnimation.Ultimate) ultimateStage.Draw(age, demo.Actors);
             }
             CopyVitals(Rounds.Elapsed);
+            if (finished)
+            {
+                Rounds.AdvanceFight(0, skillScored && attacker == 0, skillScored && attacker == 1, false, false);
+                if (!Rounds.Fighting) Rounds.Frame.intent = Rounds.Frame.roundLabel;
+            }
             demo.PresentLiveFrame();
             foreach (var input in inputs) input?.UpdateCombatView();
         }
@@ -150,6 +156,7 @@ namespace DollFight
             skillAnimation.Clear(demo != null ? demo.MainCamera : null);
             combat?.EndSkill(now ?? Rounds.Elapsed);
             if (!paired) return;
+            RestorePracticeTargetPose();
             combat?.ResetTracking();
             foreach (var input in inputs) input?.ResetSamples();
         }

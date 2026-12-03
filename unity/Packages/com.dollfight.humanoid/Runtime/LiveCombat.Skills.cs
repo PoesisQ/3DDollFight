@@ -35,29 +35,33 @@ namespace DollFight
         }
 
         internal DuelSkillContact SweepSkill(LiveCombatFrame sourceFrom, LiveCombatFrame source,
-            LiveCombatFrame targetFrom, LiveCombatFrame target, float start, float end, bool legs,
+            LiveCombatFrame targetFrom, LiveCombatFrame target, float start, float end,
+            float contactStart, float contactEnd, bool legs,
             out Vector3 point, out string zone)
         {
             point = default;
             zone = "";
-            if (ActiveSkill == DuelSkill.None || skillConfirmed) return DuelSkillContact.None;
+            float first = Mathf.Max(start, contactStart), last = Mathf.Min(end, contactEnd);
+            if (ActiveSkill == DuelSkill.None || skillConfirmed || first > last) return DuelSkillContact.None;
             float travel = LiveCombatGeometry.MaxTravel(sourceFrom, source) + LiveCombatGeometry.MaxTravel(targetFrom, target);
-            int steps = Mathf.Max(1, Mathf.Max(Mathf.CeilToInt(travel / SweepStep), Mathf.CeilToInt((end - start) / TradeWindow)));
-            int guardMask = Fighters[1 - SkillAttacker].Weakened(end) ? 0 : target.guardMask | target.parryMask;
+            // Keep the spatial density of the full-frame sweep even when only part of it is active.
+            int steps = Mathf.Max(1, Mathf.Max(Mathf.CeilToInt(travel / SweepStep), Mathf.CeilToInt((last - first) / TradeWindow)));
             for (int sample = 0; sample <= steps; sample++)
             {
-                float alpha = (float)sample / steps;
+                float time = Mathf.Lerp(first, last, (float)sample / steps);
+                float alpha = start < end ? Mathf.Clamp01((time - start) / (end - start)) : 1f;
                 sampled[0].Interpolate(sourceFrom, source, alpha);
                 sampled[1].Interpolate(targetFrom, target, alpha);
+                int guardMask = Fighters[1 - SkillAttacker].Weakened(time) ? 0 : target.guardMask | target.parryMask;
                 bool guard = guardMask != 0 && LiveCombatGeometry.GuardContact(sampled[0], 1, false, false, false,
                     sampled[1], guardMask, out _, out point);
                 if (guard)
                 {
                     zone = "guard";
-                    return ResolveSkillContact(true, end);
+                    return ResolveSkillContact(true, time);
                 }
                 if (LiveCombatGeometry.HurtContact(sampled[0], 1, false, false, false, sampled[1], legs, out _, out zone, out point))
-                    return ResolveSkillContact(false, end);
+                    return ResolveSkillContact(false, time);
             }
             return DuelSkillContact.None;
         }
