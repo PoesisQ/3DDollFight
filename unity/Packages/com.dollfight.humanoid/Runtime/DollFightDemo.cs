@@ -12,7 +12,9 @@ namespace DollFight
         public int round, roundWinner, matchWinner;
         public bool overtime;
         public float[] health, guardEnergy;
-        public float[] maxHealth, drive;
+        public float[] maxHealth, comboCooldown, ultimateCooldown;
+        public int[] power;
+        public bool[] ultimateUsed;
         public bool[] burnout;
         public bool upperBody;
         public int[] wins;
@@ -111,7 +113,8 @@ namespace DollFight
         public bool LivePaused => LiveMode && liveDuel.Paused;
         public bool LivePartyMode => LiveMode && liveDuel.Party;
         public bool LiveRingOut => LiveMode && liveDuel.RingOut;
-        public bool LiveOverdrive => LiveMode && liveDuel.Overdrive;
+        public string ActiveUltimate => liveDuel?.ActiveUltimate;
+        public bool PlayerViewsVisible => showPlayerViews && liveDuel?.Cinematic != true;
         public bool LiveSingleCamera => LiveMode && liveDuel.SingleCamera;
         public void RegisterLiveInput(int slot, ILiveDuelInput input, bool dual)
         {
@@ -120,7 +123,7 @@ namespace DollFight
             playing = false;
         }
 
-        public void SetLiveOptions(bool party, bool ringOut, bool overdrive) => liveDuel?.SetOptions(party, ringOut, overdrive);
+        public void SetLiveOptions(bool party, bool ringOut) => liveDuel?.SetOptions(party, ringOut);
         DuelCollisionOverlay collisionOverlay;
         NativeClothCage[] cloth;
         Camera[] worldCameras, bodyCameras;
@@ -370,9 +373,9 @@ namespace DollFight
             }
             fps = Mathf.Lerp(fps, 1 / Mathf.Max(Time.unscaledDeltaTime, .001f), .05f);
             UpdateCameras();
-            Feedback.ApplyCamera(MainCamera);
+            if (!liveDuel.Cinematic) Feedback.ApplyCamera(MainCamera);
             hud.Tick(CurrentFrame);
-            collisionOverlay.Show(CurrentFrame, showHitboxes);
+            collisionOverlay.Show(CurrentFrame, showHitboxes && !liveDuel.Cinematic);
         }
 
         public void Seek(float seconds)
@@ -503,7 +506,7 @@ namespace DollFight
                 Vector3 forward = opponent - ownHip; forward.y = 0; forward.Normalize();
                 Rect rect = DuelPresentationLayout.PlayerView(arena, hud.DisplaySide(this, i));
                 var world = worldCameras[i]; var body = bodyCameras[i];
-                world.enabled = showPlayerViews; body.enabled = showPlayerViews && showSelf;
+                world.enabled = PlayerViewsVisible; body.enabled = PlayerViewsVisible && showSelf;
                 DuelPresentationLayout.Apply(world, rect, Screen.width, Screen.height);
                 DuelPresentationLayout.Apply(body, rect, Screen.width, Screen.height);
                 // A stable combat view keeps the opponent readable at close

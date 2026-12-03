@@ -31,7 +31,7 @@ namespace DollFight
         Transform[] bones;
         Shader lineShader;
         int slot;
-        bool poseApplied, wasOverdrive;
+        bool poseApplied, wasUltimateReady;
         double recoilEnd, freezeEnd = double.NegativeInfinity, driveStart = double.NegativeInfinity;
         float pendingFreeze;
         GameObject effects;
@@ -107,7 +107,7 @@ namespace DollFight
         }
 
         /// <summary>Call after both fighters have been sampled and all contacts resolved.</summary>
-        public void Present(bool chargeLeft, bool chargeRight, bool palmStartup, bool counterBuff, bool overdrive)
+        public void Present(bool chargeLeft, bool chargeRight, bool palmStartup, bool counterBuff, bool ultimateReady)
         {
             if (bones == null) return;
             double now = clock();
@@ -144,7 +144,7 @@ namespace DollFight
                             Quaternion.Slerp(frozen[i].rotation, current[i].rotation, t));
                 }
             }
-            HandCues(chargeLeft, chargeRight, palmStartup, counterBuff, overdrive, now);
+            HandCues(chargeLeft, chargeRight, palmStartup, counterBuff, ultimateReady, now);
         }
 
         void CaptureWorld(Pose[] destination)
@@ -156,8 +156,8 @@ namespace DollFight
         void HandCues(bool chargeLeft, bool chargeRight, bool pushing, bool counter, bool drive, double now)
         {
             if (lineShader == null) return;
-            if (drive && !wasOverdrive) driveStart = now;
-            wasOverdrive = drive;
+            if (drive && !wasUltimateReady) driveStart = now;
+            wasUltimateReady = drive;
             if (effects == null)
             {
                 if (!chargeLeft && !chargeRight && !pushing && !counter && !drive) return;
@@ -217,7 +217,7 @@ namespace DollFight
                 trails[i] = trail;
             }
             palmRing = Ring("Palm push", Amber, .013f);
-            driveRing = Ring("Overdrive wave", player, .035f);
+            driveRing = Ring("Ultimate ready", player, .035f);
         }
 
         GameObject Child(string name)
@@ -272,7 +272,7 @@ namespace DollFight
         {
             RestorePose();
             Array.Clear(impulses, 0, impulses.Length);
-            pendingFreeze = 0; wasOverdrive = false;
+            pendingFreeze = 0; wasUltimateReady = false;
             recoilEnd = freezeEnd = driveStart = double.NegativeInfinity;
             if (effects == null) return;
             foreach (var trail in trails) { trail.emitting = false; trail.Clear(); }

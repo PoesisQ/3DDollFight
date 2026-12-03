@@ -100,7 +100,7 @@ namespace DollFight.Tests
             var rounds = Begin();
             rounds.Frame.health[0] = 81;
             rounds.Frame.health[1] = 99;
-            rounds.AdvanceFight(35, false, false, false, false);
+            rounds.AdvanceFight(55, false, false, false, false);
             Assert.That(rounds.Frame.roundWinner, Is.Zero);
             Assert.That(rounds.AdvanceResult(1.99f), Is.False);
             Assert.That(rounds.AdvanceResult(.02f), Is.True);
@@ -119,7 +119,7 @@ namespace DollFight.Tests
         public void EqualRatiosGetTenSecondsAndDoubleContactIsADraw(bool p0, bool p1)
         {
             var rounds = Begin();
-            rounds.AdvanceFight(35, false, false, false, false);
+            rounds.AdvanceFight(55, false, false, false, false);
             Assert.That(rounds.Frame.overtime, Is.True);
             Assert.That(rounds.FightStep(20), Is.EqualTo(10));
             rounds.AdvanceFight(10, p0, p1, false, false);

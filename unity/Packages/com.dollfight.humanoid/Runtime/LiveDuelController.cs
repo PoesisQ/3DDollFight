@@ -18,15 +18,14 @@ namespace DollFight
 
     // Astra pose writers run at 12500, first-person mesh copies at 13000.
     [DefaultExecutionOrder(12700)]
-    public sealed class LiveDuelController : MonoBehaviour
+    public sealed partial class LiveDuelController : MonoBehaviour
     {
         public LiveRounds Rounds { get; } = new LiveRounds();
         public bool SingleCamera { get; private set; }
         public bool Paused { get; private set; }
         public bool Party => party;
         public bool RingOut => ringOut;
-        public bool Overdrive => overdrive;
-        static bool party, overdrive, ringOut = true;
+        static bool party, ringOut = true;
         readonly ILiveDuelInput[] inputs = new ILiveDuelInput[2];
         readonly LiveCombatFrame[] poses = { new LiveCombatFrame(), new LiveCombatFrame() };
         readonly LiveHitPresentation[] reactions = new LiveHitPresentation[2];
@@ -39,7 +38,7 @@ namespace DollFight
         bool suspended;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        static void ResetOptions() { party = overdrive = false; ringOut = true; }
+        static void ResetOptions() { party = false; ringOut = true; }
 
         public void Attach(DollFightDemo owner, int slot, ILiveDuelInput input, bool dual)
         {
@@ -70,6 +69,7 @@ namespace DollFight
 
         public void Initialize()
         {
+            ultimateStage = new DuelUltimateStage(demo.transform);
             for (int i = 0; i < 2; i++)
             {
                 var actor = demo.Actors[i];
@@ -79,17 +79,18 @@ namespace DollFight
             Restart();
         }
 
-        public void SetOptions(bool newParty, bool newRingOut, bool newOverdrive)
+        public void SetOptions(bool newParty, bool newRingOut)
         {
-            if (party == newParty && ringOut == newRingOut && overdrive == newOverdrive) return;
-            party = newParty; ringOut = newRingOut; overdrive = newOverdrive;
+            if (party == newParty && ringOut == newRingOut) return;
+            party = newParty; ringOut = newRingOut;
             demo.Restart();
         }
 
         public void Restart()
         {
             if (!demo.Ready) return;
-            combat = new LiveCombat(demo.SelectedCharacter(0).combatProfile, demo.SelectedCharacter(1).combatProfile, Overdrive);
+            ReleaseSkill();
+            combat = new LiveCombat(demo.SelectedCharacter(0).combatProfile, demo.SelectedCharacter(1).combatProfile);
             Rounds.Restart(Party);
             Paused = false;
             ResetRound();
@@ -128,6 +129,7 @@ namespace DollFight
         void Suspend()
         {
             if (suspended || combat == null) return;
+            if (!Cinematic) ReleaseSkill();
             combat.ResetTracking();
             for (int i = 0; i < 2; i++) inputs[i]?.ResetSamples();
             suspended = true;
@@ -138,6 +140,7 @@ namespace DollFight
             if (combat == null || !demo.Ready) return;
             if (demo.SelectionOpen || !demo.EnvironmentReady)
             {
+                if (Cinematic) ReleaseSkill();
                 Suspend();
                 return;
             }
@@ -145,6 +148,11 @@ namespace DollFight
             bool tracking = IsTracked(0) && IsTracked(1);
             var frame = Rounds.Frame;
             demo.Feedback.TickLive(!Paused);
+            if (Cinematic)
+            {
+                PresentSkill(dt);
+                return;
+            }
             if (Paused || (!tracking && !Rounds.Finished))
             {
                 Suspend();
@@ -187,7 +195,8 @@ namespace DollFight
                     fighter.burnoutUntil <= Rounds.Elapsed;
                 reactions[i].Present(active && g?.Chambering(0) == true, active && g?.Chambering(1) == true,
                     active && g?.PalmStartup == true, Rounds.Fighting && fighter.buffUntil > Rounds.Elapsed,
-                    Rounds.Fighting && fighter.overdriveUntil > Rounds.Elapsed);
+                    active && fighter.power == LiveCombat.FullPower && !fighter.ultimateUsed &&
+                    fighter.ultimateReadyAt <= Rounds.Elapsed);
             }
             demo.PresentLiveFrame();
             for (int i = 0; i < 2; i++) inputs[i]?.UpdateCombatView();
@@ -240,7 +249,7 @@ namespace DollFight
                 pose.bones[b] = fraction >= 1 ? bones[b].position : Vector3.Lerp(pose.bones[b], bones[b].position, fraction);
             var input = inputs[i];
             if (input == null) return; // A single camera supplies P1 and a standing target.
-            if (preserveInput) { pose.overdriveGesture = false; return; }
+            if (preserveInput) return;
             System.Array.Copy(input.SensorPose.visible, pose.visible, pose.visible.Length);
             pose.visible[14] = pose.visible[13];
             pose.visible[18] = pose.visible[17];
@@ -252,7 +261,6 @@ namespace DollFight
             pose.windupMask = g.WindupMask & (Rounds.Frame.upperBody ? 3 : 15);
             pose.crouching = g.Crouching;
             pose.dodging = g.Dodging;
-            pose.overdriveGesture = fresh[i] && g.OverdriveGesture;
         }
 
         void Fight(float dt, float now)
@@ -267,6 +275,9 @@ namespace DollFight
                 var input = inputs[i];
                 if (input == null) continue;
                 var g = input.Gestures;
+                if (fresh[i] && input.SampleTime <= cutoff && g.SkillGesture != DuelSkill.None)
+                    StartSkill(i, g.SkillGesture);
+                if (skillAnimation.Attacker == i) continue;
                 bool striking = combat.IsStriking(i);
                 if (fresh[i] && input.SampleTime <= cutoff)
                     for (int j = 0; j < g.Strikes.Count; j++)
@@ -282,16 +293,17 @@ namespace DollFight
             arena.Place(step, RingOut && demo.SelectedStageId == "cloud");
             float fraction = dt > step ? step / dt : 1;
             for (int i = 0; i < 2; i++)
-            {
                 SetHorizontal(i);
-                Capture(i, cutoff, fraction, fresh[i] && inputs[i].SampleTime > cutoff);
-            }
-            bool deadline = !(Party && frame.overtime) && step >= frame.roundRemaining;
             float end = Rounds.Elapsed + step;
+            int skillAttacker = skillAnimation.Attacker;
+            if (skillAttacker >= 0) skillAnimation.PoseLunge(demo.Actors[1 - skillAttacker], end);
+            for (int i = 0; i < 2; i++)
+                Capture(i, cutoff, fraction, fresh[i] && inputs[i].SampleTime > cutoff);
+            bool deadline = !(Party && frame.overtime) && step >= frame.roundRemaining;
             bool suddenDeath = frame.overtime && !Party;
             combat.Step(end, poses[0], poses[1], !frame.upperBody, suddenDeath ? 2f : 1f, frame.round, suddenDeath);
-            if (deadline || arena.Outside(0) || arena.Outside(1)) combat.FlushContacts();
-            CopyVitals(end);
+            if (deadline || arena.Outside(0) || arena.Outside(1) ||
+                skillAttacker >= 0 && skillAnimation.IsContactWindow(end)) combat.FlushContacts();
             float first = float.PositiveInfinity, second = float.PositiveInfinity;
             for (int i = 0; i < combat.Events.Count; i++)
             {
@@ -303,8 +315,17 @@ namespace DollFight
             }
             bool p0 = first < float.PositiveInfinity && first < second + .015f;
             bool p1 = second < float.PositiveInfinity && second < first + .015f;
-            Rounds.AdvanceFight(step, p0, p1, arena.Outside(0), arena.Outside(1));
-            if (!Rounds.Fighting) { frame.intent = frame.roundLabel; combat.ResetTracking(); }
+            if (skillAttacker >= 0 && !arena.Outside(0) && !arena.Outside(1) &&
+                !(suddenDeath && (p0 || p1)))
+                ResolveSkillLunge(end);
+            CopyVitals(end);
+            Rounds.AdvanceFight(step, p0, p1, arena.Outside(0), arena.Outside(1), Cinematic);
+            if (!Rounds.Fighting)
+            {
+                ReleaseSkill();
+                frame.intent = frame.roundLabel;
+                combat.ResetTracking();
+            }
         }
 
         void CopyVitals(float now = 0)
@@ -315,7 +336,10 @@ namespace DollFight
                 var f = combat.Fighters[i];
                 frame.health[i] = f.hp; frame.maxHealth[i] = f.maxHp;
                 frame.guardEnergy[i] = f.stance; frame.burnout[i] = f.burnoutUntil > now;
-                frame.drive[i] = f.meter;
+                frame.power[i] = f.power;
+                frame.ultimateUsed[i] = f.ultimateUsed;
+                frame.comboCooldown[i] = Mathf.Max(0, f.comboReadyAt - now);
+                frame.ultimateCooldown[i] = Mathf.Max(0, f.ultimateReadyAt - now);
             }
         }
 

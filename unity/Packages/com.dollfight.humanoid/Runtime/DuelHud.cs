@@ -188,7 +188,7 @@ namespace DollFight
             GUI.matrix = Matrix4x4.TRS(new Vector3(arena.x, arena.y, 0), Quaternion.identity, new Vector3(scale, scale, 1));
             GUI.enabled = enabled && !SettingsOpen;
             if (demo.Ready) ArenaHud(demo); else Loading(demo);
-            if (demo.showPlayerViews && demo.Ready)
+            if (demo.PlayerViewsVisible && demo.Ready)
             {
                 for (int i = 0; i < 2; i++)
                 {
@@ -222,13 +222,15 @@ namespace DollFight
                 int player = sides.PlayerAtSide(side);
                 string name = demo.SelectedCharacter(player).displayName;
                 Fighter(f, player, side == 1, name, art != null ? art.Portrait(player) : null,
-                    live ? !demo.LivePartyMode : !demo.KnockoutMode, live, live && demo.LiveOverdrive);
+                    live ? !demo.LivePartyMode : !demo.KnockoutMode, live);
             }
             Slash(new Rect(649, 37, 142, 74), Alpha(Ink, .92f), 17);
             Fill(new Rect(660, 36, 120, 2), Acid);
             if (live)
             {
                 LiveRoundHud(demo, f);
+                if (demo.ActiveUltimate != null)
+                    Text(new Rect(475, 701, 490, 38), demo.ActiveUltimate, 27, White, TextAnchor.MiddleCenter, true);
                 return;
             }
             Text(new Rect(631, 14, 178, 22), demo.KnockoutMode ? "KNOCKOUT" : $"ROUND {f?.round ?? 1} / {demo.RoundCount}", 11, White, TextAnchor.MiddleCenter, true);
@@ -288,7 +290,7 @@ namespace DollFight
                 Text(new Rect(280, demo.showPlayerViews ? 568 : 738, 880, 25), hint, 14, White, TextAnchor.MiddleCenter);
         }
 
-        void Fighter(DuelFrame frame, int player, bool right, string name, Texture portrait, bool showWins, bool live, bool showDrive)
+        void Fighter(DuelFrame frame, int player, bool right, string name, Texture portrait, bool showWins, bool live)
         {
             Color accent = PlayerColor(player);
             float hp = Value(frame?.health, player), guard = Mathf.Clamp01(Value(frame?.guardEnergy, player) / 100);
@@ -335,14 +337,25 @@ namespace DollFight
             Text(new Rect(x, 121, 500, 19), meter, live ? 12 : 9, burned || critical ? Acid : White, right ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight);
             int wins = frame?.wins != null && frame.wins.Length > player ? frame.wins[player] : 0;
             for (int j = 0; showWins && j < (live ? 2 : 3); j++) Slash(new Rect(right ? x + 486 - j * 22 : x + j * 22, 125, 14, 6), j < wins ? Acid : new Color(.22f, .27f, .29f), 3);
-            if (showDrive && frame?.drive != null && frame.drive.Length > player)
+            if (live && frame?.power != null && frame.power.Length > player)
             {
-                float drive = Mathf.Clamp01(frame.drive[player] / 100);
-                Rect rail = new Rect(right ? x + 388 : x, 146, 112, 5);
-                Slash(rail, Ink, 2);
-                Meter(rail, drive, drive >= 1 ? Acid : accent, right);
-                Text(new Rect(right ? rail.x - 205 : rail.xMax + 8, 137, 197, 23), drive >= 1 ? "斗气已满 · 胸前碰拳" : "斗气",
-                    12, drive >= 1 ? Acid : White, right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft);
+                int power = frame.power[player];
+                bool used = frame.ultimateUsed[player];
+                float ultimateCooldown = frame.ultimateCooldown[player];
+                float comboCooldown = frame.comboCooldown[player];
+                bool ready = power == LiveCombat.FullPower && !used && ultimateCooldown <= 0;
+                float rail = right ? x + 388 : x;
+                for (int i = 0; i < LiveCombat.FullPower; i++)
+                {
+                    float cell = rail + (right ? LiveCombat.FullPower - 1 - i : i) * 23;
+                    Slash(new Rect(cell, 145, 20, 7), i < power ? (ready ? Acid : accent) : Ink, 2);
+                }
+                string hint = ready ? "满气 · 胸前碰拳" : used ? "大招本场已用" :
+                    ultimateCooldown > 0 ? $"大招冷却 {ultimateCooldown:0.0}s" : $"{power}/{LiveCombat.FullPower} 斗气";
+                if (comboCooldown > 0) hint += $"  ·  连击 {comboCooldown:0.0}s";
+                else if (power >= LiveCombat.ComboCost && !ready) hint += "  ·  连击就绪";
+                Text(new Rect(right ? rail - 287 : rail + 119, 137, 279, 23), hint,
+                    12, ready ? Acid : White, right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft);
             }
         }
 
@@ -534,16 +547,14 @@ namespace DollFight
             {
                 Text(new Rect(26, 400, 400, 25), "赛制与规则 · 修改后重新开局", 13, Muted);
                 if (Button(new Rect(26, 432, 194, 38), "标准 · 三局两胜", !demo.LivePartyMode) && demo.LivePartyMode)
-                    demo.SetLiveOptions(false, demo.LiveRingOut, demo.LiveOverdrive);
+                    demo.SetLiveOptions(false, demo.LiveRingOut);
                 if (Button(new Rect(232, 432, 194, 38), "派对 · 单局快打", demo.LivePartyMode) && !demo.LivePartyMode)
-                    demo.SetLiveOptions(true, demo.LiveRingOut, demo.LiveOverdrive);
+                    demo.SetLiveOptions(true, demo.LiveRingOut);
                 bool canEdit = GUI.enabled, cloud = demo.SelectedStageId == "cloud";
                 GUI.enabled = canEdit && cloud;
                 if (Button(new Rect(26, 480, 194, 38), cloud ? "推落出界    " + (demo.LiveRingOut ? "开" : "关") : "推落出界 · 云台专用", cloud && demo.LiveRingOut))
-                    demo.SetLiveOptions(demo.LivePartyMode, !demo.LiveRingOut, demo.LiveOverdrive);
+                    demo.SetLiveOptions(demo.LivePartyMode, !demo.LiveRingOut);
                 GUI.enabled = canEdit;
-                if (Button(new Rect(232, 480, 194, 38), "斗气爆发    " + (demo.LiveOverdrive ? "开" : "关"), demo.LiveOverdrive))
-                    demo.SetLiveOptions(demo.LivePartyMode, demo.LiveRingOut, !demo.LiveOverdrive);
                 if (Button(new Rect(26, 541, 194, 38), "判定体  B", demo.showHitboxes)) demo.showHitboxes = !demo.showHitboxes;
                 if (Button(new Rect(232, 541, 194, 38), "自身手脚  H", demo.showSelf)) demo.showSelf = !demo.showSelf;
             }

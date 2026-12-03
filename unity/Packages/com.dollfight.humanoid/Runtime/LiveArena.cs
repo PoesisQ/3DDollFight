@@ -40,6 +40,15 @@ namespace DollFight
             advanceEarned[1 - player] = Mathf.Min(HalfWidth, advanceEarned[1 - player] + metres * AnchorShare);
         }
 
+        internal void LandLunge(int player, float worldX)
+        {
+            float destination = player == 0
+                ? Mathf.Clamp(-worldX, lane[0], lane[1] - MinimumGap)
+                : Mathf.Clamp(-worldX, lane[0] + MinimumGap, lane[1]);
+            anchors[player] = Mathf.Clamp(anchors[player] + destination - lane[player], -HalfWidth, HalfWidth);
+            lane[player] = destination;
+        }
+
         static float DeadZone(float value, float limit) =>
             Mathf.Sign(value) * Mathf.Min(limit, Mathf.Max(0, Mathf.Abs(value) - .03f));
 

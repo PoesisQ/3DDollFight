@@ -426,7 +426,7 @@ namespace DollFight
                     DuelGamepad.Set(vibrationPower * 0.7f, vibrationPower);
                 }
             }
-            if (soundEnabled && volume > 0 && clips != null && voices != null)
+            if (soundEnabled && volume > 0 && clips != null && voices != null && contact.action != "ultimate")
             {
                 float pitch = 0.96f + StableSeed(contact.id + "audio") / (Mathf.PI * 2) * 0.08f;
                 float pan = targetCamera == null ? 0 : Mathf.Clamp((targetCamera.WorldToViewportPoint(

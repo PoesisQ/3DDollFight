@@ -56,12 +56,12 @@ namespace DollFight.Tests
             var hit = One();
             Assert.That(hit.zone, Is.EqualTo("torso"));
             Assert.That(hit.contact.time, Is.InRange(.001f, .059f));
-            Assert.That(hit.contact.damage, Is.EqualTo(7));
+            Assert.That(hit.contact.damage, Is.EqualTo(5));
             Assert.That(hit.contact.position.x, Is.LessThan(0), "World contact is reflected into the replay HUD's stage space.");
             Assert.That(combat.Fighters[0].stance, Is.EqualTo(90));
             Tick(.12f);
             Assert.That(combat.Events, Is.Empty);
-            Assert.That(combat.Fighters[1].hp, Is.EqualTo(93));
+            Assert.That(combat.Fighters[1].hp, Is.EqualTo(95));
         }
 
         [Test]
@@ -70,7 +70,7 @@ namespace DollFight.Tests
             Hand(0, 0, 2); Hand(1, 0, 2);
             Hand(0, 1, 2, 1, 1); Hand(1, 1, 2, 1, 1);
             pose[1].guardMask = 1; pose[1].parryMask = 2;
-            combat = new LiveCombat(null, new LiveCombatProfile { counterBonus = .1f }, true);
+            combat = new LiveCombat(null, new LiveCombatProfile { counterBonus = .1f });
             combat.Submit(0, LiveMove.PalmPush, 0);
             Tick(0);
             var parry = One();
@@ -79,19 +79,21 @@ namespace DollFight.Tests
             Assert.That(parry.knockPlayer, Is.EqualTo(0));
             Assert.That(parry.knockDistance, Is.EqualTo(.25f));
             Assert.That(combat.Fighters[0].staggerUntil, Is.EqualTo(.65f));
-            Assert.That(combat.Fighters[1].meter, Is.EqualTo(22));
+            Assert.That(combat.Fighters[1].power, Is.EqualTo(1));
             Assert.That(combat.Fighters[1].buffMultiplier, Is.EqualTo(1.6f).Within(.001f));
-            // Hitting the staggered attacker while buffed takes only the larger state coefficient.
+            // The parry still grants the counter state. A punch deals fixed damage in that state.
             Hand(1, 1, 0, 1.85f); pose[0].windingUp = true;
             combat.Submit(1, LiveMove.Jab, 1); Tick(.08f);
-            Assert.That(One().contact.damage, Is.EqualTo(Mathf.RoundToInt(7 * 1.25f * 1.6f)));
+            var counter = One().contact;
+            Assert.That(counter.counter, Is.True);
+            Assert.That(counter.damage, Is.EqualTo(5));
         }
 
         [TestCase(0)]
         [TestCase(1)]
         public void SecondHitInAdjacentFrameStillTradesAndCanDoubleKnockOut(int first)
         {
-            combat = new LiveCombat(new LiveCombatProfile { hp = 7 }, new LiveCombatProfile { hp = 7 });
+            combat = new LiveCombat(new LiveCombatProfile { hp = 5 }, new LiveCombatProfile { hp = 5 });
             int second = 1 - first;
             float firstTarget = 2 * second, secondTarget = 2 * first;
             Hand(first, 0, firstTarget);
@@ -101,8 +103,8 @@ namespace DollFight.Tests
             Assert.That(combat.HasPendingContacts, Is.True);
             Hand(second, 0, secondTarget);
             Tick(.012f);
-            Assert.That(combat.Fighters[0].hp, Is.EqualTo(7));
-            Assert.That(combat.Fighters[1].hp, Is.EqualTo(7));
+            Assert.That(combat.Fighters[0].hp, Is.EqualTo(5));
+            Assert.That(combat.Fighters[1].hp, Is.EqualTo(5));
             Tick(.020f);
             Assert.That(combat.Events.Count, Is.EqualTo(2));
             foreach (var evt in combat.Events) Assert.That(evt.knockout && evt.effectiveHit, Is.True);
@@ -137,7 +139,7 @@ namespace DollFight.Tests
             Hand(0, 0, 1.95f); Tick(.10f);
             Assert.That(One().contact.outcome, Is.EqualTo("glancing"));
             Tick(.17f); Assert.That(combat.Events, Is.Empty);
-            Assert.That(combat.Fighters[1].hp, Is.EqualTo(91));
+            Assert.That(combat.Fighters[1].hp, Is.EqualTo(93));
         }
 
         [Test]
@@ -187,7 +189,7 @@ namespace DollFight.Tests
             Assert.That(combat.Fighters[0].stance + combat.Fighters[1].stance, Is.EqualTo(200));
             combat.Submit(0, LiveMove.Kick, 0); Tick(.04f); var kick = One();
             Assert.That(kick.contact.action, Is.EqualTo("kick"));
-            Assert.That(kick.contact.damage, Is.EqualTo(13));
+            Assert.That(kick.contact.damage, Is.EqualTo(7));
             combat.ResetRound(.05f);
             pose[0].visible[12] = true;
             pose[0].bones[12] = new Vector3(2, 1.85f, 0);
@@ -212,7 +214,7 @@ namespace DollFight.Tests
             Hand(0, 1, 2); combat.Submit(0, LiveMove.Jab, 1); Tick(.10f);
             var broken = One(); float start = broken.contact.time;
             Assert.That(broken.contact.outcome, Is.EqualTo("guard_break"));
-            Assert.That(broken.contact.damage, Is.EqualTo(7));
+            Assert.That(broken.contact.damage, Is.EqualTo(5));
             Assert.That(combat.Fighters[1].staggerUntil, Is.EqualTo(start + .8f).Within(.001));
             Assert.That(combat.Fighters[1].burnoutUntil, Is.EqualTo(start + 2).Within(.001));
             combat.Submit(1, LiveMove.Heavy, 1); Tick(start + 1.9f);
@@ -234,7 +236,7 @@ namespace DollFight.Tests
             Hand(1, 0, 2); combat.Submit(0, LiveMove.Heavy, 0); Tick(.04f);
             var impact = One();
             Assert.That(impact.contact.outcome, Is.EqualTo("hit"));
-            Assert.That(impact.contact.damage, Is.EqualTo(20));
+            Assert.That(impact.contact.damage, Is.EqualTo(5));
             Hand(1, 1, 0); combat.Submit(1, LiveMove.Jab, 1); Tick(.08f);
             Assert.That(One().contact.outcome, Is.EqualTo("glancing"));
         }
@@ -244,20 +246,20 @@ namespace DollFight.Tests
         [TestCase(true, false)]
         public void PerfectDodgeRequiresTheStaticCounterfactualAndWaitsForWindowEnd(bool overlap, bool dodge)
         {
-            combat = new LiveCombat(null, null, true);
+            combat = new LiveCombat(null, null);
             Hand(0, 0, .5f, 1.85f);
             if (!overlap) pose[1].bones[4].z = 1;
             combat.Submit(0, LiveMove.Jab, 0); Tick(0);
             pose[1].bones[4].z = 1; pose[1].dodging = dodge; Tick(.04f);
             Hand(0, 0, 2, 1.85f); Tick(.12f); Tick(.23f);
-            Assert.That(combat.Events, Is.Empty); Assert.That(combat.Fighters[1].meter, Is.Zero);
+            Assert.That(combat.Events, Is.Empty); Assert.That(combat.Fighters[1].power, Is.Zero);
             Tick(.26f); combat.FlushContacts();
             if (!overlap || !dodge) { Assert.That(combat.Events, Is.Empty); return; }
             var evaded = combat.Events[0];
             Assert.That(evaded.contact.outcome, Is.EqualTo("perfect_dodge"));
             Assert.That(evaded.contact.time, Is.EqualTo(.24f).Within(.001));
             Assert.That(combat.Fighters[1].buffMultiplier, Is.EqualTo(1.4f));
-            Assert.That(combat.Fighters[1].meter, Is.EqualTo(18));
+            Assert.That(combat.Fighters[1].power, Is.Zero);
             Tick(.28f); Assert.That(combat.Events, Is.Empty);
         }
 
@@ -288,19 +290,19 @@ namespace DollFight.Tests
             Assert.That(combat.Fighters[0].stance, Is.EqualTo(95.65f).Within(.001));
         }
 
-        [TestCase(false, 6, 5)]
-        [TestCase(true, 7, 7)]
-        public void ComboProtectionAndKnockbackFollowTheSelectedProfile(bool agile, int third, int fourth)
+        [TestCase(false, 3, 3)]
+        [TestCase(true, 4, 4)]
+        public void PalmPushComboProtectionAndKnockbackFollowTheSelectedProfile(bool agile, int third, int fourth)
         {
             combat = new LiveCombat(new LiveCombatProfile { lateComboMultiplier = agile ? .95f : 0 }, null);
             Hand(0, 0, 2);
             for (int i = 0; i < 4; i++)
             {
-                combat.Submit(0, LiveMove.Jab, 0); Tick(i * .56f);
+                combat.Submit(0, LiveMove.PalmPush, 0); Tick(i * .56f);
                 var hit = One();
                 Assert.That(hit.contact.comboCount, Is.EqualTo(i + 1));
-                Assert.That(hit.contact.damage, Is.EqualTo(i < 2 ? 7 : i == 2 ? third : fourth));
-                Assert.That(hit.knockDistance, Is.EqualTo(i < 2 ? .10f : .16f).Within(.001));
+                Assert.That(hit.contact.damage, Is.EqualTo(i < 2 ? 4 : i == 2 ? third : fourth));
+                Assert.That(hit.knockDistance, Is.EqualTo(i < 2 ? .45f : .72f).Within(.001));
             }
         }
 
@@ -309,7 +311,7 @@ namespace DollFight.Tests
         {
             combat = new LiveCombat(null, new LiveCombatProfile { hp = 115, heavyArmor = true, heavyGuardMultiplier = 1.25f });
             Hand(0, 0, 2); combat.Submit(0, LiveMove.Jab, 0); combat.Submit(1, LiveMove.Heavy, 0); Tick(0); One();
-            Assert.That(combat.Fighters[1].hp, Is.EqualTo(108));
+            Assert.That(combat.Fighters[1].hp, Is.EqualTo(110));
             Assert.That(combat.Fighters[1].staggerUntil, Is.Zero);
             combat.ResetRound();
             Hand(0, 1, 0); pose[0].guardMask = 2; Hand(1, 0, 0);
@@ -320,31 +322,75 @@ namespace DollFight.Tests
         }
 
         [Test]
-        public void MeterRewardsActivateFiveSecondsOfOverdriveAndNormalGuardChip()
+        public void EffectiveUltimateIsLimitedPerPlayerForTheWholeMatch()
         {
-            combat = new LiveCombat(null, new LiveCombatProfile { hp = 115 }, true);
-            Hand(0, 0, 2);
-            Hand(1, 0, 2);
-            for (int n = 0; n < 10; n++)
+            ChargeByHitting(0, 0, 6);
+            Assert.That(combat.Fighters[0].power, Is.EqualTo(5));
+            Assert.That(combat.Fighters[1].power, Is.Zero);
+            Assert.That(combat.TryStartSkill(0, DuelSkill.Super, 4), Is.True);
+            Assert.That(combat.ResolveSkillContact(false, 4), Is.EqualTo(DuelSkillContact.Hit));
+            Assert.That(combat.FinishSkillDamage(4), Is.EqualTo(35));
+            Assert.That(combat.FinishSkillDamage(4), Is.Zero);
+            Assert.That(combat.Fighters[0].power, Is.Zero);
+            Assert.That(combat.Fighters[1].hp, Is.EqualTo(35));
+            combat.EndSkill(4);
+
+            for (int round = 2; round <= 3; round++)
             {
-                combat.Submit(0, LiveMove.Jab, 0); Tick(n * .6f); One();
+                float start = 55 * (round - 1);
+                combat.ResetRound(start);
+                Assert.That(combat.Fighters[0].power, Is.Zero);
+                ChargeByHitting(0, start, 5);
+                Assert.That(combat.TryStartSkill(0, DuelSkill.Super, start + 3), Is.False);
             }
-            var f = combat.Fighters[0];
-            Assert.That(f.meter, Is.EqualTo(100));
-            float stance = f.stance;
-            pose[0].overdriveGesture = true; Tick(5.42f);
-            Assert.That(f.meter, Is.Zero);
-            Assert.That(f.stance, Is.EqualTo(Mathf.Min(100, stance + 50)).Within(.001));
-            Assert.That(f.overdriveUntil, Is.EqualTo(10.4f).Within(.001));
-            pose[0].overdriveGesture = false;
-            Hand(1, 0, 2); pose[1].guardMask = 1;
-            combat.Submit(0, LiveMove.Jab, 0); Tick(5.80f);
-            var chip = One();
-            Assert.That(chip.contact.outcome, Is.EqualTo("block"));
-            Assert.That(chip.contact.damage, Is.EqualTo(2));
-            combat.ResetRound(6, party: true);
-            Assert.That(combat.Fighters[1].hp, Is.EqualTo(100));
-            Assert.That(f.meter + f.overdriveUntil, Is.Zero);
+            ChargeByHitting(1, 114, 5);
+            Assert.That(combat.TryStartSkill(1, DuelSkill.Super, 117), Is.True);
+            Assert.That(combat.Fighters[1].ultimateUsed, Is.False);
+            Assert.That(new LiveCombat(null, null).Fighters[0].ultimateUsed, Is.False);
+        }
+
+        [Test]
+        public void BlockedUltimateConsumesPowerAndAppliesCooldownWithoutUsingMatchLimit()
+        {
+            ChargeByHitting(0, 0, 5);
+            Assert.That(combat.TryStartSkill(0, DuelSkill.Super, 3), Is.True);
+            Assert.That(combat.ResolveSkillContact(true, 3.1f), Is.EqualTo(DuelSkillContact.Block));
+            Assert.That(combat.Fighters[0].power, Is.Zero);
+            Assert.That(combat.Fighters[0].ultimateUsed, Is.False);
+            Assert.That(combat.Fighters[1].power, Is.EqualTo(1));
+            Assert.That(combat.Fighters[1].hp, Is.EqualTo(75));
+            ChargeByHitting(0, 3.6f, 5);
+            Assert.That(combat.TryStartSkill(0, DuelSkill.Super, 10), Is.False);
+            Assert.That(combat.TryStartSkill(0, DuelSkill.Super, 11.2f), Is.True);
+            combat.EndSkill(11.8f);
+            Assert.That(combat.Fighters[0].ultimateUsed, Is.False);
+        }
+
+        [Test]
+        public void ComboBreaksGuardCostsThreePowerAndCanBeUsedAgainAfterCooldown()
+        {
+            ChargeByHitting(0, 0, 3);
+            Assert.That(combat.TryStartSkill(0, DuelSkill.Combo, 2), Is.True);
+            Assert.That(combat.ResolveSkillContact(true, 2.25f), Is.EqualTo(DuelSkillContact.GuardBreak));
+            Assert.That(combat.Fighters[1].stance, Is.Zero);
+            Assert.That(combat.FinishSkillDamage(2.25f), Is.EqualTo(18));
+            Assert.That(combat.Fighters[0].power, Is.Zero);
+            Assert.That(combat.Fighters[1].hp, Is.EqualTo(67));
+            combat.EndSkill(2.25f);
+            ChargeByHitting(0, 3, 3);
+            Assert.That(combat.TryStartSkill(0, DuelSkill.Combo, 7.24f), Is.False);
+            Assert.That(combat.TryStartSkill(0, DuelSkill.Combo, 7.25f), Is.True);
+        }
+
+        void ChargeByHitting(int player, float time, int hits)
+        {
+            Hand(player, 0, 2 * (1 - player));
+            for (int n = 0; n < hits; n++)
+            {
+                combat.Submit(player, LiveMove.Jab, 0);
+                Tick(time + n * .6f);
+                Assert.That(One().effectiveHit, Is.True);
+            }
         }
     }
 }

@@ -433,7 +433,7 @@ namespace DollFight.Tests
         }
 
         [Test]
-        public void ChestFistsEmitOneOverdriveGesturePerHold()
+        public void ChestFistsEmitOneUltimateGesturePerHold()
         {
             input.ObserveHand(0, .8f, 0);
             input.ObserveHand(1, .8f, 0);
@@ -441,11 +441,28 @@ namespace DollFight.Tests
             Reach(1, .20f, -.14f);
             input.Sample(pose, 0);
             input.Sample(pose, .20f);
-            Assert.That(input.OverdriveGesture, Is.False);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
             input.Sample(pose, .31f);
-            Assert.That(input.OverdriveGesture, Is.True);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.Super));
             input.Sample(pose, .50f);
-            Assert.That(input.OverdriveGesture, Is.False);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
+        }
+
+        [Test]
+        public void CrossedArmsTriggerTheComboAfterTheHold()
+        {
+            pose.visible[6] = pose.visible[9] = true;
+            pose.joints[6] = new Vector3(-.27f, .34f, .12f);
+            pose.joints[9] = new Vector3(.27f, .34f, .12f);
+            Reach(0, .18f, .29f);
+            Reach(1, .18f, -.29f);
+            input.Sample(pose, 0);
+            input.Sample(pose, .21f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
+            input.Sample(pose, .23f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.Combo));
+            input.Sample(pose, .32f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
         }
     }
 }

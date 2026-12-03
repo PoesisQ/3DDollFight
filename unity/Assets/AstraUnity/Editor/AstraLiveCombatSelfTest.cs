@@ -88,15 +88,16 @@ namespace AstraUnity.Editor
             readonly Stopwatch clock = Stopwatch.StartNew();
             readonly UdpClient udp = new UdpClient(AddressFamily.InterNetwork);
             readonly SkeletonFrame[] bodies = { MakeBody(0), MakeBody(1) };
-            readonly HandEntry openHand = MakeHand(false), closedHand = MakeHand(true);
-            readonly HandFrame handFrame = new HandFrame { version = 4, session = "live-check-hand", hands = new HandEntry[1] };
+            readonly HandEntry openHand = MakeHand(false), closedHand = MakeHand(true), closedLeft = MakeHand(true, "Left");
+            readonly HandFrame handFrame = new HandFrame { version = 4, session = "live-check-hand" };
+            readonly HandEntry[] oneHand = new HandEntry[1], bothHands = new HandEntry[2];
             readonly AstraLivePlayer[] rigs = new AstraLivePlayer[2];
             readonly float[] stepMm = new float[2];
             readonly HashSet<string> moves = new HashSet<string>(), hits = new HashSet<string>();
             readonly IPEndPoint[] ports = { Local(7001), Local(7002), Local(7011) };
             DollFightDemo game;
             string phase = "loading", lastImpact = "none", undergroundSummary;
-            bool feeding, tPose = true, fist, hideLegs, attacking;
+            bool feeding, tPose = true, fist, hideLegs, attacking, chestFists;
             float extension, openingGap, hitHp = float.NaN, minimumStance = 100, closestTorso = float.PositiveInfinity;
             long sequence;
             double nextPacket;
@@ -135,7 +136,8 @@ namespace AstraUnity.Editor
                 var frame = game.CurrentFrame;
                 openingGap = frame.distance;
                 Check(Mathf.Abs(openingGap - LiveArena.OpeningGap) < .03f && !frame.upperBody &&
-                    frame.health[1] == frame.maxHealth[1], "Unexpected initial distance, tracking mode or health.");
+                    frame.health[1] == frame.maxHealth[1] && frame.roundRemaining > 54f,
+                    "Unexpected initial distance, tracking mode, health or round timer.");
                 float initialHp = frame.health[1];
                 fist = true;
                 await Pump("stepping into range before P2 holds position", 4, age => {
@@ -157,6 +159,7 @@ namespace AstraUnity.Editor
                 Check(frame.health[0] == frame.maxHealth[0] && rigs[1].Gestures.Shape(1, Time.unscaledTime) == LiveHandShape.Untracked,
                     "The stationary skeleton-only player unexpectedly attacked or received a hand stream.");
                 Debug.Log("ASTRA_LIVE_COMBAT_HITS " + Diagnostics());
+                await VerifyUltimate(frame);
                 hideLegs = true;
                 await Pump("half-body fairness after P2 loses both legs", 6, _ => frame.upperBody);
                 float frozen = frame.roundRemaining;
@@ -169,7 +172,8 @@ namespace AstraUnity.Editor
                 game.Restart();
                 Check(frame.roundState == "waiting" && frame.time == 0 && frame.round == 1 &&
                     frame.health[0] == frame.maxHealth[0] && frame.health[1] == initialHp &&
-                    frame.guardEnergy[0] == 100 && frame.guardEnergy[1] == 100 && game.Feedback.LastContact == null,
+                    frame.guardEnergy[0] == 100 && frame.guardEnergy[1] == 100 && game.Feedback.LastContact == null &&
+                    !frame.ultimateUsed[0] && frame.power[0] == 0,
                     "Rematch did not reset live clock, HP, stance and contact feedback.");
                 phase = "rematch verified";
                 undergroundSummary = Diagnostics();
@@ -190,6 +194,42 @@ namespace AstraUnity.Editor
                     rigs[1].handReceiver.IsListening && game.CurrentFrame.round == 1,
                     "Cloud failed to retain its live ports and start round one.");
                 phase = "Cloud ring-out match started";
+            }
+
+            async Task VerifyUltimate(DuelFrame frame)
+            {
+                attacking = true;
+                await Pump("charge P1 from five live hits", 10, age => {
+                    float beat = Mathf.Repeat(age, 1.0f);
+                    extension = beat < .17f ? beat / .17f : beat < .40f ? 1f : Mathf.Clamp01(1f - (beat - .40f) / .25f);
+                    stepMm[1] = 150 + Mathf.Min(hits.Count, 5) * 68;
+                    return frame.power[0] == LiveCombat.FullPower;
+                });
+                attacking = false;
+                extension = 0;
+                chestFists = true;
+                var camera = game.MainCamera;
+                game.Feedback.RestoreCamera(camera);
+                int mask = camera.cullingMask;
+                float fov = camera.fieldOfView;
+                Vector3 position = camera.transform.position;
+                float hp = frame.health[1];
+                await Pump("chest fists accepted and ultimate started", 5, _ => game.ActiveUltimate == "焰环");
+                Check(frame.power[0] == 0, "Ultimate did not consume all five gauges.");
+                if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+                    Check(camera.cullingMask != mask, "Ultimate stage did not change the main camera's layers.");
+                chestFists = false;
+                await Pump("ultimate deducts 35 HP", 6, _ => frame.ultimateUsed[0]);
+                Check(frame.health[1] == hp - LiveCombat.SuperDamage, "Ultimate damage was not applied once.");
+                await Pump("ultimate restores the main camera", 6, _ => game.ActiveUltimate == null);
+                Check(frame.health[1] == hp - LiveCombat.SuperDamage && frame.ultimateUsed[0] &&
+                    camera.cullingMask == mask && Mathf.Abs(camera.fieldOfView - fov) < .001f &&
+                    Vector3.Distance(camera.transform.position, position) < .01f && frame.roundState == "fighting",
+                    $"Unexpected return from ultimate. HP={frame.health[1]}, mask={camera.cullingMask}/{mask}, " +
+                    $"FOV={camera.fieldOfView}/{fov}, camera offset={Vector3.Distance(camera.transform.position, position)}, " +
+                    $"round={frame.roundState}, used={frame.ultimateUsed[0]}.");
+                hitHp = frame.health[1];
+                Debug.Log("ASTRA_LIVE_ULTIMATE_TEST_PASS");
             }
 
             bool FindGame(string scene)
@@ -284,8 +324,19 @@ namespace AstraUnity.Editor
                         }
                         if (i == 0)
                         {
-                            joints[6].position = Vector3.Lerp(new Vector3(340, 255, 2030), new Vector3(155, 410, 1750), extension) + depth;
-                            joints[17].position = Vector3.Lerp(new Vector3(150, 365, 1870), new Vector3(40, 365, 1470), extension) + depth;
+                            if (chestFists)
+                            {
+                                joints[3].position = new Vector3(-254, 225, 1940) + depth;
+                                joints[6].position = new Vector3(254, 225, 1940) + depth;
+                                joints[16].position = new Vector3(-40, 397, 1800) + depth;
+                                joints[17].position = new Vector3(40, 397, 1800) + depth;
+                                joints[4].position = joints[16].position + (joints[16].position - joints[3].position).normalized * 70;
+                            }
+                            else
+                            {
+                                joints[6].position = Vector3.Lerp(new Vector3(340, 255, 2030), new Vector3(155, 410, 1750), extension) + depth;
+                                joints[17].position = Vector3.Lerp(new Vector3(150, 365, 1870), new Vector3(40, 365, 1470), extension) + depth;
+                            }
                             joints[7].position = joints[17].position + (joints[17].position - joints[6].position).normalized * 70;
                         }
                     }
@@ -293,10 +344,21 @@ namespace AstraUnity.Editor
                 }
                 handFrame.sequence = sequence; handFrame.timestampMs = clock.ElapsedMilliseconds;
                 var hand = fist ? closedHand : openHand;
-                Vector3 w = bodies[0].bodies[0].joints[17].position;
-                hand.wrist[0] = w.x; hand.wrist[1] = w.y; hand.wrist[2] = w.z;
+                UpdateWrist(hand, 17);
+                handFrame.hands = chestFists ? bothHands : oneHand;
                 handFrame.hands[0] = hand;
+                if (chestFists)
+                {
+                    UpdateWrist(closedLeft, 16);
+                    handFrame.hands[1] = closedLeft;
+                }
                 Transmit(handFrame, ports[2]);
+            }
+
+            void UpdateWrist(HandEntry hand, int index)
+            {
+                Vector3 wrist = bodies[0].bodies[0].joints[index].position;
+                hand.wrist[0] = wrist.x; hand.wrist[1] = wrist.y; hand.wrist[2] = wrist.z;
             }
 
             void Transmit(object packet, IPEndPoint endpoint)
@@ -313,9 +375,9 @@ namespace AstraUnity.Editor
                     bodies = new[] { new SkeletonBody { id = 1, status = 2, joints = joints } } };
             }
 
-            static HandEntry MakeHand(bool clenched)
+            static HandEntry MakeHand(bool clenched, string side = "Right")
             {
-                var hand = new HandEntry { side = "Right", confidence = .98f, gesture = clenched ? "fist" : "open", scaleMm = 82,
+                var hand = new HandEntry { side = side, confidence = .98f, gesture = clenched ? "fist" : "open", scaleMm = 82,
                     joints = new float[63], curls = new float[15], basis = Identity, wrist = new float[3] };
                 for (int finger = 0; finger < 5; finger++)
                 {

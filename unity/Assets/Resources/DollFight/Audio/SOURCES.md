@@ -30,3 +30,9 @@ No Kenney logo is used.
 downloads. Each sample has a quiet synthesized impact underneath; missing samples
 fall back to the complete synthesized sound. Feedback owns and destroys only its
 generated clips, never the shared Resources clips.
+
+## Live ultimate sound effects
+
+`ultimate-ember.wav` and `ultimate-stone.wav` are original stereo effects
+synthesized by `tools/generate_ultimate_audio.py`. The impact peaks land at
+2.76 and 2.96 seconds after cinematic entry.

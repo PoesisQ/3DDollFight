@@ -11,7 +11,7 @@ namespace DollFight
         public int guardMask, parryMask;
         // Bits 0/1 are left/right hands; bits 2/3 are left/right legs.
         public int windupMask;
-        public bool windingUp, crouching, dodging, overdriveGesture;
+        public bool windingUp, crouching, dodging;
 
         public LiveCombatFrame()
         {

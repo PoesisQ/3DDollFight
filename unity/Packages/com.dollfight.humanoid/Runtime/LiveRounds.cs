@@ -7,10 +7,11 @@ namespace DollFight
     {
         public readonly DuelFrame Frame = new DuelFrame {
             health = new float[2], maxHealth = new float[2], guardEnergy = new float[2],
-            drive = new float[2], burnout = new bool[2], wins = new int[2]
+            power = new int[2], ultimateUsed = new bool[2], comboCooldown = new float[2],
+            ultimateCooldown = new float[2], burnout = new bool[2], wins = new int[2]
         };
         public bool Party { get; private set; }
-        public float Regulation => Party ? 55f : 35f;
+        public float Regulation => 55f;
         public bool Fighting => Frame.roundState == "fighting";
         public bool Finished => Frame.matchState == "finished";
         public float Elapsed { get; private set; }
@@ -66,13 +67,15 @@ namespace DollFight
         // The final sweep is clipped at the buzzer. Party overtime has no time limit.
         public float FightStep(float dt) => Party && Frame.overtime ? dt : Mathf.Min(dt, Frame.roundRemaining);
 
-        public void AdvanceFight(float dt, bool firstScored, bool secondScored, bool firstOut, bool secondOut)
+        public void AdvanceFight(float dt, bool firstScored, bool secondScored, bool firstOut, bool secondOut,
+            bool skillResolving = false)
         {
             if (!Fighting) return;
             Elapsed += dt;
             Frame.time = Elapsed;
             bool unlimited = Party && Frame.overtime;
             Frame.roundRemaining = unlimited ? Frame.roundRemaining + dt : Mathf.Max(0, Frame.roundRemaining - dt);
+            if (skillResolving) return;
             bool firstLost = Frame.health[0] <= 0 || firstOut;
             bool secondLost = Frame.health[1] <= 0 || secondOut;
             if (!Party && Frame.overtime && (firstScored || secondScored))

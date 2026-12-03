@@ -344,8 +344,8 @@ namespace DollFight
         readonly Arm[] arms = { new Arm(), new Arm() };
         readonly Leg[] legs = { new Leg(), new Leg() };
         readonly List<LiveGestureStrike> strikes = new List<LiveGestureStrike>(4);
-        float sampledAt, nextParry, overdriveHeldAt;
-        bool overdriveUsed;
+        float sampledAt, nextParry, superHeldAt, comboHeldAt;
+        bool superConsumed, comboConsumed;
 
         public IReadOnlyList<LiveGestureStrike> Strikes => strikes;
         public bool Guard(int side) => arms[side].guard;
@@ -361,7 +361,7 @@ namespace DollFight
         public bool Crouching { get; private set; }
         public bool Dodging { get; private set; }
         public bool ForwardLean { get; private set; }
-        public bool OverdriveGesture { get; private set; }
+        public DuelSkill SkillGesture { get; private set; }
 
         public LiveGestureInput() { Reset(); }
 
@@ -374,8 +374,9 @@ namespace DollFight
                 legs[side].Reset();
             }
             strikes.Clear();
-            sampledAt = nextParry = overdriveHeldAt = Never;
-            overdriveUsed = OverdriveGesture = PalmStartup = Crouching = Dodging = ForwardLean = false;
+            sampledAt = nextParry = superHeldAt = comboHeldAt = Never;
+            superConsumed = comboConsumed = PalmStartup = Crouching = Dodging = ForwardLean = false;
+            SkillGesture = DuelSkill.None;
         }
 
         public void ObserveHand(int side, float grip, float now) { hands[side].Observe(grip, now); }
@@ -391,7 +392,7 @@ namespace DollFight
         public void Sample(LiveSensorPose pose, float now, bool weakened = false)
         {
             strikes.Clear();
-            OverdriveGesture = false;
+            SkillGesture = DuelSkill.None;
             if (!float.IsFinite(now) || now <= sampledAt) return;
             float dt = now - sampledAt;
             sampledAt = now;
@@ -439,17 +440,55 @@ namespace DollFight
                     }
             }
 
-            if (dt > MaxSampleGap) { overdriveHeldAt = Never; overdriveUsed = false; }
+            if (dt > MaxSampleGap)
+            {
+                superHeldAt = comboHeldAt = Never;
+                superConsumed = comboConsumed = false;
+            }
             bool chestFists = bothWrists && wristGap < .16f &&
                 hands[0].At(now) == LiveHandShape.Fist && hands[1].At(now) == LiveHandShape.Fist &&
                 Mathf.Abs((pose.joints[7].x + pose.joints[10].x - pose.joints[5].x - pose.joints[8].x) * .5f) < .38f * armLength &&
                 AtChest(arms[0], armLength) && AtChest(arms[1], armLength);
-            if (!chestFists) { overdriveHeldAt = Never; overdriveUsed = false; }
-            else
+            bool crossed = !chestFists && ArmsCrossed(pose);
+            if (Held(chestFists, now, .30f, ref superHeldAt, ref superConsumed)) SkillGesture = DuelSkill.Super;
+            if (Held(crossed, now, .22f, ref comboHeldAt, ref comboConsumed)) SkillGesture = DuelSkill.Combo;
+        }
+
+        static bool Held(bool matching, float now, float duration, ref float since, ref bool consumed)
+        {
+            if (!matching)
             {
-                if (overdriveHeldAt == Never) overdriveHeldAt = now;
-                if (!overdriveUsed && now - overdriveHeldAt >= .30f)
-                    overdriveUsed = OverdriveGesture = true;
+                since = Never;
+                consumed = false;
+                return false;
+            }
+            if (since == Never) since = now;
+            if (consumed || now - since < duration) return false;
+            consumed = true;
+            return true;
+        }
+
+        static bool ArmsCrossed(LiveSensorPose pose)
+        {
+            for (int joint = 5; joint <= 10; joint++)
+                if (!pose.visible[joint]) return false;
+            Vector3 left = pose.joints[5], right = pose.joints[8];
+            Vector3 across = Vector3.ProjectOnPlane(right - left, Vector3.up);
+            float width = across.magnitude;
+            if (width < .12f) return false;
+            across /= width;
+            Vector3 chest = (left + right) * .5f;
+            return Crossed(5, 1) && Crossed(8, -1);
+
+            bool Crossed(int shoulder, int sign)
+            {
+                Vector3 hand = pose.joints[shoulder + 2], elbow = pose.joints[shoulder + 1];
+                Vector3 baseJoint = pose.joints[shoulder], relative = hand - chest;
+                float reach = Vector3.Distance(baseJoint, elbow) + Vector3.Distance(elbow, hand);
+                return sign * Vector3.Dot(relative, across) > .14f * width &&
+                    relative.y > -.55f * width && relative.y < .65f * width &&
+                    relative.z > .12f * width && relative.z < 1.15f * width &&
+                    Vector3.Distance(baseJoint, hand) < .9f * reach;
             }
         }
 

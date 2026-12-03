@@ -14,7 +14,7 @@ Unity 现有街机美术升级：工业擂台、角色补光与接触阴影、�
 
 ## Astra 摄像头接入
 
-双人对战使用 `Assets/AstraUnity/DualCameraGame.unity`。两台 Astra 各自提供身体和手部输入，Unity 实时判定命中、体势、击退和胜负。默认三局两胜，每局 35 秒。单摄玩家可在 `SingleCameraGame.unity` 练习，P2 为固定靶。[使用说明](使用说明.md)
+双人对战使用 `Assets/AstraUnity/DualCameraGame.unity`。两台 Astra 各自提供身体和手部输入，Unity 实时判定命中、体势、击退和胜负。默认三局两胜，每局 55 秒。攒满 5 格斗气后，胸前双拳相碰 0.30 秒可尝试大招，每名玩家整场最多命中一次。单摄玩家可在 `SingleCameraGame.unity` 练习，P2 为固定靶。[使用说明](使用说明.md)
 
 ## Unity 入口
 
