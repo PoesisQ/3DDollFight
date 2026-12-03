@@ -284,7 +284,8 @@ namespace DollFight
                     }
                     return;
                 }
-                bool forward = velocity.z >= 1.35f && velocity.z >= horizontal && velocity.z >= vertical;
+                bool forward = (velocity.z >= 1.35f && velocity.z >= horizontal && velocity.z >= vertical) ||
+                    (velocity.y > 0 && speed >= 1.35f && velocity.z >= .65f * speed && velocity.z >= horizontal);
                 bool across = horizontal > 1.50f && horizontal >= Mathf.Abs(velocity.z) && horizontal >= vertical &&
                     (outward < 0 || reach.z > .15f * scale);
                 bool up = velocity.y > 1.45f && velocity.y >= horizontal && velocity.y >= Mathf.Abs(velocity.z) &&

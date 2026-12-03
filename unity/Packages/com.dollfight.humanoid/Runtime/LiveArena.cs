@@ -5,7 +5,7 @@ namespace DollFight
 {
     public sealed class LiveArena
     {
-        public const float HalfWidth = 2.2f, MinimumGap = .62f, OpeningGap = 1.45f;
+        public const float HalfWidth = 2.2f, MinimumGap = .55f, OpeningGap = 1.45f, SingleCameraOpeningGap = 1.20f;
         const float KnockTime = .25f, AnchorShare = .8f;
         readonly float[] anchors = new float[2], lane = new float[2], lunge = new float[2];
         readonly float[] advanceEarned = new float[2];
@@ -20,12 +20,12 @@ namespace DollFight
         public Vector3 Horizontal(int player) =>
             new Vector3(-lane[player], 0, (player == 0 ? 1 : -1) * steps[player].x);
 
-        public void Reset()
+        public void Reset(float openingGap = OpeningGap)
         {
             impulses.Clear();
             for (int i = 0; i < 2; i++)
             {
-                anchors[i] = lane[i] = (i == 0 ? -.5f : .5f) * OpeningGap;
+                anchors[i] = lane[i] = (i == 0 ? -.5f : .5f) * openingGap;
                 steps[i] = Vector2.zero;
                 lunge[i] = 0;
                 advanceEarned[i] = 0;
@@ -55,7 +55,7 @@ namespace DollFight
             float claimed = Mathf.Min(advanceEarned[player], recovered);
             advanceEarned[player] -= claimed;
             anchors[player] = Mathf.Clamp(anchors[player] + (player == 0 ? claimed : -claimed), -HalfWidth, HalfWidth);
-            assisting[player] = strikingAndLeaning && (assisting[player] || (Gap >= .85f && Gap <= 1.35f));
+            assisting[player] = strikingAndLeaning && (assisting[player] || (Gap >= MinimumGap && Gap <= 1.35f));
             lunge[player] = Mathf.MoveTowards(lunge[player], assisting[player] ? .12f : 0, dt * (assisting[player] ? 1.5f : .6f));
         }
 

@@ -59,8 +59,7 @@ namespace AstraUnity
             if (!tPose || !TorsoFrame(body, false, out chestReference)) chestReference = neutral;
             pelvisDelta = chestDelta = Quaternion.identity;
             if (!tPose || !Direction(body, (int)JointType.Neck, (int)JointType.Head, out headReference))
-                headReference = (liveBones[4].position - liveBones[3].position).normalized;
-            if (headReference.sqrMagnitude < .5f) headReference = Vector3.up;
+                headReference = Vector3.up;
             // SDK deltas are relative to the person's calibration pose. Only
             // the T-pose shares the avatar's imported rotation reference.
             hasHeadOrientation = tPose && JointFrame(body, JointType.Head, out headOrientationBind);
@@ -192,6 +191,8 @@ namespace AstraUnity
             Vector3 axis = chestDelta * headReference;
             if (!Direction(body, (int)JointType.Neck, (int)JointType.Head, out var current)) current = axis;
             Quaternion swing = Quaternion.FromToRotation(axis, current);
+            float swingAngle = Quaternion.Angle(Quaternion.identity, swing);
+            if (swingAngle > 45f) swing = Quaternion.Slerp(Quaternion.identity, swing, 45f / swingAngle);
             Quaternion fullSwing = swing * chestDelta;
             float twist = 0f;
             if (hasHeadOrientation && JointFrame(body, JointType.Head, out var head))

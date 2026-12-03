@@ -447,5 +447,27 @@ namespace DollFight.Tests
             input.Sample(pose, .50f);
             Assert.That(input.OverdriveGesture, Is.False);
         }
+
+        [Test]
+        public void DiagonalUpwardHeadPunchFromGuardCommitsJabWhilePureLiftDoesNot()
+        {
+            input.ObserveHand(0, .8f, 0);
+            // Guard at chest height (-0.10 m) punching forward-upward to head (+0.18 m, vy > vz).
+            Reach(0, .12f, 0, -.10f);
+            input.Sample(pose, 0);
+            Reach(0, .25f, 0, .04f);
+            input.Sample(pose, .10f);
+            Reach(0, .38f, 0, .18f);
+            input.Sample(pose, .20f);
+            Strike(LiveMove.Jab, 0);
+
+            // Pure vertical raise with no forward drive must not fire a punch.
+            input.ObserveHand(1, .8f, .25f);
+            Reach(1, .12f, 0, -.10f);
+            input.Sample(pose, .25f);
+            Reach(1, .12f, 0, .25f);
+            input.Sample(pose, .40f);
+            Assert.That(input.Strikes, Is.Empty);
+        }
     }
 }
