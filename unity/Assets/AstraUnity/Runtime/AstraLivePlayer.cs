@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace AstraUnity
 {
-    // Experimental position-based P1 retargeting. Offline combat remains paused.
+    // Position-based body and hand retargeting shared by the camera scenes.
     [DefaultExecutionOrder(12500)]
     public sealed class AstraLivePlayer : MonoBehaviour
     {
@@ -1059,7 +1059,8 @@ namespace AstraUnity
                 initialAnkleY = Mathf.Min(actor.Bones[13].position.y, actor.Bones[17].position.y);
                 playerWorldCamera = playerBodyCamera = null;
             }
-            game.playing = false; // Do not present prerecorded fighting events as live results.
+            if (dualCamera) game.EnableLiveCombat();
+            else game.playing = false;
             if (game.SelectionOpen) { status = "Choose characters and arena, then press C in T-pose"; return; }
             // The match is on: bring the camera up without being asked. Starting
             // it here rather than in Start() means the sensor is not held open
@@ -1069,6 +1070,7 @@ namespace AstraUnity
                 pipelineStarted = true;
                 StartPipeline();
             }
+            if (game.ControlsLivePose(Slot)) return;
             var frame = receiver.LatestFrame;
             bool frameHasBody = frame != null && frame.bodies.Length > 0;
             if (frameHasBody)
@@ -1156,11 +1158,13 @@ namespace AstraUnity
                 left.status == 0 || right.status == 0 || leftWrist.status == 0 || rightWrist.status == 0) return false;
             Vector3 l = receiver.ToLocalPosition(left.position), r = receiver.ToLocalPosition(right.position);
             Vector3 lw = receiver.ToLocalPosition(leftWrist.position), rw = receiver.ToLocalPosition(rightWrist.position);
-            float shoulderWidth = Vector3.Distance(l, r);
+            Vector3 across = Vector3.ProjectOnPlane(r - l, Vector3.up);
+            float shoulderWidth = across.magnitude;
             if (shoulderWidth < 0.15f) return false;
+            across /= shoulderWidth;
             return Mathf.Abs(lw.y - l.y) < shoulderWidth * 0.8f && Mathf.Abs(rw.y - r.y) < shoulderWidth * 0.8f &&
-                Mathf.Abs(lw.x - l.x) > shoulderWidth * 0.4f && Mathf.Abs(rw.x - r.x) > shoulderWidth * 0.4f &&
-                (lw.x - l.x) * (rw.x - r.x) < 0;
+                Vector3.Dot(lw - l, across) < -shoulderWidth * 0.4f &&
+                Vector3.Dot(rw - r, across) > shoulderWidth * 0.4f;
         }
 
         public bool Calibrate(SkeletonBody body)
@@ -1284,7 +1288,8 @@ namespace AstraUnity
             Calibrated = true; bodySeenSince = -1f;
             calibrateNote = null;
             stanceBound = !useRestPose; calibratedAt = Time.unscaledTime;
-            status = useRestPose ? "Live " + PlayerTag + "; replay combat paused" : "Live " + PlayerTag + " (站姿绑定); replay combat paused";
+            status = "Live " + PlayerTag + (useRestPose ? "（T 姿校准）" : "（站姿绑定）") +
+                (dualCamera ? " · 双摄体感对战" : " · 回放暂停");
             return true;
         }
 
@@ -1584,16 +1589,97 @@ namespace AstraUnity
             // `Calibrated` is what made a 74 second session of correctly
             // detected hands do nothing at all on screen: the body never held
             // the T-pose, so `ApplyHands` was never reached.
-            SkeletonBody body = null;
-            if (Calibrated && receiver.IsReceiving && receiver.LatestFrame.bodies.Length > 0)
+            var frame = receiver.LatestFrame;
+            var body = receiver.IsReceiving && frame.bodies.Length > 0 ? frame.bodies[0] : null;
+            bool bound = body != null && Calibrated && body.id == CalibratedBodyId && frame.session == calibratedSession;
+            DuelLivePose pose = default;
+            bool fresh = body != null && receiver.AgeSeconds <= .20 && ReadDuelPose(body, out pose);
+            if (dualCamera && bound && fresh) game.ReportLiveCombatPose(Slot, pose);
+            if (game.ControlsLivePose(Slot))
             {
-                var candidate = receiver.LatestFrame.bodies[0];
-                if (candidate.id == CalibratedBodyId && receiver.LatestFrame.session == calibratedSession)
-                    body = candidate;
+                if (bound && fresh) game.ReportLiveCollisionPose(Slot);
+                return;
             }
-            if (body != null) { lastBody = body; lastBodyAt = Time.unscaledTime; ApplyBodyPose(body); }
-            else PlantClipFeet();
+            if (bound)
+            {
+                if (fresh && TryTrackedJoint(body, JointType.BaseSpine, out var hip) &&
+                    game.TakeLiveReturnPosition(Slot, out Vector3 returned))
+                {
+                    // Recenter the player's existing motion mapping on the
+                    // ending spot while keeping their vertical calibration.
+                    baseHip += Vector3.ProjectOnPlane(returned - baseHip - MapSensorOffset(hip - sensorHip), Vector3.up);
+                    liveHip.x = returned.x;
+                    liveHip.z = returned.z;
+                }
+                lastBody = body; lastBodyAt = Time.unscaledTime;
+                ApplyBodyPose(body);
+                game.ReportLiveCollisionPose(Slot);
+            }
+            else if (!dualCamera || fresh) PlantClipFeet();
+            game.Feedback?.ReportLiveGuard(Slot, fresh && (!dualCamera || bound) && pose.Guarding);
             ApplyHands();
+        }
+
+        bool ReadDuelPose(SkeletonBody body, out DuelLivePose pose)
+        {
+            pose = default;
+            if (!body.IsTracked ||
+                !TryTrackedJoint(body, JointType.LeftShoulder, out var leftShoulder) ||
+                !TryTrackedJoint(body, JointType.LeftElbow, out var leftElbow) ||
+                !(TryTrackedJoint(body, JointType.LeftWrist, out var leftWrist) ||
+                  TryTrackedJoint(body, JointType.LeftHand, out leftWrist)) ||
+                !TryTrackedJoint(body, JointType.RightShoulder, out var rightShoulder) ||
+                !TryTrackedJoint(body, JointType.RightElbow, out var rightElbow) ||
+                !(TryTrackedJoint(body, JointType.RightWrist, out var rightWrist) ||
+                  TryTrackedJoint(body, JointType.RightHand, out rightWrist)))
+                return false;
+
+            Vector3 towardCamera = receiver.transform.position - (leftShoulder + rightShoulder) * .5f;
+            bool guard = DuelGuardPose.IsRaised(towardCamera, leftShoulder, leftElbow, leftWrist, rightShoulder, rightElbow, rightWrist);
+            DuelSkill gesture = DuelSkill.None;
+            if (dualCamera)
+            {
+                if (DuelLivePose.ArmsCrossed(towardCamera, leftShoulder, leftElbow, leftWrist, rightShoulder, rightElbow, rightWrist))
+                    gesture = DuelSkill.Combo;
+                else if (TryTrackedJoint(body, JointType.Head, out var head) &&
+                    DuelLivePose.HandsRaised(head, leftShoulder, leftWrist, rightShoulder, rightWrist))
+                    gesture = DuelSkill.Super;
+            }
+            Vector4 extension = Vector4.zero;
+            if (dualCamera && !guard && gesture == DuelSkill.None)
+            {
+                Vector3 forward = Vector3.Cross(Vector3.ProjectOnPlane(rightShoulder - leftShoulder, Vector3.up).normalized, Vector3.up);
+                if (Vector3.Dot(towardCamera, forward) < 0) forward = -forward;
+                extension.x = ForwardExtension(leftShoulder, leftElbow, leftWrist, forward);
+                extension.y = ForwardExtension(rightShoulder, rightElbow, rightWrist, forward);
+                extension.z = KickExtension(body, JointType.LeftHip, JointType.LeftKnee, JointType.LeftFoot, forward);
+                extension.w = KickExtension(body, JointType.RightHip, JointType.RightKnee, JointType.RightFoot, forward);
+            }
+            pose = new DuelLivePose(extension, guard, gesture);
+            return true;
+        }
+
+        static float ForwardExtension(Vector3 origin, Vector3 joint, Vector3 end, Vector3 forward)
+        {
+            float length = Vector3.Distance(origin, joint) + Vector3.Distance(joint, end);
+            return length > .15f ? Vector3.Dot(end - origin, forward) / length : 0;
+        }
+
+        float KickExtension(SkeletonBody body, JointType hip, JointType knee, JointType foot, Vector3 forward)
+        {
+            if (!TryTrackedJoint(body, hip, out var top) || !TryTrackedJoint(body, knee, out var joint) ||
+                !TryTrackedJoint(body, foot, out var end)) return 0;
+            float length = Vector3.Distance(top, joint) + Vector3.Distance(joint, end);
+            if (length < .35f || top.y - end.y > length * .77f) return 0;
+            return Vector3.Dot(end - top, forward) / length;
+        }
+
+        bool TryTrackedJoint(SkeletonBody body, JointType type, out Vector3 position)
+        {
+            var joint = body.Joint(type);
+            bool tracked = joint != null && joint.status > 0;
+            position = tracked ? receiver.ToWorldPosition(joint.position) : Vector3.zero;
+            return tracked;
         }
 
         /// <summary>

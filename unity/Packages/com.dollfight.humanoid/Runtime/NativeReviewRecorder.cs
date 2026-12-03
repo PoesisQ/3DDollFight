@@ -22,6 +22,7 @@ namespace DollFight
         readonly Process encoder;
         readonly Task writer;
         readonly int bytes;
+        readonly Camera arenaCamera;
         int lastRequested = -1, targetFrames;
         bool finishing;
         int pending;
@@ -31,22 +32,26 @@ namespace DollFight
         public int CapturedFrames { get; private set; }
         public int RepeatedFrames { get; private set; }
 
-        public NativeReviewRecorder(string executable, string output, int width, int height)
+        public NativeReviewRecorder(string executable, string output, int width, int height, int fps = 30, Camera arenaCamera = null)
         {
+            if (fps != 30 && fps != 60) throw new ArgumentOutOfRangeException(nameof(fps));
             if (!SystemInfo.supportsAsyncGPUReadback) throw new NotSupportedException("Async GPU readback required");
             if (!File.Exists(executable)) throw new FileNotFoundException("Pass an installed ffmpeg path", executable);
             output = Path.GetFullPath(output);
             Directory.CreateDirectory(Path.GetDirectoryName(output));
+            this.arenaCamera = arenaCamera;
             bytes = checked(width * height * 4);
             for (int i = 0; i < textures.Length; i++)
             {
-                textures[i] = new RenderTexture(width, height, 0, RenderTextureFormat.ARGB32);
+                textures[i] = new RenderTexture(width, height, arenaCamera == null ? 0 : 24, RenderTextureFormat.ARGB32);
                 textures[i].Create();
             }
-            string flip = SystemInfo.graphicsUVStartsAtTop ? "" : "-vf vflip";
+            // Direct camera targets and desktop screen capture use different
+            // row orders on the game's D3D12 backend.
+            string flip = arenaCamera != null || !SystemInfo.graphicsUVStartsAtTop ? "-vf vflip" : "";
             encoder = new Process { StartInfo = new ProcessStartInfo {
                 FileName = executable,
-                Arguments = $"-hide_banner -loglevel warning -nostdin -y -f rawvideo -pixel_format rgba -video_size {width}x{height} -framerate 30 -i pipe:0 -an {flip} -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -movflags +faststart \"{output}\"",
+                Arguments = $"-hide_banner -loglevel warning -nostdin -y -f rawvideo -pixel_format rgba -video_size {width}x{height} -framerate {fps} -i pipe:0 -an {flip} -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p -movflags +faststart \"{output}\"",
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardError = true
             }};
@@ -62,7 +67,8 @@ namespace DollFight
             int slot = Array.FindIndex(occupied, busy => !busy);
             if (slot < 0) return;
             lastRequested = frameIndex; occupied[slot] = true; pending++;
-            ScreenCapture.CaptureScreenshotIntoRenderTexture(textures[slot]);
+            if (arenaCamera == null) ScreenCapture.CaptureScreenshotIntoRenderTexture(textures[slot]);
+            else RenderArena(textures[slot]);
             AsyncGPUReadback.Request(textures[slot], 0, TextureFormat.RGBA32, request => {
                 occupied[slot] = false; pending--;
                 if (request.hasError) { Error = "GPU frame readback failed"; return; }
@@ -71,6 +77,28 @@ namespace DollFight
                 if (!queue.TryAdd(new Frame { index = frameIndex, pixels = buffer }))
                     ArrayPool<byte>.Shared.Return(buffer);
             });
+        }
+
+        void RenderArena(RenderTexture target)
+        {
+            var previousTarget = arenaCamera.targetTexture;
+            Rect previousRect = arenaCamera.rect;
+            float previousAspect = arenaCamera.aspect;
+            var previousActive = RenderTexture.active;
+            try
+            {
+                arenaCamera.targetTexture = target;
+                arenaCamera.rect = new Rect(0, 0, 1, 1);
+                arenaCamera.aspect = (float)target.width / target.height;
+                arenaCamera.Render();
+            }
+            finally
+            {
+                arenaCamera.targetTexture = previousTarget;
+                arenaCamera.rect = previousRect;
+                arenaCamera.aspect = previousAspect;
+                RenderTexture.active = previousActive;
+            }
         }
 
         public void Finish(int frames)

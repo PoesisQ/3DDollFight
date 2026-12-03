@@ -188,7 +188,8 @@ namespace DollFight
             GUI.matrix = Matrix4x4.TRS(new Vector3(arena.x, arena.y, 0), Quaternion.identity, new Vector3(scale, scale, 1));
             GUI.enabled = enabled && !SettingsOpen;
             if (demo.Ready) ArenaHud(demo); else Loading(demo);
-            if (demo.showPlayerViews && demo.Ready)
+            if (demo.Ready && demo.showHitboxes && !demo.SelectionOpen) CollisionLegend(demo);
+            if (demo.PlayerViewsVisible && demo.Ready)
             {
                 for (int i = 0; i < 2; i++)
                 {
@@ -204,13 +205,35 @@ namespace DollFight
             if (settingsFade > 0) Settings(demo);
         }
 
+        void CollisionLegend(DollFightDemo demo)
+        {
+            Fill(new Rect(24, 664, 290, 122), Alpha(Ink, .92f));
+            Text(new Rect(38, 669, 266, 30), "碰撞箱", 18, White, bold: true);
+            CollisionKey(38, 704, DuelVolumeKind.Head, "头部受击");
+            CollisionKey(170, 704, DuelVolumeKind.Torso, "躯干受击");
+            CollisionKey(38, 728, DuelVolumeKind.Leg, "腿部受击");
+            CollisionKey(170, 728, DuelVolumeKind.Punch, "拳击判定");
+            CollisionKey(38, 752, DuelVolumeKind.Kick, "踢击判定");
+            CollisionKey(170, 752, DuelVolumeKind.Stance, "站位碰撞");
+            if (demo.CollisionReview)
+                Text(new Rect(24, 628, 480, 30), demo.time >= 6 ? "预录演示 · 双方尝试穿越，站位体阻挡" :
+                    "预录演示 · 判定体随角色骨骼移动", 18, White, bold: true);
+        }
+
+        void CollisionKey(float x, float y, DuelVolumeKind kind, string name)
+        {
+            Fill(new Rect(x, y + 7, 11, 11), DuelCollisionOverlay.VolumeColor(kind));
+            Text(new Rect(x + 19, y, 110, 24), name, 14);
+        }
+
         void ArenaHud(DollFightDemo demo)
         {
             var f = demo.CurrentFrame;
             // Separated fighter rails leave the arena and central sightline visible.
             Fill(new Rect(0, 0, 1440, 32), Alpha(Ink, .58f));
             Display(new Rect(34, 5, 182, 31), "DOLL FIGHT", 27);
-            Text(new Rect(224, 10, 450, 23), "MOTION CAPTURE REHEARSAL", 10, White);
+            bool live = demo.LiveCombat != null;
+            Text(new Rect(224, 10, 450, 23), live ? "LIVE DUEL" : "MOTION CAPTURE REHEARSAL", 10, White);
             string venue = StageCatalog.Get(demo.SelectedStageId).displayName;
             Text(new Rect(950, 10, 456, 23), venue + "   /   " + (demo.KnockoutMode ? "KNOCKOUT DUEL" : "THREE ROUND DUEL"), 10, White, TextAnchor.MiddleRight);
             var art = demo.GetComponent<DuelArtDirection>();
@@ -219,7 +242,7 @@ namespace DollFight
             {
                 int player = sides.PlayerAtSide(side);
                 string name = demo.SelectedCharacter(player).displayName;
-                Fighter(f, player, side == 1, name, art != null ? art.Portrait(player) : null, !demo.KnockoutMode);
+                Fighter(f, player, side == 1, name, art != null ? art.Portrait(player) : null, !demo.KnockoutMode, demo.LiveCombat);
             }
             Slash(new Rect(649, 37, 142, 74), Alpha(Ink, .92f), 17);
             Fill(new Rect(660, 36, 120, 2), Acid);
@@ -230,8 +253,13 @@ namespace DollFight
             Slash(new Rect(652, 112, 136, 22), Alpha(Ink, .82f), 5);
             Text(new Rect(630, 113, 180, 21), f?.overtime == true ? "OVERTIME / 加时" : "HP ZERO TO WIN", 10, f?.overtime == true ? Acid : White, TextAnchor.MiddleCenter);
             Contact(demo);
+            if (demo.ActiveUltimate != null)
+            {
+                Slash(new Rect(601, 708, 238, 44), Alpha(Ink, .91f), 18);
+                Text(new Rect(601, 708, 238, 44), demo.ActiveUltimate, 24, White, TextAnchor.MiddleCenter, true);
+            }
             if (demo.MatchFinished) Result(demo);
-            else if (demo.KnockoutMode && demo.time < 1.5f) Intro(demo.time, "READY", "FIGHT", "单局对决 · HP 归零决胜");
+            else if (!live && demo.KnockoutMode && demo.time < 1.5f) Intro(demo.time, "READY", "FIGHT", "单局对决 · HP 归零决胜");
             else if (!demo.KnockoutMode && f != null)
             {
                 if (f.roundState == "finished") RoundResult(f);
@@ -241,13 +269,19 @@ namespace DollFight
                 Text(new Rect(390, demo.showPlayerViews ? 568 : 738, 660, 25), f?.intent, 14, White, TextAnchor.MiddleCenter);
             Slash(new Rect(28, 764, 208, 23), Alpha(Ink, .80f), 5);
             Slash(new Rect(1252, 764, 160, 23), Alpha(Ink, .80f), 5);
-            Text(new Rect(34, 765, 600, 20), "动捕动作排练  /  非实时对战", 12, White);
-            Text(new Rect(1010, 765, 396, 20), demo.playing ? "REPLAY IN MOTION" : demo.MatchFinished ? "MATCH COMPLETE" : "REPLAY PAUSED", 10, demo.playing ? White : Acid, TextAnchor.MiddleRight);
+            string mode = live ? "双摄体感对战" : "动捕动作排练  /  非实时对战";
+            string status = demo.MatchFinished ? "对战结束" : live
+                ? !demo.LiveTrackingBoth && !demo.SkillCinematic ? "等待双方骨架追踪" : demo.playing ? "对战中" : "已暂停"
+                : demo.playing ? "REPLAY IN MOTION" : "REPLAY PAUSED";
+            Text(new Rect(34, 765, 600, 20), mode, 12, White);
+            Text(new Rect(1010, 765, 396, 20), status, 11, demo.playing ? White : Acid, TextAnchor.MiddleRight);
         }
 
-        void Fighter(DuelFrame frame, int player, bool right, string name, Texture portrait, bool showWins)
+        void Fighter(DuelFrame frame, int player, bool right, string name, Texture portrait, bool showWins, DuelLiveCombat live)
         {
             Color accent = PlayerColor(player);
+            Color gold = new Color(1, .75f, .19f);
+            bool superReady = live?.SuperReady(player) == true;
             float hp = Value(frame?.health, player), guard = Mathf.Clamp01(Value(frame?.guardEnergy, player) / 100);
             float x = right ? 824 : 116, px = right ? 1340 : 34;
             Slash(new Rect(right ? 818 : 110, 39, 514, 88), Alpha(Ink, .83f), right ? -16 : 16);
@@ -264,8 +298,14 @@ namespace DollFight
             Slash(new Rect(bar.x - 3, bar.y - 3, bar.width + 6, bar.height + 6), new Color(.44f, .49f, .51f), right ? -12 : 12);
             Slash(bar, new Color(.075f, .085f, .11f), right ? -10 : 10);
             Meter(bar, Mathf.Clamp01(trail[player] / 100), Alpha(White, .84f), right);
-            Color life = hp <= 25 ? Color.Lerp(accent, Acid, .25f + .12f * Mathf.Sin(Time.unscaledTime * 7)) : accent;
+            Color life = live != null ? (superReady ? gold : accent) :
+                hp <= 25 ? Color.Lerp(accent, Acid, .25f + .12f * Mathf.Sin(Time.unscaledTime * 7)) : accent;
             Meter(bar, Mathf.Clamp01(hp / 100), life, right);
+            if (live != null)
+            {
+                PowerMeter(live, player, x, right, accent, gold, superReady);
+                return;
+            }
             // Six guard segments represent the existing guardEnergy, including partial segments.
             const float gap = 5, segment = (500 - gap * 5) / 6;
             for (int j = 0; j < 6; j++)
@@ -280,6 +320,40 @@ namespace DollFight
             Text(new Rect(x, 122, 500, 18), hp <= 25 ? "CRITICAL" : "GUARD", 9, hp <= 25 ? Acid : White, right ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight);
             int wins = frame?.wins != null && frame.wins.Length > player ? frame.wins[player] : 0;
             for (int j = 0; showWins && j < 3; j++) Slash(new Rect(right ? x + 486 - j * 22 : x + j * 22, 125, 14, 6), j < wins ? Acid : new Color(.22f, .27f, .29f), 3);
+        }
+
+        void PowerMeter(DuelLiveCombat live, int player, float x, bool right, Color accent, Color gold, bool ready)
+        {
+            const float gap = 5, width = (500 - gap * (DuelLiveCombat.FullPower - 1)) / DuelLiveCombat.FullPower;
+            int power = live.Power(player);
+            for (int i = 0; i < DuelLiveCombat.FullPower; i++)
+            {
+                float left = right ? x + 500 - width - i * (width + gap) : x + i * (width + gap);
+                Rect segment = new Rect(left, 111, width, 9);
+                Slash(segment, i < power ? ready ? gold : accent : new Color(.25f, .28f, .32f), right ? -5 : 5);
+            }
+            bool comboReady = live.ComboReady(player);
+            float comboCooldown = live.ComboCooldown(player), superCooldown = live.SuperCooldown(player);
+            bool usingCombo = live.SkillAttacker == player && live.ActiveSkill == DuelSkill.Combo;
+            bool usingSuper = live.SkillAttacker == player && live.ActiveSkill == DuelSkill.Super;
+            string comboLabel = usingCombo ? "连击释放中" : comboReady ? "连击就绪 · 交叉双臂" :
+                comboCooldown > 0 ? $"连击冷却 {comboCooldown:0.0}s" : $"连击 · {DuelLiveCombat.ComboCost} 格";
+            string superLabel = usingSuper ? "大招起手" : live.SuperUsed(player) ? "大招已用" :
+                ready ? "大招就绪 · 双手举过头顶" :
+                superCooldown > 0 ? $"大招冷却 {superCooldown:0.0}s" : $"大招 · {DuelLiveCombat.SuperCost} 格";
+            Rect comboArea = new Rect(right ? x + 253 : x, 124, 247, 23);
+            Rect superArea = new Rect(right ? x : x + 253, 124, 247, 23);
+            Slash(comboArea, comboReady ? accent : Alpha(Ink, .92f), 6);
+            Slash(superArea, ready ? gold : Alpha(Ink, .92f), 6);
+            Text(comboArea, comboLabel, 12, comboReady ? Ink : White, TextAnchor.MiddleCenter, true);
+            Text(superArea, superLabel, 12, ready ? Ink : White, TextAnchor.MiddleCenter, true);
+            float guardLock = live.GuardLock(player);
+            if (guardLock > 0)
+            {
+                Rect guardArea = new Rect(right ? x : x + 350, 151, 150, 22);
+                Slash(guardArea, new Color(.39f, .11f, .12f), 5);
+                Text(guardArea, $"禁格挡 {guardLock:0.0}s", 12, White, TextAnchor.MiddleCenter, true);
+            }
         }
 
         static void Meter(Rect rect, float value, Color color, bool right)
@@ -302,7 +376,9 @@ namespace DollFight
             Color old = GUI.color; GUI.color = old * new Color(1, 1, 1, alpha);
             Fill(new Rect(right ? x + 288 : x, 189, 4, contact.comboCount > 1 ? 100 : 58), accent);
             Text(new Rect(x + 14, 185, 264, 32), contact.label, 19, White, right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft, true);
-            Text(new Rect(x + 14, 220, 264, 22), contact.damage > 0 ? $"{contact.damage:0.#} DAMAGE" : "GUARD CONTACT", 11, accent, right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft);
+            string result = contact.damage > 0 ? $"{contact.damage:0.#} DAMAGE" :
+                contact.outcome == "guard_break" ? "GUARD BREAK" : contact.outcome == "block" ? "GUARD CONTACT" : string.Empty;
+            Text(new Rect(x + 14, 220, 264, 22), result, 11, accent, right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft);
             if (contact.comboCount > 1) Display(new Rect(x + 14, 247, 264, 47), $"{contact.comboCount} HIT COMBO", 34, accent, right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft);
             GUI.color = old;
         }
@@ -387,11 +463,14 @@ namespace DollFight
             Number(new Rect(257, y, 200, 34), $"{Clock(demo.DisplaySeconds(demo.time), false)} / {Clock(demo.DisplaySeconds(demo.RegulationDuration))}", 20, Muted, TextAnchor.MiddleLeft);
             float regulationSeconds = demo.DisplaySeconds(demo.RegulationDuration);
             string regulationLabel = (regulationSeconds <= 60 ? "展示短局 " : "常规对决 ") + Clock(regulationSeconds);
-            Text(new Rect(485, y, 455, 34), demo.KnockoutMode ? (demo.CurrentFrame?.overtime == true ? "加时 · HP 归零决胜" : regulationLabel + " · HP 归零决胜") : "三回合对决", 13, Muted, TextAnchor.MiddleCenter);
+            string rules = demo.LiveCombat != null ? "命中或格挡 +1 气  /  连击 3 格  ·  大招 5 格" :
+                demo.KnockoutMode ? (demo.CurrentFrame?.overtime == true ? "加时 · HP 归零决胜" : regulationLabel + " · HP 归零决胜") : "三回合对决";
+            Text(new Rect(485, y, 455, 34), rules, 13, Muted, TextAnchor.MiddleCenter);
             if (Button(new Rect(965, y, 134, 34), "玩家视角  V", demo.showPlayerViews)) demo.TogglePlayerViews();
             GUI.enabled = enabled;
             if (Button(new Rect(1111, y, 122, 34), "设置  Esc", SettingsOpen)) SettingsOpen = !SettingsOpen;
-            Number(new Rect(1250, y, 165, 34), demo.Ready ? $"{demo.Fps:0} FPS  /  {demo.speed:0.##}×" : "LOADING", 18, Muted, TextAnchor.MiddleRight);
+            string stats = demo.LiveCombat != null ? $"{demo.Fps:0} FPS" : $"{demo.Fps:0} FPS  /  {demo.speed:0.##}×";
+            Number(new Rect(1250, y, 165, 34), demo.Ready ? stats : "LOADING", 18, Muted, TextAnchor.MiddleRight);
             GUI.matrix = old; GUI.enabled = enabled;
         }
 
@@ -434,14 +513,15 @@ namespace DollFight
                 Text(new Rect(26, 354, 400, 26), "T  返回角色选择 · 可为双方选择同一角色", 12, Muted);
             }
             Fill(new Rect(26, 391, 400, 1), new Color(.20f, .26f, .30f));
-            if (Button(new Rect(26, 407, 400, 38), debugOpen ? "排练工具    −" : "排练工具    +", debugOpen)) debugOpen = !debugOpen;
+            if (Button(new Rect(26, 407, 194, 38), demo.showHitboxes ? "碰撞箱  B    显示" : "碰撞箱  B    隐藏", demo.showHitboxes))
+                demo.showHitboxes = !demo.showHitboxes;
+            if (Button(new Rect(232, 407, 194, 38), debugOpen ? "排练工具    −" : "排练工具    +", debugOpen)) debugOpen = !debugOpen;
             if (debugOpen)
             {
                 if (Button(new Rect(26, 462, 194, 36), "下一次交锋")) demo.SkipToNextContact();
                 if (Button(new Rect(232, 462, 194, 36), "下一次命中")) demo.SkipToNextContact(true);
                 if (Button(new Rect(26, 509, 400, 36), "跳至终局")) demo.SkipToFinish();
-                if (Button(new Rect(26, 556, 194, 36), "判定体  B", demo.showHitboxes)) demo.showHitboxes = !demo.showHitboxes;
-                if (Button(new Rect(232, 556, 194, 36), "自身手脚  H", demo.showSelf)) demo.showSelf = !demo.showSelf;
+                if (Button(new Rect(26, 556, 400, 36), "自身手脚  H", demo.showSelf)) demo.showSelf = !demo.showSelf;
                 if (Button(new Rect(26, 603, 194, 36), "播放速度  " + demo.speed.ToString("0.##") + "×")) demo.CycleSpeed();
                 if (feedback != null && Button(new Rect(232, 603, 194, 36), "手柄震动  " + (feedback.hapticsEnabled ? "开" : "关"), feedback.hapticsEnabled)) feedback.hapticsEnabled = !feedback.hapticsEnabled;
                 Text(new Rect(26, 655, 400, 26), $"调试时间轴   {demo.DisplaySeconds(demo.time):0.0} / {demo.DisplaySeconds(demo.Duration):0.0}s", 14, Muted);

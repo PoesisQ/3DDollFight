@@ -79,6 +79,8 @@ namespace DollFight
         public Vrm10Instance Instance => instance;
         public Transform ModelRoot => modelRoot;
         public Transform[] Bones => bones;
+        internal bool IsReplayGuarding => ready && DuelGuardPose.IsRaised(sourceRotations[0] * Vector3.forward,
+            sourcePoints[5], sourcePoints[6], sourcePoints[7], sourcePoints[8], sourcePoints[9], sourcePoints[10]);
         /// <summary>
         /// The measured shoe surface, or null when the loader did not build one
         /// (.vrm bodies). Whoever poses the skeleton outside this component needs
