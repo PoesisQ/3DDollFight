@@ -350,19 +350,20 @@ namespace DollFight.Tests
         }
 
         [Test]
-        public void BlockedUltimateConsumesPowerAndAppliesCooldownWithoutUsingMatchLimit()
+        public void BlockedUltimateRefundsPowerAndAppliesCooldownWithoutUsingMatchLimit()
         {
             ChargeByHitting(0, 0, 5);
             Assert.That(combat.TryStartSkill(0, DuelSkill.Super, 3), Is.True);
             Assert.That(combat.ResolveSkillContact(true, 3.1f), Is.EqualTo(DuelSkillContact.Block));
-            Assert.That(combat.Fighters[0].power, Is.Zero);
+            Assert.That(combat.Fighters[0].power, Is.EqualTo(LiveCombat.FullPower));
             Assert.That(combat.Fighters[0].ultimateUsed, Is.False);
             Assert.That(combat.Fighters[1].power, Is.EqualTo(1));
             Assert.That(combat.Fighters[1].hp, Is.EqualTo(75));
-            ChargeByHitting(0, 3.6f, 5);
-            Assert.That(combat.TryStartSkill(0, DuelSkill.Super, 10), Is.False);
-            Assert.That(combat.TryStartSkill(0, DuelSkill.Super, 11.2f), Is.True);
+            Assert.That(combat.TryStartSkill(0, DuelSkill.Super, 11.09f), Is.False);
+            Assert.That(combat.Fighters[0].power, Is.EqualTo(LiveCombat.FullPower));
+            Assert.That(combat.TryStartSkill(0, DuelSkill.Super, 11.1f), Is.True);
             combat.EndSkill(11.8f);
+            Assert.That(combat.Fighters[0].power, Is.Zero);
             Assert.That(combat.Fighters[0].ultimateUsed, Is.False);
         }
 

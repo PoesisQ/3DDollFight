@@ -67,8 +67,10 @@ namespace DollFight
             if (ActiveSkill == DuelSkill.None || skillConfirmed) return DuelSkillContact.None;
             if (guarded && ActiveSkill == DuelSkill.Super)
             {
+                var attacker = Fighters[SkillAttacker];
+                attacker.power = Mathf.Min(FullPower, attacker.power + SuperCost);
+                attacker.ultimateReadyAt = now + SuperBlockCooldown;
                 Charge(1 - SkillAttacker);
-                Fighters[SkillAttacker].ultimateReadyAt = now + SuperBlockCooldown;
                 ClearSkill();
                 return DuelSkillContact.Block;
             }
