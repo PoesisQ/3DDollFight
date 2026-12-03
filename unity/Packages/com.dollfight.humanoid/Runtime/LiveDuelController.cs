@@ -40,11 +40,14 @@ namespace DollFight
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetOptions() { party = false; ringOut = true; }
 
+        float RoundOpeningGap => SingleCamera ? LiveArena.SingleCameraOpeningGap : LiveArena.OpeningGap;
+
         public void Attach(DollFightDemo owner, int slot, ILiveDuelInput input, bool dual)
         {
             demo = owner;
             inputs[slot] = input;
             SingleCamera = !dual;
+            arena.Reset(RoundOpeningGap);
         }
 
         public void PlaceInitialRig(HumanoidReplay actor, int slot)
@@ -99,7 +102,7 @@ namespace DollFight
 
         void ResetRound()
         {
-            arena.Reset();
+            arena.Reset(RoundOpeningGap);
             combat.ResetRound(Rounds.Elapsed, Party);
             Rounds.Frame.distance = arena.Gap;
             Rounds.Frame.lastContactTime = -1;
@@ -177,7 +180,7 @@ namespace DollFight
                     if (Rounds.AdvanceCountdown(dt))
                     {
                         for (int i = 0; i < 2; i++) inputs[i]?.RecenterStation();
-                        arena.Reset();
+                        arena.Reset(RoundOpeningGap);
                     }
                     for (int i = 0; i < 2; i++) { SetHorizontal(i); Capture(i, now); }
                     if (Rounds.Fighting) combat.Step(Rounds.Elapsed, poses[0], poses[1], !frame.upperBody, 1f, frame.round);

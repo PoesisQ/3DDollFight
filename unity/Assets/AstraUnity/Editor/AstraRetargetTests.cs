@@ -343,5 +343,21 @@ namespace AstraUnity.Editor
             }
             Assert.That(Vector3.Angle(actor.Bones[u+2].position - actor.Bones[u+1].position, wanted), Is.LessThan(.25f));
         }
+
+        [Test]
+        public void StandingBindKeepsNeutralHeadAndClampsNoisyNeckTilt()
+        {
+            Quaternion neutralHead = actor.Bones[4].rotation;
+            BindStanding();
+            Pose(Quaternion.identity);
+            Rotation(neutralHead, actor.Bones[4].rotation);
+
+            // A severe noisy depth spike on Neck->Head (~80 deg backward) stays clamped to anatomical range.
+            var neck = body.Joint(JointType.Neck).position;
+            body.Joint(JointType.Head).position = neck + Quaternion.Euler(80f, 0f, 0f) * Vector3.up * 85f;
+            Pose(Quaternion.identity);
+            float headTilt = Quaternion.Angle(neutralHead, actor.Bones[4].rotation);
+            Assert.That(headTilt, Is.EqualTo(45f).Within(.5f));
+        }
     }
 }

@@ -20,7 +20,7 @@ namespace DollFight.Tests
                 arena.SetStep(1, new Vector2(2, 2), 1.6f, true, .05f);
                 if (i % 6 == 0) arena.PushBack(1, .45f);
                 arena.Place(.05f, false);
-                Assert.That(arena.Gap, Is.GreaterThanOrEqualTo(.62f - .0001f));
+                Assert.That(arena.Gap, Is.GreaterThanOrEqualTo(LiveArena.MinimumGap - .0001f));
                 Assert.That(Mathf.Abs(arena.Horizontal(1).x), Is.LessThanOrEqualTo(2.2f));
                 Assert.That(Mathf.Abs(arena.Horizontal(0).z), Is.LessThanOrEqualTo(.35f));
                 Assert.That(arena.Outside(1), Is.False);
@@ -79,6 +79,26 @@ namespace DollFight.Tests
             arena.SetStep(0, new Vector2(0, .25f), 1.4f, false, .20f);
             arena.Place(.20f, false);
             Assert.That(arena.Gap, Is.EqualTo(gap).Within(.001f));
+        }
+
+        [Test]
+        public void SingleCameraOpeningGapLetsSlowestFighterReachMinimumGapAndCloseLungeAssists()
+        {
+            var arena = new LiveArena();
+            arena.Reset(LiveArena.SingleCameraOpeningGap);
+            Assert.That(arena.Gap, Is.EqualTo(LiveArena.SingleCameraOpeningGap).Within(.0001f));
+            // Step into close range (0.75 m, below the old 0.85 m lunge cutoff) and verify lunge still assists.
+            arena.SetStep(0, new Vector2(0, .39f), 1.25f, false, 1);
+            arena.Place(1, false);
+            float closeGap = arena.Gap;
+            Assert.That(closeGap, Is.InRange(.70f, .80f));
+            arena.SetStep(0, new Vector2(0, .39f), 1.25f, true, .12f);
+            arena.Place(.12f, false);
+            Assert.That(arena.Gap, Is.EqualTo(closeGap - .12f).Within(.001f));
+            // Full forward step with Challenger's 1.25 gain reaches MinimumGap against stationary P2.
+            arena.SetStep(0, new Vector2(0, .60f), 1.25f, false, 1);
+            arena.Place(1, false);
+            Assert.That(arena.Gap, Is.EqualTo(LiveArena.MinimumGap).Within(.001f));
         }
 
         static LiveRounds Begin(bool party = false)

@@ -393,5 +393,55 @@ namespace DollFight.Tests
                 Assert.That(One().effectiveHit, Is.True);
             }
         }
+
+        [Test]
+        public void HeadCapsuleCoversVisualFaceAndCrownWithoutStealingChestHits()
+        {
+            pose[1].bones[3] = new Vector3(2, 1.75f, 0);
+            pose[1].visible[3] = true;
+            // Forehead height (+18 cm above Head bone, outside the old 14 cm skull-base sphere) hits head.
+            Hand(0, 0, 2, 2.03f);
+            combat.Submit(0, LiveMove.Jab, 0);
+            Tick(0);
+            var headHit = One();
+            Assert.That(headHit.zone, Is.EqualTo("head"));
+            Assert.That(headHit.contact.damage, Is.EqualTo(5));
+            // Chest height still resolves to torso rather than head.
+            Hand(0, 1, 2, 1.25f);
+            combat.Submit(0, LiveMove.Jab, 1);
+            Tick(.06f);
+            Assert.That(One().zone, Is.EqualTo("torso"));
+        }
+
+        [TestCase(.398f, 1.352f, -.022f, .097f)] // TripoB9E9 vs Challenger
+        [TestCase(.417f, 1.275f, -.027f, .104f)] // Nozomi/Mizore vs Challenger
+        public void ShortArmStylizedAvatarsCanPunchTallOpponentFaceAtFightingRange(
+            float armLength, float shoulderY, float shoulderForward, float shoulderSide)
+        {
+            // P0 at x=0 faces +X; P1 (Challenger) at x=MinimumGap has head recessed 5.1 cm behind hips.
+            float gap = LiveArena.MinimumGap;
+            pose[0] = new LiveCombatFrame();
+            pose[1] = new LiveCombatFrame();
+            for (int i = 0; i < 19; i++) pose[0].visible[i] = pose[1].visible[i] = false;
+            pose[1].bones[0] = new Vector3(gap, .971f, 0);
+            pose[1].bones[2] = new Vector3(gap - .008f, 1.149f, 0);
+            pose[1].bones[3] = new Vector3(gap + .059f, 1.395f, 0);
+            pose[1].bones[4] = new Vector3(gap + .051f, 1.480f, 0);
+            pose[1].visible[0] = pose[1].visible[2] = pose[1].visible[3] = pose[1].visible[4] = true;
+
+            Vector3 shoulder = new Vector3(shoulderForward, shoulderY, -shoulderSide);
+            Vector3 face = pose[1].bones[4] + Vector3.up * .08f;
+            Vector3 aim = (face - shoulder).normalized;
+            // Realistic 92% extension (slight natural elbow bend, not hyperextended).
+            pose[0].bones[6] = shoulder + aim * (armLength * .48f);
+            pose[0].bones[7] = shoulder + aim * (armLength * .92f);
+            pose[0].visible[6] = pose[0].visible[7] = true;
+
+            combat.Submit(0, LiveMove.Jab, 0);
+            Tick(0);
+            var hit = One();
+            Assert.That(hit.zone, Is.EqualTo("head"));
+            Assert.That(hit.contact.outcome, Is.EqualTo("hit"));
+        }
     }
 }

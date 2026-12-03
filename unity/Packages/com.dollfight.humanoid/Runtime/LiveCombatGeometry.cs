@@ -52,6 +52,8 @@ namespace DollFight
             }
         }
 
+        const float HandExtend = .10f, HeadBottom = .02f, HeadTop = .12f;
+
         static bool Weapon(LiveCombatFrame pose, bool kick, int side, bool knee, out Volume volume)
         {
             if (kick)
@@ -62,9 +64,9 @@ namespace DollFight
                 return pose.visible[joint];
             }
             int wrist = 7 + side * 3;
-            Vector3 tip = pose.bones[wrist];
-            if (pose.visible[wrist - 1]) tip += (tip - pose.bones[wrist - 1]).normalized * .03f;
-            volume = new Volume(tip, tip, .10f, "hand");
+            Vector3 root = pose.bones[wrist], tip = root;
+            if (pose.visible[wrist - 1]) tip += (root - pose.bones[wrist - 1]).normalized * HandExtend;
+            volume = new Volume(root, tip, .10f, "hand");
             return pose.visible[wrist];
         }
 
@@ -79,8 +81,16 @@ namespace DollFight
         static bool Hurt(LiveCombatFrame pose, int index, out Volume volume)
         {
             int a = HurtStart[index], b = HurtEnd[index];
-            volume = new Volume(pose.bones[a], pose.bones[b], index == 0 ? .14f : index == 1 ? .19f : .09f,
-                index == 0 ? "head" : index == 1 ? "torso" : "leg");
+            if (index == 0)
+            {
+                // HumanBodyBones.Head sits at the skull base; extend along the head axis to cover the face and crown.
+                Vector3 up = pose.visible[3] ? pose.bones[4] - pose.bones[3] : Vector3.up;
+                up = up.sqrMagnitude > 1e-6f ? up.normalized : Vector3.up;
+                volume = new Volume(pose.bones[4] + up * HeadBottom, pose.bones[4] + up * HeadTop, .16f, "head");
+                return pose.visible[4];
+            }
+            volume = new Volume(pose.bones[a], pose.bones[b], index == 1 ? .19f : .09f,
+                index == 1 ? "torso" : "leg");
             return pose.visible[a] && pose.visible[b];
         }
 
@@ -153,10 +163,12 @@ namespace DollFight
             for (int i = 0; i < 19; i++)
                 if (from.visible[i] && to.visible[i])
                     largest = Mathf.Max(largest, (from.bones[i] - to.bones[i]).sqrMagnitude);
-            // A rotating forearm also moves the 3 cm fist-face extension.
+            // A rotating forearm or neck also moves the fist face and head crown.
             for (int side = 0; side < 2; side++)
                 if (Weapon(from, false, side, false, out var a) && Weapon(to, false, side, false, out var b))
-                    largest = Mathf.Max(largest, (a.a - b.a).sqrMagnitude);
+                    largest = Mathf.Max(largest, (a.b - b.b).sqrMagnitude);
+            if (Hurt(from, 0, out var headFrom) && Hurt(to, 0, out var headTo))
+                largest = Mathf.Max(largest, (headFrom.b - headTo.b).sqrMagnitude);
             return Mathf.Sqrt(largest);
         }
 
