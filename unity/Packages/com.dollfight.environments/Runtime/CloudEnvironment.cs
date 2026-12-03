@@ -15,6 +15,7 @@ namespace DollFight.Environments
         public float duelCameraFieldOfView = 46;
         string status = "Loading cloud platform...";
         GUIStyle statusStyle;
+        bool fallback;
 
         void Awake()
         {
@@ -25,21 +26,20 @@ namespace DollFight.Environments
 
         IEnumerator Start()
         {
-            if (scan == null)
+            yield return DuelScanStage.WaitForScene(scan, duel);
+            if (scan == null || !scan.HasValidRenderSetup)
             {
-                status = "Cloud scan renderer is missing";
-                Debug.LogError("CLOUD_LOAD_FAILED " + status);
-                yield break;
-            }
-            while (scan.isLoading || !scan.HasValidRenderSetup || (duel != null && !duel.Ready))
-            {
-                if (!string.IsNullOrEmpty(scan.loadError))
+                status = scan == null ? "Cloud scan renderer is missing" : scan.loadError ?? "Cloud scan is unavailable";
+                if (duel == null || !duel.LiveMode)
                 {
-                    status = scan.loadError;
                     Debug.LogError("CLOUD_LOAD_FAILED " + status);
                     yield break;
                 }
-                yield return null;
+                fallback = true;
+                duel.GetComponent<DuelArtDirection>().BuildLiveCourt(true);
+                var floor = GetComponentInChildren<BoxCollider>();
+                if (floor != null) floor.size = new Vector3(LiveArena.HalfWidth * 2, floor.size.y, floor.size.z);
+                Debug.LogWarning("Cloud live duel is using the stone platform. " + status);
             }
             if (duel != null)
             {
@@ -50,11 +50,12 @@ namespace DollFight.Environments
                 camera.fieldOfView = duelCameraFieldOfView;
                 camera.farClipPlane = 160;
                 camera.allowMSAA = false;
-                camera.backgroundColor = new Color(0.35f, 0.31f, 0.36f);
+                camera.backgroundColor = fallback ? new Color(.51f, .61f, .70f) : new Color(0.35f, 0.31f, 0.36f);
                 duel.Seek(0);
                 // The demo owns playback, including menu and scene transition state.
                 duel.MarkEnvironmentReady();
             }
+            if (fallback) yield break;
             status = $"{scan.splatCount:N0} splats / SH{scan.sourceSHDegree}";
             Debug.Log($"CLOUD_READY {status} bounds={scan.localBounds} " +
                 $"scanPosition={scan.transform.position} scanRotation={scan.transform.rotation} " +
@@ -83,7 +84,7 @@ namespace DollFight.Environments
 
         void OnGUI()
         {
-            if (duel != null && duel.SelectionOpen) return;
+            if (fallback || (duel != null && duel.SelectionOpen)) return;
             if (scan != null && scan.HasValidRenderSetup) return;
             Matrix4x4 previousMatrix = GUI.matrix;
             Color previousColor = GUI.color;
@@ -99,6 +100,23 @@ namespace DollFight.Environments
                 GUI.matrix = previousMatrix;
                 GUI.color = previousColor;
             }
+        }
+    }
+
+    // A valid scan may already have GPU buffers while its camera sidecar is still
+    // loading. Let the renderer finish, independently of the fighters' async load.
+    internal static class DuelScanStage
+    {
+        internal static IEnumerator WaitForScene(GaussianSplatRenderer scan, DollFightDemo duel)
+        {
+            while (scan != null && (scan.isLoading || !scan.HasValidRenderSetup || (duel != null && !duel.Ready)))
+            {
+                if (!string.IsNullOrEmpty(scan.loadError)) break;
+                if (duel != null && duel.LiveMode && (!scan.isActiveAndEnabled || !scan.isLoading && !scan.HasValidRenderSetup)) break;
+                yield return null;
+            }
+            // The fallback reuses the arena materials, cameras and lights made by the demo.
+            while (duel != null && duel.LiveMode && !duel.Ready) yield return null;
         }
     }
 }

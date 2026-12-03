@@ -10,6 +10,7 @@ namespace DollFight
         public string id, displayName, modelKind, resourcePath, modelFile, clothFile;
         // X = backward metres, Y = downward metres in the view-only shoulder rig.
         public Vector2 firstPersonShoulderOffset;
+        public LiveCombatProfile combatProfile;
     }
 
     /// <summary>Model configuration is independent of the two player motion slots.</summary>
@@ -43,6 +44,7 @@ namespace DollFight
                 var offset = character.firstPersonShoulderOffset;
                 if (!float.IsFinite(offset.x) || !float.IsFinite(offset.y) || offset.x < 0 || offset.y < 0)
                     throw new InvalidDataException("Invalid first-person shoulder offset: " + character.id);
+                if (character.combatProfile == null) character.combatProfile = new LiveCombatProfile();
                 byId.Add(character.id, character);
             }
             Characters = Array.AsReadOnly(characters);

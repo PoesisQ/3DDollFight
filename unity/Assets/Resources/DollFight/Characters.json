@@ -5,28 +5,48 @@
       "displayName": "TRIPO",
       "modelKind": "prefab",
       "resourcePath": "DollFight/Characters/TripoB9E9",
-      "firstPersonShoulderOffset": { "x": 0, "y": 0 }
+      "firstPersonShoulderOffset": { "x": 0, "y": 0 },
+      "combatProfile": {
+        "archetype": "均衡反击型", "passive": "拨挡窗口 +0.05 秒，反击倍率 +0.10",
+        "hp": 100, "stepMultiplier": 1.45, "parryBonus": 0.05, "counterBonus": 0.1,
+        "heavyGuardMultiplier": 1, "pushKickKnockMultiplier": 1, "jabCostMultiplier": 1
+      }
     },
     {
       "id": "team",
       "displayName": "CHALLENGER",
       "modelKind": "prefab",
       "resourcePath": "TeamCharacter",
-      "firstPersonShoulderOffset": { "x": 0.16, "y": 0.12 }
+      "firstPersonShoulderOffset": { "x": 0.16, "y": 0.12 },
+      "combatProfile": {
+        "archetype": "重装压制型", "passive": "重拳削防 +25%，释放时可承受轻拳",
+        "hp": 115, "stepMultiplier": 1.25, "heavyArmor": true,
+        "heavyGuardMultiplier": 1.25, "pushKickKnockMultiplier": 1, "jabCostMultiplier": 1
+      }
     },
     {
       "id": "nozomi",
       "displayName": "NOZOMI",
       "modelKind": "vrm",
       "modelFile": "nozomi.vrm",
-      "clothFile": "nozomi-cloth.json"
+      "clothFile": "nozomi-cloth.json",
+      "combatProfile": {
+        "archetype": "控距技巧型", "passive": "推掌和前踢击退 +20%，开放回复 +2.5/秒",
+        "hp": 100, "stepMultiplier": 1.40, "openRegenBonus": 2.5,
+        "heavyGuardMultiplier": 1, "pushKickKnockMultiplier": 1.2, "jabCostMultiplier": 1
+      }
     },
     {
       "id": "mizore",
       "displayName": "MIZORE",
       "modelKind": "vrm",
       "modelFile": "mizore.vrm",
-      "clothFile": "mizore-cloth.json"
+      "clothFile": "mizore-cloth.json",
+      "combatProfile": {
+        "archetype": "敏捷连击型", "passive": "轻拳消耗 −20%，第三击起连击倍率 0.95",
+        "hp": 90, "stepMultiplier": 1.6, "lateComboMultiplier": 0.95,
+        "heavyGuardMultiplier": 1, "pushKickKnockMultiplier": 1, "jabCostMultiplier": 0.8
+      }
     }
   ]
 }

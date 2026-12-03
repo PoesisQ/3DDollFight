@@ -328,6 +328,13 @@ namespace DollFight
 
     public static class HumanoidLimbIK
     {
+        // Distance is clamped to the reachable interval by the caller.
+        public static Vector3 BendOffset(Vector3 axis, float distance, Vector3 pole, float upper, float lower)
+        {
+            float along = (upper * upper - lower * lower + distance * distance) / (2f * distance);
+            return axis * along + pole.normalized * Mathf.Sqrt(Mathf.Max(0f, upper * upper - along * along));
+        }
+
         public static void Solve(Transform a, Transform b, Transform c, Vector3 target)
         {
             Quaternion endRotation = c.rotation;
@@ -337,8 +344,7 @@ namespace DollFight
             axis.Normalize(); target = a.position + axis * distance;
             Vector3 pole = Vector3.ProjectOnPlane(b.position - a.position, axis);
             if (pole.sqrMagnitude < 0.000001f) pole = Vector3.ProjectOnPlane(a.forward, axis);
-            float along = (upper * upper + distance * distance - lower * lower) / (2 * distance);
-            Vector3 middle = a.position + axis * along + pole.normalized * Mathf.Sqrt(Mathf.Max(0, upper * upper - along * along));
+            Vector3 middle = a.position + BendOffset(axis, distance, pole, upper, lower);
             a.rotation = Quaternion.FromToRotation(b.position - a.position, middle - a.position) * a.rotation;
             b.rotation = Quaternion.FromToRotation(c.position - b.position, target - b.position) * b.rotation;
             c.rotation = endRotation;

@@ -14,5 +14,11 @@ EditorBuildSettings:
   - enabled: 1
     path: Assets/Scenes/CloudDuel.unity
     guid: bcfacac77c13c724c8d207defc05b3a7
+  - enabled: 1
+    path: Assets/AstraUnity/DualCameraGame.unity
+    guid: 9f3c1a7d54e24b5c8a1d6e0f2b7c3d84
+  - enabled: 1
+    path: Assets/AstraUnity/SingleCameraGame.unity
+    guid: 6b76b785e2e744b4f97b2457d1b18eae
   m_configObjects: {}
   m_UseUCBPForAssetBundles: 0

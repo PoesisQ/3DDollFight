@@ -60,9 +60,7 @@ namespace DollFight
             Vector3 otherHip = actors[1 - attacker].Bones[0].position;
             Vector3 gap = Vector3.ProjectOnPlane(otherHip - start, Vector3.up);
             direction = gap.sqrMagnitude > .0001f ? gap.normalized : poses[attacker].Forward;
-            float stance = DuelCollisionRig.StanceRadius(actors[attacker].Bones) +
-                DuelCollisionRig.StanceRadius(actors[1 - attacker].Bones);
-            approachDistance = Mathf.Clamp(gap.magnitude - stance - .08f, 0, .82f);
+            approachDistance = Mathf.Clamp(gap.magnitude - LiveArena.MinimumGap, 0, .82f);
         }
 
         public void PoseLunge(HumanoidReplay opponent, float clock)
@@ -70,7 +68,10 @@ namespace DollFight
             float age = Age(clock), wind = Ease(0, .15f, age), step = Ease(.10f, .39f, age);
             float release = Ease(.16f, .30f, age);
             var actor = poses[Attacker];
-            Vector3 hip = start + direction * (approachDistance * step) + Vector3.down * (.12f * wind - .055f * step) * actor.Scale;
+            Vector3 targetHip = opponent.Bones[0].position;
+            float room = Vector3.Dot(targetHip - start, direction) - LiveArena.MinimumGap;
+            Vector3 hip = start + direction * Mathf.Clamp(approachDistance * step, 0, Mathf.Max(0, room)) +
+                Vector3.down * (.12f * wind - .055f * step) * actor.Scale;
             actor.Body(hip, direction, new Vector3(13 * wind + 9 * release, 12 * release, -6 * wind), wind);
             Vector3 left = actor.At(-.23f, .36f - .06f * wind, .31f);
             Vector3 right = actor.At(.19f, .27f, .17f + .12f * wind);

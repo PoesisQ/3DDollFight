@@ -1,0 +1,111 @@
+using UnityEngine;
+
+namespace DollFight
+{
+    public enum DuelSkill { None, Combo, Super }
+    public enum DuelSkillContact { None, Hit, GuardBreak, Block }
+
+    public sealed partial class LiveCombat
+    {
+        public const int FullPower = 5, ComboCost = 3, SuperCost = 5;
+        public const int ComboDamage = 18, SuperDamage = 35;
+        const float ComboCooldown = 5, SuperBlockCooldown = 8;
+
+        public int SkillAttacker { get; private set; } = -1;
+        public DuelSkill ActiveSkill { get; private set; }
+        bool skillConfirmed, skillDamageApplied;
+
+        void Charge(int player) => Fighters[player].power = Mathf.Min(FullPower, Fighters[player].power + 1);
+
+        public bool TryStartSkill(int player, DuelSkill skill, float now)
+        {
+            if (ActiveSkill != DuelSkill.None || (uint)player > 1 ||
+                skill != DuelSkill.Combo && skill != DuelSkill.Super) return false;
+            var fighter = Fighters[player];
+            if (fighter.hp <= 0 || Fighters[1 - player].hp <= 0 || fighter.Weakened(now)) return false;
+            int cost = skill == DuelSkill.Combo ? ComboCost : SuperCost;
+            if (fighter.power < cost || (skill == DuelSkill.Combo
+                ? now < fighter.comboReadyAt
+                : fighter.ultimateUsed || now < fighter.ultimateReadyAt)) return false;
+            fighter.power -= cost;
+            SkillAttacker = player;
+            ActiveSkill = skill;
+            strikes.RemoveAll(strike => strike.command.player == player);
+            return true;
+        }
+
+        internal DuelSkillContact SweepSkill(LiveCombatFrame sourceFrom, LiveCombatFrame source,
+            LiveCombatFrame targetFrom, LiveCombatFrame target, float start, float end, bool legs,
+            out Vector3 point, out string zone)
+        {
+            point = default;
+            zone = "";
+            if (ActiveSkill == DuelSkill.None || skillConfirmed) return DuelSkillContact.None;
+            float travel = LiveCombatGeometry.MaxTravel(sourceFrom, source) + LiveCombatGeometry.MaxTravel(targetFrom, target);
+            int steps = Mathf.Max(1, Mathf.Max(Mathf.CeilToInt(travel / SweepStep), Mathf.CeilToInt((end - start) / TradeWindow)));
+            int guardMask = Fighters[1 - SkillAttacker].Weakened(end) ? 0 : target.guardMask | target.parryMask;
+            for (int sample = 0; sample <= steps; sample++)
+            {
+                float alpha = (float)sample / steps;
+                sampled[0].Interpolate(sourceFrom, source, alpha);
+                sampled[1].Interpolate(targetFrom, target, alpha);
+                bool guard = guardMask != 0 && LiveCombatGeometry.GuardContact(sampled[0], 1, false, false, false,
+                    sampled[1], guardMask, out _, out point);
+                if (guard)
+                {
+                    zone = "guard";
+                    return ResolveSkillContact(true, end);
+                }
+                if (LiveCombatGeometry.HurtContact(sampled[0], 1, false, false, false, sampled[1], legs, out _, out zone, out point))
+                    return ResolveSkillContact(false, end);
+            }
+            return DuelSkillContact.None;
+        }
+
+        public DuelSkillContact ResolveSkillContact(bool guarded, float now)
+        {
+            if (ActiveSkill == DuelSkill.None || skillConfirmed) return DuelSkillContact.None;
+            if (guarded && ActiveSkill == DuelSkill.Super)
+            {
+                var attacker = Fighters[SkillAttacker];
+                attacker.power = Mathf.Min(FullPower, attacker.power + SuperCost);
+                attacker.ultimateReadyAt = now + SuperBlockCooldown;
+                Charge(1 - SkillAttacker);
+                ClearSkill();
+                return DuelSkillContact.Block;
+            }
+            skillConfirmed = true;
+            if (guarded) Burnout(1 - SkillAttacker, now);
+            return guarded ? DuelSkillContact.GuardBreak : DuelSkillContact.Hit;
+        }
+
+        public int FinishSkillDamage(float now)
+        {
+            if (!skillConfirmed || skillDamageApplied) return 0;
+            skillDamageApplied = true;
+            int defender = 1 - SkillAttacker;
+            var target = Fighters[defender];
+            int damage = Mathf.Min(target.hp, ActiveSkill == DuelSkill.Super ? SuperDamage : ComboDamage);
+            target.hp -= damage;
+            if (damage > 0)
+            {
+                Stagger(defender, now, .42f);
+                if (ActiveSkill == DuelSkill.Super) Fighters[SkillAttacker].ultimateUsed = true;
+            }
+            return damage;
+        }
+
+        public void EndSkill(float now)
+        {
+            if (ActiveSkill == DuelSkill.Combo) Fighters[SkillAttacker].comboReadyAt = now + ComboCooldown;
+            ClearSkill();
+        }
+
+        void ClearSkill()
+        {
+            ActiveSkill = DuelSkill.None;
+            SkillAttacker = -1;
+            skillConfirmed = skillDamageApplied = false;
+        }
+    }
+}

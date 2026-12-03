@@ -33,13 +33,14 @@ namespace AstraUnity.Editor
                     await Task.Delay(200);
                 }
                 if (game == null || !game.Ready) throw new Exception("Game did not finish loading its actual avatars: " + (game != null ? game.status : "missing"));
+                if (!game.LiveSingleCamera) throw new Exception("SingleCameraGame did not open live practice.");
                 game.SelectionScreen.Hide();
                 var live = UnityEngine.Object.FindFirstObjectByType<AstraLivePlayer>();
                 if (live == null || live.receiver == null) throw new Exception("Single-camera receiver missing");
                 string root = Path.GetFullPath(Path.Combine(Application.dataPath, "../.."));
                 string exe = Path.Combine(root, "integrations/astra-unity-bridge/build/bin/Release/AstraUnityBridge.exe");
                 sender = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(exe, "--simulate --frames 180") {
-                    WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true
+                    WorkingDirectory = Path.GetDirectoryName(exe), UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true
                 });
                 await Task.Delay(650);
                 if (!live.receiver.IsReceiving || live.receiver.LatestFrame.bodies.Length != 1)
@@ -50,6 +51,8 @@ namespace AstraUnity.Editor
                 await Task.Delay(2700);
                 float angle = Quaternion.Angle(initial, game.Actors[0].Bones[5].rotation);
                 if (angle < 5) throw new Exception("P1 arm did not follow simulated motion; angle " + angle);
+                if (game.CurrentFrame.roundState != "fighting" || game.CurrentFrame.health[1] != game.CurrentFrame.maxHealth[1])
+                    throw new Exception("Practice must start with only P1 calibrated and a stationary, undamaged target.");
                 if (game.playing) throw new Exception("Prerecorded combat must remain paused");
                 int receiverId = live.receiver.GetInstanceID();
                 UnityEngine.SceneManagement.SceneManager.LoadScene("DollFight");

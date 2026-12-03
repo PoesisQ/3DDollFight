@@ -11,7 +11,8 @@ namespace DollFight.Editor
     public static class DemoBuild
     {
         public const string ScenePath = "Assets/Scenes/DollFight.unity";
-        public static readonly string[] MatchScenes = { ScenePath, "Assets/Scenes/SaintMauriceDuel.unity", "Assets/Scenes/CloudDuel.unity" };
+        public static readonly string[] MatchScenes = { ScenePath, "Assets/Scenes/SaintMauriceDuel.unity",
+            "Assets/Scenes/CloudDuel.unity", "Assets/AstraUnity/DualCameraGame.unity", "Assets/AstraUnity/SingleCameraGame.unity" };
 
         public static void OpenScene()
         {

@@ -466,6 +466,8 @@ namespace DollFight
 
             public void Upload()
             {
+                // The preceding frame's indices can still reference the vertices that are about to disappear.
+                if (vertices < mesh.vertexCount) mesh.Clear();
                 mesh.SetVertices(positions, 0, vertices, MeshUpdateFlags.DontRecalculateBounds);
                 mesh.SetNormals(normals, 0, vertices);
                 mesh.SetColors(colors, 0, vertices);

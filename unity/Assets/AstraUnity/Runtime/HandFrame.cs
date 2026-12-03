@@ -29,6 +29,8 @@ namespace AstraUnity
         public string side;
         public float confidence;
         public string gesture;
+        /// <summary>The sender repeated a previous observation during a tracking gap.</summary>
+        public bool held;
         public float scaleMm;
         public float[] joints;
         public float[] curls;
@@ -54,9 +56,9 @@ namespace AstraUnity
 
         /// <summary>
         /// How closed the fingers are: 0 open, 1 a fist, -1 when the packet
-        /// carries no curl. It poses nothing - the joints already say where the
-        /// fingers are. It says how much the palm's own frame can be believed,
-        /// because a closed hand hides the palm the frame is fitted from.
+        /// carries no curl. The live recognizer uses it for attack and defense
+        /// permissions. Wrist aiming also uses it to account for how much a
+        /// closed hand hides the palm the frame is fitted from.
         /// </summary>
         public float Grip
         {

@@ -74,6 +74,29 @@ namespace DollFight.Tests
         }
 
         [Test]
+        public void LiveTradeShowsBothPlayersAndNeverStopsTheInputClock()
+        {
+            var glance = Contact("glance", .02f, 0, "glancing");
+            var dodge = Contact("evaded", .02f, 0, "perfect_dodge");
+            dodge.damage = 0;
+            feedback.TickLive(true);
+            feedback.EmitLive(glance);
+            feedback.EmitLive(dodge);
+            Assert.AreEqual(2, PulseCount);
+            Assert.AreSame(glance, feedback.LiveContact(0, out _));
+            Assert.AreSame(dodge, feedback.LiveContact(1, out _));
+
+            var heavy = Contact("heavy", .03f, 1);
+            heavy.action = "heavy"; heavy.damage = 16;
+            feedback.EmitLive(heavy);
+            Assert.AreEqual(.03f, feedback.PlaybackDelta(.03f));
+            feedback.TickLive(false);
+            feedback.EmitLive(glance);
+            Assert.AreEqual(0, PulseCount);
+            Assert.IsNull(feedback.LiveContact(0, out _));
+        }
+
+        [Test]
         public void HitstopUsesRealTimeAndPreservesTheUnfrozenPartOfALongFrame()
         {
             float originalTimeScale = Time.timeScale;
@@ -158,76 +181,10 @@ namespace DollFight.Tests
         }
 
         [Test]
-        public void GuardPulseBelongsToItsDefenderAndEndsOnAnUnguardedHitOrSeek()
-        {
-            var block = Contact("block", .20f, 0, "block");
-            var parry = Contact("parry", .20f, 1, "parry");
-            var hit = Contact("hit", .35f, 0);
-            var contacts = new[] { block, parry, hit };
-            feedback.Advance(0, .25f, contacts, true);
-            Assert.AreSame(block, ShieldContact(1));
-            Assert.AreSame(parry, ShieldContact(0));
-
-            now += .1;
-            feedback.Advance(.25f, .4f, contacts, true);
-            Assert.IsNull(ShieldContact(1));
-            Assert.AreSame(parry, ShieldContact(0));
-            feedback.ResetAt(.3f, contacts);
-            Assert.IsNull(ShieldContact(0));
-        }
-
-        [Test]
-        public void FirstLiveGuardSampleShowsShieldWithoutAContactAndExpiresAfterRelease()
-        {
-            feedback.ReportLiveGuard(0, true);
-            Assert.Greater(PoseOpacity(0, false, 0), 0);
-            Assert.Zero(PoseOpacity(1, false, 0));
-            Assert.IsNull(feedback.LastContact);
-
-            now += .12;
-            feedback.ReportLiveGuard(0, false);
-            Assert.Zero(PoseOpacity(0, true, .2f), "A dropped live pose must not show the replay shield.");
-        }
-
-        [Test]
-        public void ReplayGuardPoseShowsShieldBeforeContact()
-        {
-            feedback.Advance(0, .1f, Array.Empty<DuelContact>(), true);
-            Assert.Greater(PoseOpacity(1, true, 0), 0);
-            Assert.Zero(PoseOpacity(0, false, 0));
-            Assert.IsNull(feedback.LastContact);
-            Assert.Zero(PoseOpacity(1, false, .2f));
-        }
-
-        [Test]
-        public void GuardPoseRecognizesRaisedAndCrossedForearmsAndRejectsPunchOrDroppedHands()
-        {
-            var leftShoulder = new Vector3(-.19f, 0, 0);
-            var rightShoulder = new Vector3(.19f, 0, 0);
-            var leftElbow = new Vector3(-.23f, -.23f, .13f);
-            var rightElbow = new Vector3(.23f, -.23f, .13f);
-            var leftWrist = new Vector3(-.12f, .06f, .28f);
-            var rightWrist = new Vector3(.12f, .06f, .28f);
-            Assert.IsTrue(DuelGuardPose.IsRaised(Vector3.forward, leftShoulder, leftElbow, leftWrist,
-                rightShoulder, rightElbow, rightWrist));
-
-            Quaternion turned = Quaternion.Euler(0, 105, 0);
-            Assert.IsTrue(DuelGuardPose.IsRaised(turned * Vector3.forward,
-                turned * leftShoulder, turned * leftElbow, turned * leftWrist,
-                turned * rightShoulder, turned * rightElbow, turned * rightWrist));
-            Assert.IsTrue(DuelGuardPose.IsRaised(Vector3.forward, leftShoulder, leftElbow,
-                new Vector3(.11f, -.20f, .21f), rightShoulder, rightElbow, new Vector3(-.11f, -.20f, .21f)));
-            Assert.IsFalse(DuelGuardPose.IsRaised(Vector3.forward, leftShoulder, leftElbow, leftWrist,
-                rightShoulder, rightShoulder + Vector3.forward * .29f, rightShoulder + Vector3.forward * .58f));
-            Assert.IsFalse(DuelGuardPose.IsRaised(Vector3.forward, leftShoulder, leftElbow,
-                leftElbow + Vector3.down * .29f, rightShoulder, rightElbow, rightElbow + Vector3.down * .29f));
-        }
-
-        [Test]
         public void ProceduralClipsHaveNoClippedSamplesOrMaterialDcOffset()
         {
             var make = typeof(DuelFeedback).GetMethod("MakeClip", BindingFlags.Static | BindingFlags.NonPublic);
-            for (int kind = 0; kind < 5; kind++)
+            for (int kind = 0; kind < 7; kind++)
             {
                 var clip = (AudioClip)make.Invoke(null, new object[] { kind });
                 try
@@ -291,15 +248,6 @@ namespace DollFight.Tests
         }
 
         int PulseCount => ((ICollection)GetField("pulses")).Count;
-        DuelContact ShieldContact(int defender)
-        {
-            object pulse = typeof(DuelFeedback).GetMethod("GuardPulse", BindingFlags.Instance | BindingFlags.NonPublic)
-                .Invoke(feedback, new object[] { defender });
-            return (DuelContact)pulse.GetType().GetField("contact").GetValue(pulse);
-        }
-        float PoseOpacity(int player, bool replayGuarding, float deltaTime) =>
-            (float)typeof(DuelFeedback).GetMethod("UpdatePoseOpacity", BindingFlags.Instance | BindingFlags.NonPublic)
-                .Invoke(feedback, new object[] { player, replayGuarding, deltaTime });
         object GetField(string name) => typeof(DuelFeedback).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(feedback);
         void SetField(string name, object value) => typeof(DuelFeedback).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).SetValue(feedback, value);
         void Invoke(string name, object value) => typeof(DuelFeedback).GetMethod(name, BindingFlags.Instance | BindingFlags.NonPublic).Invoke(feedback, new[] { value });

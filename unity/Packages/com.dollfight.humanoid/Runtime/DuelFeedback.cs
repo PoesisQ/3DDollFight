@@ -14,14 +14,13 @@ namespace DollFight
         public string action, outcome, label;
         public float damage;
         public int comboCount;
-        public bool counter;
+        public bool counter, heavyPunish;
         // Same canonical stage coordinates as DuelCapsule; convert at presentation.
         public Vector3 position;
     }
 
     // Only this component consumes contacts. Rendering any number of cameras or
     // IMGUI passes never creates another sound, impulse, or gameplay event.
-    [DefaultExecutionOrder(13100)]
     public sealed class DuelFeedback : MonoBehaviour
     {
         public bool soundEnabled = true, shakeEnabled = true, hapticsEnabled = true;
@@ -31,15 +30,13 @@ namespace DollFight
         [Range(0, 1.5f)] public float intensity = 1;
         public DuelContact LastContact { get; private set; }
         public float ContactAge => LastContact == null ? float.PositiveInfinity : (float)Math.Max(0, Now - lastContactAt);
+        readonly DuelContact[] liveSideContact = new DuelContact[2];
+        readonly double[] liveSideTime = new double[2];
 
         const int VoiceCount = 12;
-        const float KickSwingLead = .11f;
-        static readonly Color ShieldTint = new Color(.64f, .86f, 1);
         readonly HashSet<string> consumed = new HashSet<string>(StringComparer.Ordinal);
-        readonly HashSet<string> playedKickSwings = new HashSet<string>(StringComparer.Ordinal);
         readonly List<Pulse> pulses = new List<Pulse>(16);
         readonly List<PendingContact> pending = new List<PendingContact>(8);
-        readonly LiveGuard[] liveGuards = new LiveGuard[2];
         // A clock seam permits deterministic boundary tests without changing Unity time.
         Func<double> clock = () => Time.realtimeSinceStartupAsDouble;
         double Now => clock();
@@ -47,23 +44,18 @@ namespace DollFight
         double vibrationUntil;
         float vibrationPower;
         bool focused = true, applicationPaused, activePlayback;
-        DollFightDemo demo;
-        DuelGuardShield shields;
-        DuelImpactEffects impacts;
-        DuelKickTrails kickTrails;
-        internal int PunchEffects => impacts?.PunchCount ?? 0;
-        internal int KickEffects => impacts?.KickCount ?? 0;
-        internal int KickTrails => kickTrails?.TrailCount ?? 0;
         Camera targetCamera, shakenCamera;
         Vector3 appliedPosition;
         Quaternion appliedRotation = Quaternion.identity;
+        Texture2D ring, glow, slash;
         Font font;
         GUIStyle impactText;
         AudioClip[] clips, sampledClips;
-        AudioClip foleyPunch, foleyKickImpact, foleyKickSwing, shieldContact;
         AudioSource[] voices;
         double[] voiceUntil;
         int nextVoice;
+
+        enum ImpactKind { Hit, Block, Parry, GuardBreak, Glancing, Dodge }
 
         struct PendingContact
         {
@@ -77,161 +69,61 @@ namespace DollFight
             public double started;
             public float power, seed, lifetime;
             public Color color;
-            public int kind;
-            public bool kick, presented;
+            public ImpactKind kind;
             public string damageText;
+            public bool live;
         }
 
-        struct LiveGuard
+        public void Initialize(Camera camera, Shader shader)
         {
-            public int reportedFrame;
-            public double heldUntil;
-            public float opacity;
-        }
-
-        public void Initialize(DollFightDemo owner, DuelContact[] contacts = null)
-        {
-            demo = owner;
-            if (targetCamera != owner.MainCamera && shakenCamera != null) RestoreCamera(shakenCamera);
-            targetCamera = owner.MainCamera;
-            if (shields == null)
-            {
-                var shader = Resources.Load<Shader>("DollFight/Shaders/GuardShield");
-                if (shader != null && shader.isSupported) shields = new DuelGuardShield(transform, shader);
-                else Debug.LogWarning("DollFight guard shield shader unavailable.");
-            }
-            if (Application.isPlaying)
-            {
-                impacts ??= new DuelImpactEffects(transform);
-                kickTrails ??= new DuelKickTrails(transform, contacts);
-                if (clips == null) CreateAudio();
-            }
-        }
-
-        internal void EnableLiveMode()
-        {
-            ignoreApplicationFocus = focused = true;
-            ResetAt(0, null);
-        }
-
-        internal void PresentLiveContact(DuelContact contact)
-        {
-            if (!focused || applicationPaused || !isActiveAndEnabled) return;
-            activePlayback = true;
-            Emit(contact);
-        }
-
-        // Live cameras own the pose for their slots, including when the
-        // skeleton is missing. Keep a short release grace for dropped samples.
-        public void ReportLiveGuard(int player, bool held)
-        {
-            if ((uint)player >= liveGuards.Length || !focused || applicationPaused) return;
-            ref var guard = ref liveGuards[player];
-            guard.reportedFrame = Time.frameCount + 1;
-            if (held) guard.heldUntil = Now + .085;
-        }
-
-        float UpdatePoseOpacity(int player, bool replayGuarding, float deltaTime)
-        {
-            ref var guard = ref liveGuards[player];
-            if (demo?.LiveCombat?.GuardLock(player) > 0)
-            {
-                guard = default;
-                return 0;
-            }
-            bool guarding = guard.reportedFrame == Time.frameCount + 1
-                ? guard.heldUntil > Now : replayGuarding;
-            guard.opacity = guarding ? .84f : Mathf.MoveTowards(guard.opacity, 0, deltaTime * 8);
-            return guard.opacity;
-        }
-
-        void LateUpdate()
-        {
-            if (demo == null) return;
-            if (!focused || applicationPaused || !demo.Ready || !demo.EnvironmentReady || demo.SelectionOpen || intensity <= 0)
-            {
-                HideShields();
-                impacts?.Clear();
-                kickTrails?.Clear();
-                return;
-            }
-
-            double now = Now;
-            PresentImpacts(now);
-            impacts?.Tick(now);
-            kickTrails?.Tick(demo.Actors, demo.time, demo.playing && demo.LiveCombat == null, now, intensity);
-            if (shields == null) return;
-            if (demo.SkillCinematic) { HideShields(); return; }
-            for (int player = 0; player < liveGuards.Length; player++)
-            {
-                var actor = demo.Actors[player];
-                float poseOpacity = UpdatePoseOpacity(player, actor.IsReplayGuarding, Time.unscaledDeltaTime);
-                Pulse pulse = GuardPulse(player);
-                float age = pulse.contact == null ? 1 : (float)(now - pulse.started);
-                float fadeEnd = pulse.kind == 3 ? .26f : .55f;
-                float ripple = Mathf.Clamp01(age / fadeEnd);
-                float impactOpacity = .88f * (1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.13f, fadeEnd, age)));
-                float opacity = Mathf.Clamp01(Mathf.Max(poseOpacity, impactOpacity) * intensity);
-                Color tint = Color.Lerp(ShieldTint, pulse.color, .24f * (1 - ripple));
-                shields.Draw(player, actor.Bones, demo.Actors[1 - player].Bones[0], opacity, tint,
-                    pulse.contact, ripple);
-            }
-        }
-
-        void PresentImpacts(double now)
-        {
-            if (impacts == null) return;
-            for (int i = 0; i < pulses.Count; i++)
-            {
-                Pulse pulse = pulses[i];
-                if (pulse.presented) continue;
-                pulse.presented = true;
-                pulses[i] = pulse;
-                // Covers blocked contacts with the existing pose shield and
-                // its local ripple. Damage contacts get the warm world effects.
-                if (pulse.kind == 1 || pulse.kind == 2 || pulse.contact.action == "ultimate") continue;
-                DuelContact contact = pulse.contact;
-                if ((uint)contact.attacker >= demo.Actors.Length || (uint)contact.defender >= demo.Actors.Length ||
-                    !float.IsFinite(contact.position.sqrMagnitude)) continue;
-                Vector3 from = demo.Actors[contact.attacker].Bones[0].position;
-                Vector3 to = demo.Actors[contact.defender].Bones[0].position;
-                Vector3 direction = to - from;
-                direction.y = 0;
-                if (direction.sqrMagnitude < .0001f) direction = contact.attacker == 0 ? Vector3.left : Vector3.right;
-                direction = (direction.normalized + Vector3.up * (pulse.kick ? .09f : .04f)).normalized;
-                Vector3 position = HumanoidReplay.StageToUnity(contact.position);
-                impacts.Play(position, direction, pulse.kick, intensity, demo.showPlayerViews, now);
-            }
-        }
-
-        Pulse GuardPulse(int defender)
-        {
-            for (int i = pulses.Count - 1; i >= 0; i--)
-            {
-                var pulse = pulses[i];
-                if (pulse.contact.defender != defender) continue;
-                // A newer unguarded hit on the same player ends the old guard.
-                return pulse.kind == 0 ? default : pulse;
-            }
-            return default;
-        }
-
-        void HideShields()
-        {
-            shields?.Hide();
-            Array.Clear(liveGuards, 0, liveGuards.Length);
+            // GUI textures intentionally do not depend on a shader surviving build stripping.
+            if (targetCamera != camera && shakenCamera != null) RestoreCamera(shakenCamera);
+            targetCamera = camera;
+            if (ring == null) ring = MakeTexture(true);
+            if (glow == null) glow = MakeTexture(false);
+            if (slash == null) slash = MakeSlashTexture();
+            if (Application.isPlaying && clips == null) CreateAudio();
         }
 
         public void ResetAt(float time, DuelContact[] contacts)
         {
             ClearTransient();
-            HideShields();
             consumed.Clear();
-            playedKickSwings.Clear();
             if (contacts == null) return;
             for (int i = 0; i < contacts.Length; i++)
                 if (contacts[i] != null && contacts[i].time <= time)
                     consumed.Add(ContactKey(contacts[i], i));
+        }
+
+        public void TickLive(bool active)
+        {
+            if (!active || !focused || applicationPaused || !isActiveAndEnabled)
+            {
+                if (activePlayback) ClearTransient();
+                return;
+            }
+            activePlayback = true;
+            UpdateSettings();
+        }
+
+        // The live resolver delivers each contact once, including both sides of a trade.
+        // It owns the sensor clock. Only the local pose renderer performs live hitstop.
+        public void EmitLive(DuelContact contact)
+        {
+            if (!activePlayback || !focused || applicationPaused || !isActiveAndEnabled ||
+                contact == null || !IsImpact(contact.outcome)) return;
+            Emit(contact, live: true);
+            int player = contact.outcome == "parry" || contact.outcome == "perfect_dodge" ? contact.defender : contact.attacker;
+            if (player < 0 || player > 1) return;
+            liveSideContact[player] = contact;
+            liveSideTime[player] = Now;
+        }
+
+        public DuelContact LiveContact(int player, out float age)
+        {
+            var contact = liveSideContact[player];
+            age = contact == null ? float.PositiveInfinity : (float)Math.Max(0, Now - liveSideTime[player]);
+            return contact;
         }
 
         public void Advance(float previousTime, float currentTime, DuelContact[] contacts, bool playing)
@@ -246,8 +138,8 @@ namespace DollFight
             {
                 // Also mark the paused interval consumed, so resuming does not replay
                 // contacts that passed while the application was unfocused.
-                if (activePlayback || pulses.Count != 0) ClearTransient();
-                if (currentTime > previousTime) MarkThrough(currentTime, contacts);
+                ClearTransient();
+                MarkThrough(currentTime, contacts);
                 return;
             }
             activePlayback = true;
@@ -267,29 +159,6 @@ namespace DollFight
             foreach (var item in pending)
                 if (IsImpact(item.contact.outcome)) Emit(item.contact);
             pending.Clear();
-            PlayKickSwings(currentTime, contacts);
-        }
-
-        void PlayKickSwings(float currentTime, DuelContact[] contacts)
-        {
-            if (!CanPlayAudio || foleyKickSwing == null) return;
-            double now = Now;
-            if (now < stopUntil) return;
-            float replayRate = demo == null ? 1f : demo.PresentationRate * demo.speed;
-            if (!float.IsFinite(replayRate) || replayRate <= 0) return;
-            for (int i = 0; i < contacts.Length; i++)
-            {
-                var contact = contacts[i];
-                if (contact == null || !float.IsFinite(contact.time)) continue;
-                float secondsToContact = (contact.time - currentTime) / replayRate;
-                if (secondsToContact < .028f || secondsToContact > KickSwingLead ||
-                    !DuelKickTrails.IsKick(contact.action)) continue;
-                string key = ContactKey(contact, i);
-                if (consumed.Contains(key) || !playedKickSwings.Add(key)) continue;
-                // Play the remaining anticipation after a seek or a late frame.
-                // The impact itself is dispatched by Emit at the real contact.
-                PlayVoice(foleyKickSwing, 1f, 1f, ContactPan(contact), now, KickSwingLead - secondsToContact);
-            }
         }
 
         public float PlaybackDelta(float delta)
@@ -321,7 +190,7 @@ namespace DollFight
         public void ApplyCamera(Camera camera)
         {
             if (shakenCamera != null) RestoreCamera(shakenCamera);
-            if (camera == null || pulses.Count == 0 || !shakeEnabled || !activePlayback || !focused || applicationPaused || intensity <= 0) return;
+            if (camera == null || !shakeEnabled || !activePlayback || !focused || applicationPaused || intensity <= 0) return;
             float horizontal = 0, vertical = 0, roll = 0;
             double now = Now;
             foreach (var pulse in pulses)
@@ -346,7 +215,7 @@ namespace DollFight
 
         public void DrawOverlay(Rect arenaPixels)
         {
-            if (pulses.Count == 0 || Event.current == null || Event.current.type != EventType.Repaint || targetCamera == null ||
+            if (Event.current == null || Event.current.type != EventType.Repaint || targetCamera == null || ring == null ||
                 !activePlayback || !focused || applicationPaused || arenaPixels.width <= 0 || arenaPixels.height <= 0 || intensity <= 0) return;
             var oldMatrix = GUI.matrix;
             var oldColor = GUI.color;
@@ -360,7 +229,6 @@ namespace DollFight
                 double now = Now;
                 foreach (var pulse in pulses)
                 {
-                    if (pulse.damageText == null) continue;
                     float age = (float)(now - pulse.started);
                     if (age < 0 || age > pulse.lifetime) continue;
                     Vector3 viewport = targetCamera.WorldToViewportPoint(HumanoidReplay.StageToUnity(pulse.contact.position));
@@ -368,19 +236,32 @@ namespace DollFight
                     Vector2 center = new Vector2(viewport.x * arenaPixels.width, (1 - viewport.y) * arenaPixels.height);
                     float progress = age / pulse.lifetime;
                     float fade = Mathf.Pow(1 - progress, 1.7f);
-                    float side = AttackScreenSide(pulse.contact);
-                    // Only the damage number is screen space. The burst is
-                    // shared by all game cameras and depth-tested in the world.
+                    Color color = pulse.color;
+                    if (pulse.kind == ImpactKind.Glancing)
+                    {
+                        DrawFlecks(pulse, center, age, scale * .54f, strength * .8f, 4);
+                    }
+                    else if (pulse.kind == ImpactKind.Dodge)
+                        DrawDodge(pulse, center, age, scale, strength);
+                    else if (pulse.kind == ImpactKind.Block || pulse.kind == ImpactKind.Parry)
+                        DrawGuard(pulse, center, age, scale, strength);
+                    else
+                        DrawStrike(pulse, center, age, scale, strength);
+
+                    // The HUD owns contact names, counters and combo totals. Only a small,
+                    // preformatted damage number floats away from the actual contact.
+                    if (pulse.damageText == null) continue;
+                    float side = pulse.contact.defender == 0 ? -1 : 1;
                     float lane = pulse.contact.defender == 0 ? -36 : -14;
                     float pop = 1 + 0.2f * Mathf.Clamp01(1 - age / 0.09f);
                     Rect labelRect = new Rect(center.x + side * (35 + age * 16) * scale - 36 * scale,
                         center.y + (lane - age * 38) * scale, 72 * scale, 30 * scale);
-                    impactText.fontSize = Mathf.Max(9, Mathf.RoundToInt((pulse.kind == 3 ? 23 : 19) * scale * pop));
+                    float textSize = pulse.kind == ImpactKind.Glancing ? 14 : pulse.kind == ImpactKind.GuardBreak ? 23 : 19;
+                    impactText.fontSize = Mathf.Max(9, Mathf.RoundToInt(textSize * scale * pop));
                     GUI.color = new Color(0.025f, 0.035f, 0.055f, fade * strength);
                     GUI.Label(new Rect(labelRect.x + scale, labelRect.y + 2 * scale, labelRect.width, labelRect.height), pulse.damageText, impactText);
-                    Color damageTint = Color.Lerp(pulse.color, new Color(1, .97f, .86f), .8f);
-                    damageTint.a = Mathf.Clamp01(fade * strength);
-                    GUI.color = damageTint;
+                    GUI.color = Color.Lerp(color, new Color(1, 0.97f, 0.86f), 0.8f);
+                    GUI.color = new Color(GUI.color.r, GUI.color.g, GUI.color.b, fade * strength);
                     GUI.Label(labelRect, pulse.damageText, impactText);
                 }
             }
@@ -392,82 +273,181 @@ namespace DollFight
             }
         }
 
-        float AttackScreenSide(DuelContact contact)
+        void DrawStrike(Pulse pulse, Vector2 center, float age, float scale, float strength)
         {
-            if (demo != null && demo.Ready && (uint)contact.attacker < 2 && (uint)contact.defender < 2)
+            float burst = Mathf.Clamp01(1 - age / 0.25f);
+            float travel = Mathf.Sqrt(Mathf.Clamp01(age / 0.25f));
+            float heavy = pulse.kind == ImpactKind.GuardBreak ? 1.28f : Mathf.Lerp(0.88f, 1.12f, pulse.power);
+            float sign = pulse.contact.attacker == 0 ? 1 : -1;
+            float angle = (sign > 0 ? -24 : 204) + Mathf.Sin(pulse.seed) * 13;
+            Vector2 axis = Direction(angle * Mathf.Deg2Rad);
+            Vector2 slashCenter = center + axis * travel * 17 * scale;
+            // Separate colored, white-hot and opposing cuts give a jagged layered burst.
+            // Every texture is generated once; these draws do not allocate meshes or pixels.
+            float length = (94 + travel * 68) * scale * heavy;
+            float width = (14 + burst * 13) * scale * heavy;
+            GUI.color = WithAlpha(pulse.color, burst * 0.76f * strength);
+            DrawSlash(slashCenter, length, width, angle);
+            DrawSlash(center - axis * 7 * scale, length * 0.68f, width * 0.52f, angle + 72);
+            GUI.color = new Color(1, 0.96f, 0.84f, burst * 0.94f * strength);
+            DrawSlash(slashCenter, length * 0.77f, width * 0.3f, angle - 2);
+            DrawSlash(center, length * 0.38f, width * 0.31f, angle + 72);
+
+            float flash = Mathf.Clamp01(1 - age / (pulse.live ? .08f : .12f));
+            float size = (pulse.kind == ImpactKind.GuardBreak ? 86 : 62) * scale;
+            GUI.color = WithAlpha(pulse.color, flash * 0.7f * strength);
+            GUI.DrawTexture(new Rect(center.x - size, center.y - size, size * 2, size * 2), glow);
+            GUI.color = new Color(1, 0.98f, 0.9f, flash * strength);
+            GUI.DrawTexture(new Rect(center.x - size * 0.42f, center.y - size * 0.42f, size * 0.84f, size * 0.84f), glow);
+            DrawFlecks(pulse, center, age, scale, strength, pulse.kind == ImpactKind.GuardBreak ? 13 : 9);
+            if (pulse.kind == ImpactKind.GuardBreak)
             {
-                var from = demo.Actors[contact.attacker].Bones[2];
-                var to = demo.Actors[contact.defender].Bones[2];
-                float across = Vector3.Dot(to.position - from.position, targetCamera.transform.right);
-                if (Mathf.Abs(across) > .025f) return Mathf.Sign(across);
+                float radius = (24 + travel * 84) * scale;
+                GUI.color = WithAlpha(pulse.color, burst * 0.54f * strength);
+                GUI.DrawTexture(new Rect(center.x - radius, center.y - radius, radius * 2, radius * 2), ring);
             }
-            return contact.attacker == 0 ? 1 : -1;
         }
 
-        void Emit(DuelContact contact)
+        void DrawGuard(Pulse pulse, Vector2 center, float age, float scale, float strength)
         {
-            int kind = contact.outcome == "block" ? 1 : contact.outcome == "parry" ? 2 : contact.outcome == "guard_break" ? 3 : 0;
-            bool kick = DuelKickTrails.IsKick(contact.action);
-            bool heavy = contact.damage >= 12 || kick;
-            float power = kind == 1 ? 0.3f : kind == 2 ? 0.52f : kind == 3 ? 1.2f : heavy ? 0.95f : 0.65f;
-            Color color = kind == 1 ? new Color(.24f, .73f, 1) : kind == 2 ? new Color(.33f, 1, .86f) :
-                kind == 3 ? new Color(1, .69f, .16f) : contact.attacker == 0 ? new Color(1, .48f, .10f) : new Color(1, .33f, .14f);
+            bool parry = pulse.kind == ImpactKind.Parry;
+            float progress = Mathf.Clamp01(age / (parry ? 0.32f : 0.25f));
+            float fade = (1 - progress) * (1 - progress);
+            float radius = (18 + Mathf.Sqrt(progress) * (parry ? 62 : 45)) * scale;
+            GUI.color = WithAlpha(pulse.color, fade * 0.95f * strength);
+            GUI.DrawTexture(new Rect(center.x - radius, center.y - radius, radius * 2, radius * 2), ring);
+            if (parry)
+            {
+                GUI.color = new Color(0.91f, 1, 0.95f, fade * strength);
+                float inner = radius * 0.72f;
+                GUI.DrawTexture(new Rect(center.x - inner, center.y - inner, inner * 2, inner * 2), ring);
+                DrawSlash(center, (65 + progress * 32) * scale, 5 * scale, -42);
+            }
+            float flash = Mathf.Clamp01(1 - age / 0.1f);
+            float size = (parry ? 62 : 42) * scale;
+            GUI.color = WithAlpha(pulse.color, flash * 0.8f * strength);
+            GUI.DrawTexture(new Rect(center.x - size / 2, center.y - size / 2, size, size), glow);
+            DrawFlecks(pulse, center, age, scale, strength * 0.7f, parry ? 8 : 5);
+        }
+
+        void DrawDodge(Pulse pulse, Vector2 center, float age, float scale, float strength)
+        {
+            float progress = Mathf.Clamp01(age / .38f);
+            float fade = (1 - progress) * (1 - progress) * strength;
+            float side = pulse.contact.defender == 0 ? -1 : 1;
+            for (int i = 0; i < 3; i++)
+            {
+                Vector2 echo = center - new Vector2(side * i * 13, -i * 2) * scale;
+                float radius = (21 + 48 * Mathf.Sqrt(progress) - i * 3) * scale;
+                GUI.color = WithAlpha(pulse.color, fade * (.94f - i * .22f));
+                GUI.DrawTexture(new Rect(echo.x - radius * .7f, echo.y - radius, radius * 1.4f, radius * 2), ring);
+            }
+        }
+
+        static void DrawFlecks(Pulse pulse, Vector2 center, float age, float scale, float strength, int count)
+        {
+            float life = pulse.kind == ImpactKind.GuardBreak ? 0.46f : 0.36f;
+            float fade = Mathf.Clamp01(1 - age / life);
+            float sign = pulse.contact.attacker == 0 ? 1 : -1;
+            for (int i = 0; i < count; i++)
+            {
+                float angle = i * 2.399963f + pulse.seed;
+                Vector2 direction = Direction(angle);
+                // A forward bias sells the direction without obscuring the defender's face.
+                direction.x += sign * 0.55f;
+                direction.Normalize();
+                float speed = 135 + (i % 4) * 41;
+                Vector2 position = center + direction * (15 + age * speed) * scale + Vector2.down * age * age * 150 * scale;
+                GUI.color = i % 3 == 0 ? new Color(1, 0.96f, 0.82f, fade * strength) : WithAlpha(pulse.color, fade * strength);
+                DrawLine(position, position + direction * (3 + (i % 3) * 3) * fade * scale, (i % 3 == 0 ? 2.4f : 1.5f) * scale);
+            }
+        }
+
+        void DrawSlash(Vector2 center, float length, float width, float angle)
+        {
+            Matrix4x4 matrix = GUI.matrix;
+            GUIUtility.RotateAroundPivot(angle, center);
+            GUI.DrawTexture(new Rect(center.x - length / 2, center.y - width / 2, length, width), slash);
+            GUI.matrix = matrix;
+        }
+
+        static Vector2 Direction(float radians) => new Vector2(Mathf.Cos(radians), Mathf.Sin(radians));
+        static Color WithAlpha(Color color, float alpha) => new Color(color.r, color.g, color.b, Mathf.Clamp01(alpha));
+
+        void Emit(DuelContact contact, bool live = false)
+        {
+            bool heavy = contact.damage >= 12 || string.Equals(contact.action, "heavy", StringComparison.OrdinalIgnoreCase) ||
+                (contact.action != null && contact.action.IndexOf("kick", StringComparison.OrdinalIgnoreCase) >= 0);
+            ImpactKind kind;
+            float power, pause, gain = .88f;
+            int sound;
+            Color color;
+            switch (contact.outcome)
+            {
+                case "block":
+                    kind = ImpactKind.Block; power = .3f; pause = .04f; sound = 2; gain = .58f;
+                    color = new Color(.35f, .69f, 1); break;
+                case "parry":
+                    kind = ImpactKind.Parry; power = .52f; pause = .05f; sound = 3; gain = .62f;
+                    color = new Color(.46f, 1, .77f); break;
+                case "guard_break":
+                    kind = ImpactKind.GuardBreak; power = 1.2f; pause = .075f; sound = 4;
+                    color = new Color(1, .76f, .22f); break;
+                case "glancing":
+                    kind = ImpactKind.Glancing; power = .10f; pause = 0; sound = 5; gain = .45f;
+                    color = new Color(.78f, .82f, .86f); break;
+                case "perfect_dodge":
+                    kind = ImpactKind.Dodge; power = .18f; pause = 0; sound = 6; gain = .70f;
+                    color = new Color(.68f, 1, 1); break;
+                default:
+                    kind = ImpactKind.Hit; power = heavy ? .95f : .65f; pause = heavy ? .065f : .045f;
+                    if (contact.heavyPunish) power = 1.35f;
+                    sound = heavy ? 1 : 0;
+                    color = contact.attacker == 0 ? new Color(.953f, .22f, .616f) : new Color(.251f, .812f, 1); break;
+            }
             double now = Now;
             LastContact = contact;
             lastContactAt = now;
-            pulses.Add(new Pulse { contact = contact, started = now, power = power, kind = kind, kick = kick,
-                lifetime = kind == 3 ? .70f : .58f, color = color, seed = StableSeed(contact.id),
-                damageText = contact.damage > 0 ? "−" + contact.damage.ToString("0.#") : null });
+            pulses.Add(new Pulse { contact = contact, started = now, power = power, kind = kind, live = live,
+                lifetime = kind == ImpactKind.GuardBreak ? 0.7f : 0.54f, color = color, seed = StableSeed(contact.id),
+                damageText = contact.damage > 0 ? (kind == ImpactKind.Glancing ? "虚招 −" : "−") + contact.damage.ToString("0.#") : null });
             float strength = Mathf.Clamp(intensity, 0, 1.5f);
             if (strength > 0)
             {
-                float pause = kind == 1 ? 0.04f : kind == 2 ? 0.05f : kind == 3 ? 0.075f : heavy ? 0.065f : 0.045f;
-                if (stopUntil <= now) stopFrom = now;
-                stopUntil = Math.Max(stopUntil, now + pause * Mathf.Min(1, strength));
+                if (!live && pause > 0)
+                {
+                    if (stopUntil <= now) stopFrom = now;
+                    stopUntil = Math.Max(stopUntil, now + pause * Mathf.Min(1, strength));
+                }
                 if (hapticsEnabled)
                 {
                     vibrationPower = Mathf.Max(vibrationPower, power * strength * 0.6f);
-                    vibrationUntil = Math.Max(vibrationUntil, now + (kind == 3 ? 0.17 : 0.1));
+                    vibrationUntil = Math.Max(vibrationUntil, now + (kind == ImpactKind.GuardBreak ? 0.17 : 0.1));
                     DuelGamepad.Set(vibrationPower * 0.7f, vibrationPower);
                 }
             }
-            if (CanPlayAudio && clips != null && contact.action != "ultimate")
+            if (soundEnabled && volume > 0 && clips != null && voices != null && contact.action != "ultimate")
             {
-                float pan = ContactPan(contact);
-                AudioClip selected = kind == 1 ? shieldContact : kind == 0 ? (kick ? foleyKickImpact : foleyPunch) : null;
-                if (selected != null)
-                {
-                    PlayVoice(selected, 1f, 1f, pan, now);
-                    return;
-                }
-
-                int sound = kind == 0 ? (heavy ? 1 : 0) : kind + 1;
                 float pitch = 0.96f + StableSeed(contact.id + "audio") / (Mathf.PI * 2) * 0.08f;
-                AudioClip sample = sampledClips == null ? null : sampledClips[sound];
+                float pan = targetCamera == null ? 0 : Mathf.Clamp((targetCamera.WorldToViewportPoint(
+                    HumanoidReplay.StageToUnity(contact.position)).x - 0.5f) * 1.2f, -0.6f, 0.6f);
+                AudioClip sample = sampledClips != null && sound < sampledClips.Length ? sampledClips[sound] : null;
                 if (sample != null)
                 {
-                    PlayVoice(sample, pitch, kind == 1 ? 0.58f : kind == 2 ? 0.62f : 0.88f, pan, now);
-                    PlayVoice(clips[sound], pitch, kind == 1 || kind == 2 ? 0.14f : 0.3f, pan, now);
+                    PlayVoice(sample, pitch, gain, pan, now);
+                    PlayVoice(clips[sound], pitch, kind == ImpactKind.Block || kind == ImpactKind.Parry ? .14f : .30f, pan, now);
                 }
-                else PlayVoice(clips[sound], pitch, kind == 1 ? 0.65f : 0.95f, pan, now);
+                else PlayVoice(clips[sound], pitch, gain, pan, now);
             }
         }
 
-        bool CanPlayAudio => soundEnabled && volume > 0 && voices != null;
-
-        float ContactPan(DuelContact contact) => targetCamera == null ? 0 : Mathf.Clamp((targetCamera.WorldToViewportPoint(
-            HumanoidReplay.StageToUnity(contact.position)).x - .5f) * 1.2f, -.6f, .6f);
-
-        void PlayVoice(AudioClip clip, float pitch, float gain, float pan, double now, float startAt = 0)
+        void PlayVoice(AudioClip clip, float pitch, float gain, float pan, double now)
         {
             AudioSource voice = voices[ReserveVoice(clip, pitch, now)];
-            if (voice.isPlaying) voice.Stop();
             voice.clip = clip;
             voice.volume = Mathf.Clamp01(volume) * gain;
             voice.pitch = pitch;
             voice.panStereo = pan;
-            if (startAt > 0)
-                voice.timeSamples = Mathf.Clamp(Mathf.RoundToInt(startAt * clip.frequency), 0, clip.samples - 1);
             voice.Play();
         }
 
@@ -519,11 +499,10 @@ namespace DollFight
         void ClearTransient()
         {
             activePlayback = false;
-            impacts?.Clear();
-            kickTrails?.Clear();
             pulses.Clear();
             pending.Clear();
             LastContact = null;
+            Array.Clear(liveSideContact, 0, liveSideContact.Length);
             stopFrom = stopUntil = 0;
             lastPlaybackSample = double.NaN;
             if (shakenCamera != null) RestoreCamera(shakenCamera);
@@ -540,21 +519,18 @@ namespace DollFight
             vibrationUntil = 0;
         }
 
-        void OnApplicationFocus(bool hasFocus) { focused = hasFocus || ignoreApplicationFocus; if (!focused) OnDisable(); }
-        void OnApplicationPause(bool paused) { applicationPaused = paused; if (paused) OnDisable(); }
-        void OnDisable() { ClearTransient(); HideShields(); }
-        void OnApplicationQuit() { OnDisable(); }
+        void OnApplicationFocus(bool hasFocus) { focused = hasFocus || ignoreApplicationFocus; if (!focused) ClearTransient(); }
+        void OnApplicationPause(bool paused) { applicationPaused = paused; if (paused) ClearTransient(); }
+        void OnDisable() { ClearTransient(); }
+        void OnApplicationQuit() { ClearTransient(); }
         void OnDestroy()
         {
             ClearTransient();
             if (voices != null) foreach (var voice in voices) Release(voice);
             if (clips != null) foreach (var clip in clips) Release(clip);
-            // Audio clips loaded from Resources are shared with other instances.
+            // sampledClips are borrowed Resources assets shared by other instances.
             // Only the procedural clips in clips belong to this component.
-            Release(font);
-            shields?.Dispose();
-            impacts?.Dispose();
-            kickTrails?.Dispose();
+            Release(ring); Release(glow); Release(slash); Release(font);
         }
 
         static void Release(UnityEngine.Object resource)
@@ -563,7 +539,8 @@ namespace DollFight
             if (Application.isPlaying) Destroy(resource); else DestroyImmediate(resource);
         }
 
-        static bool IsImpact(string outcome) => outcome == "hit" || outcome == "guard_break" || outcome == "block" || outcome == "parry";
+        static bool IsImpact(string outcome) => outcome == "hit" || outcome == "guard_break" || outcome == "block" ||
+            outcome == "parry" || outcome == "glancing" || outcome == "perfect_dodge";
         static string ContactKey(DuelContact contact, int index) => !string.IsNullOrEmpty(contact.id) ? contact.id : "legacy:" + index;
         static float StableSeed(string id)
         {
@@ -579,9 +556,69 @@ namespace DollFight
             impactText = new GUIStyle(GUI.skin.label) { font = font, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
         }
 
+        static void DrawLine(Vector2 from, Vector2 to, float width)
+        {
+            Vector2 delta = to - from;
+            Matrix4x4 matrix = GUI.matrix;
+            GUIUtility.RotateAroundPivot(Mathf.Atan2(delta.y, delta.x) * Mathf.Rad2Deg, from);
+            GUI.DrawTexture(new Rect(from.x, from.y - width / 2, delta.magnitude, width), Texture2D.whiteTexture);
+            GUI.matrix = matrix;
+        }
+
+        static Texture2D MakeTexture(bool isRing)
+        {
+            const int size = 128;
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) {
+                name = isRing ? "Duel impact ring" : "Duel impact glow", hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp
+            };
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float distance = new Vector2((x + 0.5f) / size * 2 - 1, (y + 0.5f) / size * 2 - 1).magnitude;
+                    float alpha = isRing ? Mathf.Exp(-Mathf.Pow((distance - 0.81f) / 0.037f, 2)) :
+                        Mathf.Pow(Mathf.Max(0, 1 - distance), 3);
+                    pixels[y * size + x] = new Color(1, 1, 1, alpha);
+                }
+            texture.SetPixels(pixels); texture.Apply(false, true);
+            return texture;
+        }
+
+        static Texture2D MakeSlashTexture()
+        {
+            const int width = 256, height = 64;
+            var texture = new Texture2D(width, height, TextureFormat.RGBA32, false) {
+                name = "Duel jagged impact slash", hideFlags = HideFlags.HideAndDontSave,
+                filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp
+            };
+            // Deliberately uneven silhouette: pointed ends, two sharp notches and a
+            // broad paint-like middle. Rasterize only during Initialize.
+            Vector2[] outline = {
+                new Vector2(0.01f, 0.58f), new Vector2(0.36f, 0.37f), new Vector2(0.29f, 0.24f),
+                new Vector2(0.55f, 0.34f), new Vector2(0.91f, 0.08f), new Vector2(0.74f, 0.43f),
+                new Vector2(0.99f, 0.42f), new Vector2(0.63f, 0.65f), new Vector2(0.73f, 0.79f),
+                new Vector2(0.48f, 0.7f), new Vector2(0.18f, 0.94f), new Vector2(0.32f, 0.64f)
+            };
+            var pixels = new Color32[width * height];
+            for (int y = 0; y < height; y++)
+                for (int x = 0; x < width; x++)
+                {
+                    float px = (x + 0.5f) / width, py = (y + 0.5f) / height;
+                    bool inside = false;
+                    for (int i = 0, j = outline.Length - 1; i < outline.Length; j = i++)
+                        if ((outline[i].y > py) != (outline[j].y > py) &&
+                            px < (outline[j].x - outline[i].x) * (py - outline[i].y) / (outline[j].y - outline[i].y) + outline[i].x)
+                            inside = !inside;
+                    pixels[y * width + x] = new Color32(255, 255, 255, inside ? (byte)255 : (byte)0);
+                }
+            texture.SetPixels32(pixels); texture.Apply(false, true);
+            return texture;
+        }
+
         void CreateAudio()
         {
-            clips = new AudioClip[5];
+            clips = new AudioClip[7];
             for (int kind = 0; kind < clips.Length; kind++) clips[kind] = MakeClip(kind);
             sampledClips = new[] {
                 Resources.Load<AudioClip>("DollFight/Audio/impactPunch_medium_000"),
@@ -590,10 +627,6 @@ namespace DollFight
                 Resources.Load<AudioClip>("DollFight/Audio/impactBell_heavy_004"),
                 Resources.Load<AudioClip>("DollFight/Audio/impactGlass_heavy_000")
             };
-            foleyPunch = Resources.Load<AudioClip>("DollFight/Audio/foley-punch");
-            foleyKickSwing = Resources.Load<AudioClip>("DollFight/Audio/foley-kick-swing");
-            foleyKickImpact = Resources.Load<AudioClip>("DollFight/Audio/foley-kick-impact");
-            shieldContact = Resources.Load<AudioClip>("DollFight/Audio/shield-contact");
             voices = new AudioSource[VoiceCount];
             voiceUntil = new double[VoiceCount];
             for (int i = 0; i < voices.Length; i++)
@@ -625,7 +658,17 @@ namespace DollFight
                 float attack = Mathf.Min(1, t / 0.0018f);
                 float tail = Mathf.Clamp01((length - t) / 0.025f);
                 float sample;
-                if (metal)
+                if (kind == 5)
+                {
+                    sample = Mathf.Cos(2 * Mathf.PI * 87 * t) * Mathf.Exp(-t * 48) * .46f +
+                        filteredNoise * Mathf.Exp(-t * 70) * .20f;
+                }
+                else if (kind == 6)
+                {
+                    float sweep = Mathf.Sin(Mathf.PI * t / length);
+                    sample = (noise - filteredNoise) * sweep * sweep * .44f;
+                }
+                else if (metal)
                 {
                     float baseHz = kind == 3 ? 1130 : 870;
                     sample = (Mathf.Sin(t * baseHz * Mathf.PI * 2) +
@@ -643,7 +686,8 @@ namespace DollFight
                 }
                 samples[i] = Mathf.Clamp(sample * attack * tail, -0.95f, 0.95f);
             }
-            var clip = AudioClip.Create("Duel " + new[] { "light impact", "heavy impact", "guard", "parry", "guard break" }[kind], samples.Length, 1, rate, false);
+            var clip = AudioClip.Create("Duel " + new[] { "light impact", "heavy impact", "guard", "parry", "guard break",
+                "glancing", "dodge" }[kind], samples.Length, 1, rate, false);
             clip.hideFlags = HideFlags.HideAndDontSave;
             clip.SetData(samples, 0);
             return clip;

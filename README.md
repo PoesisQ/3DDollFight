@@ -10,15 +10,15 @@ Unity 现有街机美术升级：工业擂台、角色补光与接触阴影、�
 
 此前角色替换验收的[普通场地录像](outputs/character-review/studio-match/review.mp4)与[教堂录像](outputs/character-review/church-match/review.mp4)均完整到达真实 KO，约 48 秒；51 项 Unity 检查通过。实际测试、性能和自动退出清理边界见[新角色验收记录](docs/character-roster-validation.md)。
 
-Unity 当前默认展示采用 1.2 倍源速率、55 秒常规时限的 showcase 单局 KO，包含直拳、前踢、侧踹、回旋踢和腾空旋踢五类实际造成伤害的招式。当前导出在显示时间 45.58 秒由真实命中产生 KO，教堂原生连播含稳定终局实测 **48.06 秒**；生命值跨动作段连续累计。HUD、头像和玩家观察窗按主镜头中的左右位置对应角色。Motion Lab 保留旧三回合排练作浏览器对照。结算详情与原生实测见[普通战斗规则](docs/combat-rules.md)及[对战画面说明](docs/combat-presentation.md)。
+离线回放展示采用 1.2 倍源速率、55 秒常规时限的 showcase 单局 KO，包含直拳、前踢、侧踹、回旋踢和腾空旋踢五类实际造成伤害的招式。当前导出在显示时间 45.58 秒由真实命中产生 KO，教堂原生连播含稳定终局实测 **48.06 秒**；生命值跨动作段连续累计。HUD、头像和玩家观察窗按主镜头中的左右位置对应角色。Motion Lab 保留旧三回合排练作浏览器对照。结算详情与原生实测见[普通战斗规则](docs/combat-rules.md)及[对战画面说明](docs/combat-presentation.md)。
 
 ## Astra 摄像头接入
 
-本分支提供单台 Astra 控制游戏 P1 的实验场景，以及双摄骨架并排展示。**只想尽快开打，看[使用说明](使用说明.md)**：打开 `unity` 工程里的 `Assets/AstraUnity/SingleCameraGame.unity`，按 Play、选角、选场地，摄像头和手部识别由游戏自己拉起。环境准备、校准和故障排查见 [Astra 接入说明](integrations/astra-unity-bridge/README.md)与[中文操作指南](integrations/astra-unity-bridge/操作指南.md)。手部 21 点骨架由独立的彩色通道估计，挂到身体骨架的手腕上驱动手指，见[手部识别说明](tools/hand_tracking/README.md)；**使用时注意双臂交叉不要超过三秒**，超过后双手会松掉、需要按 F1 →「重启摄像头」才能恢复（原因与修法见[交付说明](docs/hand-tracking-report.md#2026-11-11-傍晚交叉不要超过三秒先把它写成规矩)）。双人实时对战尚未完成。
+双人对战使用 `Assets/AstraUnity/DualCameraGame.unity`。两台 Astra 各自提供身体和手部输入，Unity 实时判定命中、体势、击退和胜负。默认三局两胜，每局 55 秒。攒满 5 格斗气后，胸前双拳相碰 0.30 秒可尝试大招，每名玩家整场最多命中一次。单摄玩家可在 `SingleCameraGame.unity` 练习，P2 为固定靶。[使用说明](使用说明.md)
 
 ## Unity 入口
 
-双击 `Start-Unity.cmd`，或用 Unity Hub 打开 `unity/`。固定 **Unity 6000.3.27f1 LTS + UniVRM 0.131.4**；展示速率与常规时限由导出的时间轴决定，设置中的 1× 表示该版本的默认节奏。默认 1440×900、16:9 画面适配，玩家视窗默认关闭；**M** 切换音效、**N** 切换震屏、**Esc** 打开设置。设置里的“排练工具”可拖动时间轴、跳到下一次交锋或跳到终局验证；跳终局会从真实终结一击前继续播放，不会直接改写 HP。新 Tripo FBX（10,880 三角面）与组员 FBX（12,200 三角面）均已接入 Humanoid；**T 打开双方选角**。已有本机构建可双击 `Play-DollFight-Unity.cmd`。骨骼算法继续由 Python/uv 管理。更多画面说明见[对战画面与操作](docs/combat-presentation.md)，工程入口见 [Unity 工程说明](unity/README.md)。
+双击 `Start-Unity.cmd` 可在 Unity 6000.3.27f1 打开双摄场景。按 Play 后先选角色和场地，绑定身体后开始倒数。已有新版 Windows 构建时可双击 `Play-DollFight-Unity.cmd`。**V** 开关玩家视角，**B** 查看判定体，**Esc** 设置赛制和反馈，**T** 返回选角。离线演示可用 `Play-DollFight-Unity.cmd -dollfightReplay` 启动。[Unity 工程说明](unity/README.md)
 
 历史 Unity 三回合录像（2026-10-25）：[组员模型](data/avatars/experiments/dollfight-unity-team-20261025.mp4) · [原双 VRM 对照](data/avatars/experiments/dollfight-unity-classic-20261025.mp4) · [原生验证报告](data/avatars/experiments/unity-review-20261025.json)。原生画面直接捕获，保留移动、出拳、侧踹、回旋踢、格挡和腾空旋踢的整段过程；是公开动捕的编辑排练，尚未接 Gemini 实机输入。
 

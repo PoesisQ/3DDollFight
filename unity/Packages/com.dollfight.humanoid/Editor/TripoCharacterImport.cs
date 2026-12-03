@@ -46,7 +46,14 @@ namespace DollFight.Editor
                 foreach (string side in new[] { "Left", "Right" })
                 {
                     Vector3 direction = side == "Left" ? Vector3.left : Vector3.right;
-                    Aim(nodes[side + "_UpperArm"], nodes[side + "_LowerArm"], direction);
+                    var upper = nodes[side + "_UpperArm"];
+                    var elbow = nodes[side + "_LowerArm"];
+                    if (nodes.TryGetValue(side + "_Shoulder", out var clavicle))
+                    {
+                        var lift = Quaternion.FromToRotation(elbow.position - upper.position, direction);
+                        clavicle.rotation = Quaternion.Slerp(Quaternion.identity, lift, .25f) * clavicle.rotation;
+                    }
+                    Aim(upper, elbow, direction);
                     Aim(nodes[side + "_LowerArm"], nodes[side + "_Hand"], direction);
                 }
                 var human = new List<HumanBone>();
