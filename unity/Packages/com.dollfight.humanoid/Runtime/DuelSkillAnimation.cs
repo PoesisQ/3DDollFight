@@ -26,10 +26,10 @@ namespace DollFight
         public int Attacker { get; private set; } = -1;
         public bool Cinematic { get; private set; }
         public bool Ultimate => Cinematic && skill == DuelSkill.Super;
-        public DuelUltimateStyle Style => Attacker == 0 ? DuelUltimateStyle.Ember : DuelUltimateStyle.Stone;
-        public float Duration => Ultimate ? (Style == DuelUltimateStyle.Ember ? 4.62f : 4.80f) : ComboDuration;
-        public float ImpactAt => Style == DuelUltimateStyle.Ember ? EmberImpact : StoneImpact;
-        public string UltimateName => Style == DuelUltimateStyle.Ember ? "焰环" : "落岳";
+        public CharacterUltimate UltimateArt { get; private set; }
+        bool StoneThrow => UltimateArt.Style == DuelUltimateStyle.Stone;
+        public float Duration => Ultimate ? (StoneThrow ? 4.80f : 4.62f) : ComboDuration;
+        public float ImpactAt => StoneThrow ? StoneImpact : EmberImpact;
         public Vector3 Center => pairCenter;
         public Vector3 Direction => direction;
         public float Age(float clock) => clock - startAt;
@@ -48,9 +48,10 @@ namespace DollFight
 
         public static bool IsFinisher(int beat) => beat == HitTimes.Length - 1;
 
-        public void BeginLunge(HumanoidReplay[] actors, int attacker, DuelSkill move, float clock)
+        public void BeginLunge(HumanoidReplay[] actors, int attacker, DuelSkill move, CharacterUltimate art, float clock, LiveStageCover cover = null)
         {
             Attacker = attacker;
+            UltimateArt = art;
             skill = move;
             startAt = clock;
             Cinematic = false;
@@ -60,6 +61,12 @@ namespace DollFight
             Vector3 gap = Vector3.ProjectOnPlane(otherHip - start, Vector3.up);
             direction = gap.sqrMagnitude > .0001f ? gap.normalized : poses[attacker].Forward;
             approachDistance = Mathf.Clamp(gap.magnitude - LiveArena.MinimumGap, 0, .82f);
+            if (cover != null)
+            {
+                Vector3 feet = new Vector3(start.x, 0, start.z);
+                cover.Move(feet, feet + direction * approachDistance, out var hit);
+                if (hit.collider != null) approachDistance = Mathf.Max(0, hit.distance - .004f);
+            }
         }
 
         public void PoseLunge(HumanoidReplay opponent, float clock)
@@ -85,6 +92,7 @@ namespace DollFight
             actor.Hand(false, Vector3.Lerp(right, fist, release), wind);
             actor.Feet(.35f * step - .08f, -.25f + .18f * step, .12f * Wave(.10f, .28f, .40f, age), 0, wind);
             actor.Curl();
+            actor.GroundToFloor();
         }
 
         public void BeginCinematic(HumanoidReplay[] actors, float clock, Camera camera)
@@ -111,8 +119,8 @@ namespace DollFight
             float age = Age(clock);
             if (Ultimate)
             {
-                if (Style == DuelUltimateStyle.Ember) PoseEmber(age);
-                else PoseStone(age);
+                if (StoneThrow) PoseStone(age);
+                else PoseArc(age);
                 return;
             }
             float enter = Ease(0, .12f, age);
@@ -157,6 +165,8 @@ namespace DollFight
             source.Kick(Vector3.Lerp(source.Ankle(false), Target(receiver, 4) - direction * (.12f * scale), kick),
                 (.1f + .25f * wind) * scale, kick);
             source.Curl();
+            receiver.GroundToFloor();
+            source.GroundToFloor();
         }
 
         public Vector3 ContactPoint(int beat) => Target(poses[1 - Attacker], beat);
@@ -184,6 +194,7 @@ namespace DollFight
                 camera.fieldOfView = cameraFov;
             }
             Attacker = -1;
+            UltimateArt = null;
             Cinematic = false;
         }
 
@@ -300,6 +311,22 @@ namespace DollFight
                 for (int i = 0; i < handShape.Length; i++)
                     handShape[i] = ClosedFists[i] * (i < 15 ? leftGrip : rightGrip);
                 actor.ApplyFingerCurls(handShape);
+            }
+
+            public void GroundToFloor()
+            {
+                if (actor == null || bones == null) return;
+                float floor = actor.transform.position.y;
+                float lowestShoe = actor.SoleContact != null
+                    ? actor.SoleContact.LowestSole()
+                    : Mathf.Min(bones[13].position.y, bones[17].position.y) - .05f;
+                float lift = float.IsFinite(lowestShoe) ? floor - lowestShoe : 0f;
+                float lowestKnee = Mathf.Min(bones[12].position.y, bones[16].position.y);
+                lift = Mathf.Max(lift, floor + .05f - lowestKnee);
+                lift = Mathf.Max(lift, floor + .12f - bones[0].position.y);
+                lift = Mathf.Max(lift, floor + .12f - bones[2].position.y);
+                lift = Mathf.Max(lift, floor + .12f - bones[4].position.y);
+                if (lift > .001f && float.IsFinite(lift)) bones[0].position += Vector3.up * lift;
             }
 
             void Bend(int index, Vector3 target, Vector3 pole)

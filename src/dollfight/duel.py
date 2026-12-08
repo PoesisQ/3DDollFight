@@ -1,6 +1,7 @@
 """Evaluate two pose streams in one arena; reproducible even when scrubbing backwards."""
 
 from collections import Counter
+from dataclasses import asdict
 
 import numpy as np
 
@@ -72,7 +73,7 @@ def build_duel(primary, secondary, config):
         round_number = round_numbers[i]
         if round_number != current_round:
             completed_events.extend(combat.events)
-            combat = CombatResolver()
+            combat = CombatResolver(match_stats=combat.match_stats)
             current_round = round_number
             round_index += 1
             verdict = None
@@ -208,6 +209,7 @@ def build_duel(primary, secondary, config):
         "events": completed_events,
         "rounds": rounds,
         "match": match,
+        "match_stats": [asdict(stats) for stats in combat.match_stats],
         "match_mode": match_mode,
         "regulation_duration": regulation_seconds if knockout else 30.0,
         "presentation_profile": "showcase" if showcase else "legacy",

@@ -116,12 +116,41 @@ def hand_entry(
     return entry
 
 
-def encode(session: str, sequence: int, timestamp_ms: int, hands: Iterable[Mapping]) -> bytes:
-    message = {
+def _clean_angle(value: float) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("orientation yaw must be finite")
+    wrapped = (number + 180.0) % 360.0 - 180.0
+    return round(180.0 if wrapped == -180.0 else wrapped, 2)
+
+
+def encode(
+    session: str,
+    sequence: int,
+    timestamp_ms: int,
+    hands: Iterable[Mapping],
+    orientation=None,
+    pose_rays=None,
+) -> bytes:
+    message: dict = {
         "version": VERSION,
         "session": session,
         "sequence": int(sequence),
         "timestampMs": int(timestamp_ms),
         "hands": list(hands),
     }
+    if pose_rays is not None:
+        message["poseRays"] = pose_rays
+    if orientation is not None:
+        conf = float(getattr(orientation, "confidence", 0.0))
+        if not math.isfinite(conf):
+            conf = 0.0
+        message.update(
+            hasBodyOrientation=True,
+            backFacing=bool(getattr(orientation, "back_facing", False)),
+            bodyConfidence=round(min(1.0, max(0.0, conf)), 3),
+            chestYaw=_clean_angle(getattr(orientation, "chest_yaw", 0.0)),
+            pelvisYaw=_clean_angle(getattr(orientation, "pelvis_yaw", 0.0)),
+            headYaw=_clean_angle(getattr(orientation, "head_yaw", 0.0)),
+        )
     return json.dumps(message, separators=(",", ":")).encode("utf-8")

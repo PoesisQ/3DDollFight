@@ -36,3 +36,51 @@ generated clips, never the shared Resources clips.
 `ultimate-ember.wav` and `ultimate-stone.wav` are original stereo effects
 synthesized by `tools/generate_ultimate_audio.py`. The impact peaks land at
 2.76 and 2.96 seconds after cinematic entry.
+
+## Original combat soundscape
+
+The following fourteen files are original procedural audio synthesized by
+`tools/generate_combat_soundscape.py`. They use only deterministic oscillators,
+envelopes, seeded filtered noise, delay taps and layered drum/bass/harmonic
+synthesis. No external samples, recordings or third-party audio are used.
+All use 16-bit PCM at 22,050 Hz. The three `-combat.wav` stems are stereo.
+The base loops and short cues are mono. Regenerate and verify them from the
+repository root with this command.
+
+```sh
+python tools/generate_combat_soundscape.py
+```
+
+| File | Use |
+| --- | --- |
+| `bgm-underground.wav` | 16-second, 120 BPM underground electronic drums and bass loop |
+| `bgm-saint-maurice.wav` | 16-second church pad, sparse bells and reverb loop |
+| `bgm-cloud.wav` | 16-second wind, airy strings and pad loop |
+| `bgm-underground-combat.wav` | Syncopated FM synth, alternating stereo answers and metallic percussion |
+| `bgm-saint-maurice-combat.wav` | Low mallet procession, deep drums and delayed bell counterpoint |
+| `bgm-cloud-combat.wav` | Plucked high arpeggios, soft kick and an offbeat shaker |
+| `whoosh-light.wav` | Light attack whoosh |
+| `whoosh-heavy.wav` | Heavy attack whoosh |
+| `ui-move.wav` | Short UI navigation cue |
+| `ui-confirm.wav` | Rising UI confirmation cue |
+| `ready.wav` | Three-beat countdown drum cue |
+| `fight.wav` | Fight-start impact and stronger drum cue |
+| `power-full.wav` | Rising power-ready notification |
+| `ko-sub.wav` | KO sub-bass impact |
+
+Each combat stem shares the downbeat, chord progression and 352,800 sample frames
+of its stage bed. The game starts both loops on the same DSP clock tick and
+brings up the stereo part during exchanges, low health and overtime. Strong
+impacts briefly duck both parts. The generator checks channel count, duration,
+peak level, DC offset and zero-valued file boundaries after writing.
+
+## Arcade announcer
+
+The six `announcer-*.wav` clips are English speech synthesized offline with
+Microsoft Zira Desktop. `python tools/generate_announcer.py` regenerates them
+on Windows with the English desktop voice installed. It trims silence, applies
+light saturation and a short echo, then writes mono 22,050 Hz PCM.
+
+READY and FIGHT follow the countdown. COUNTER marks a counterhit and GUARD
+CRUSH marks a broken guard. PERFECT marks a parry, perfect dodge or a round
+won at full health. On a flawless knockout, K.O. plays before PERFECT.

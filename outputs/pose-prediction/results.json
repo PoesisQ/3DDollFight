@@ -1,0 +1,273 @@
+{
+  "clips": {
+    "train": [
+      "cmu_boxing",
+      "cmu_empi",
+      "cmu_front_kick",
+      "cmu_knife_guard",
+      "cmu_low_block",
+      "cmu_lunge_punch",
+      "cmu_roundhouse",
+      "cmu_side_kick",
+      "cmu_strafe",
+      "cmu_walk"
+    ],
+    "validation": [
+      "cmu_backwalk",
+      "cmu_guard",
+      "cmu_retreat_punch",
+      "cmu_spin_kick"
+    ]
+  },
+  "windows": {
+    "train": 2890,
+    "validation": 391
+  },
+  "test_windows": {
+    "P1": 219,
+    "P2": 442
+  },
+  "selected_epoch": 48,
+  "parameters": 11810,
+  "numpy_forward_ms": 0.03231390001019463,
+  "test_sha256": {
+    "P1-joints.csv": "7bae2a97cca28402666a9116afdf26419859aa4540fd05e80de22d800fe725df",
+    "P2-joints.csv": "50660c99c63098c9dbe0536dfcaef12849baab14ca20ffc6a70d83185b919cf0"
+  },
+  "results": {
+    "body": {
+      "2": {
+        "scored": 11239,
+        "eligible": 11480,
+        "mpjpe_mm": {
+          "hold": 15.78,
+          "kalman": 22.23,
+          "mlp": 28.64
+        }
+      },
+      "3": {
+        "scored": 11185,
+        "eligible": 11463,
+        "mpjpe_mm": {
+          "hold": 19.71,
+          "kalman": 27.19,
+          "mlp": 36.01
+        }
+      }
+    },
+    "masked_limb": {
+      "2": {
+        "scored": 1077,
+        "eligible": 1293,
+        "mpjpe_mm": {
+          "hold": 39.49,
+          "kalman": 52.31,
+          "mlp": 55.86
+        }
+      },
+      "3": {
+        "scored": 1055,
+        "eligible": 1283,
+        "mpjpe_mm": {
+          "hold": 44.53,
+          "kalman": 58.35,
+          "mlp": 64.92
+        }
+      }
+    },
+    "fast_masked_joint": {
+      "2": {
+        "scored": 118,
+        "eligible": 119,
+        "mpjpe_mm": {
+          "hold": 114.1,
+          "kalman": 173.48,
+          "mlp": 131.68
+        }
+      },
+      "3": {
+        "scored": 105,
+        "eligible": 116,
+        "mpjpe_mm": {
+          "hold": 125.2,
+          "kalman": 191.51,
+          "mlp": 146.32
+        }
+      }
+    }
+  },
+  "named_occlusion": {
+    "config": {
+      "source": "occlusion",
+      "seed": 42,
+      "noise_mm": 5,
+      "dropout": 0
+    },
+    "fps": 30,
+    "windows": 25,
+    "results": {
+      "body_during_occlusion": {
+        "2": {
+          "eligible": 400,
+          "scored": 362,
+          "mpjpe_mm": {
+            "hold": 15.17,
+            "kalman": 13.9,
+            "mlp": 25.16
+          },
+          "per_method": {
+            "hold": {
+              "predicted": 378,
+              "abstained": 22,
+              "available_mpjpe_mm": 19.27
+            },
+            "kalman": {
+              "predicted": 362,
+              "abstained": 38,
+              "available_mpjpe_mm": 13.9
+            },
+            "mlp": {
+              "predicted": 400,
+              "abstained": 0,
+              "available_mpjpe_mm": 61.69
+            }
+          }
+        },
+        "3": {
+          "eligible": 400,
+          "scored": 358,
+          "mpjpe_mm": {
+            "hold": 16.15,
+            "kalman": 14.53,
+            "mlp": 29.81
+          },
+          "per_method": {
+            "hold": {
+              "predicted": 378,
+              "abstained": 22,
+              "available_mpjpe_mm": 21.45
+            },
+            "kalman": {
+              "predicted": 358,
+              "abstained": 42,
+              "available_mpjpe_mm": 14.53
+            },
+            "mlp": {
+              "predicted": 400,
+              "abstained": 0,
+              "available_mpjpe_mm": 66.86
+            }
+          }
+        }
+      },
+      "masked_at_anchor_and_target": {
+        "2": {
+          "eligible": 42,
+          "scored": 12,
+          "mpjpe_mm": {
+            "hold": 61.21,
+            "kalman": 37.73,
+            "mlp": 68.73
+          },
+          "per_method": {
+            "hold": {
+              "predicted": 26,
+              "abstained": 16,
+              "available_mpjpe_mm": 96.75
+            },
+            "kalman": {
+              "predicted": 12,
+              "abstained": 30,
+              "available_mpjpe_mm": 37.73
+            },
+            "mlp": {
+              "predicted": 42,
+              "abstained": 0,
+              "available_mpjpe_mm": 299.46
+            }
+          }
+        },
+        "3": {
+          "eligible": 38,
+          "scored": 8,
+          "mpjpe_mm": {
+            "hold": 69.12,
+            "kalman": 37.93,
+            "mlp": 71.92
+          },
+          "per_method": {
+            "hold": {
+              "predicted": 24,
+              "abstained": 14,
+              "available_mpjpe_mm": 118.87
+            },
+            "kalman": {
+              "predicted": 8,
+              "abstained": 30,
+              "available_mpjpe_mm": 37.93
+            },
+            "mlp": {
+              "predicted": 38,
+              "abstained": 0,
+              "available_mpjpe_mm": 304.84
+            }
+          }
+        }
+      },
+      "masked_beyond_180ms": {
+        "2": {
+          "eligible": 30,
+          "scored": 0,
+          "mpjpe_mm": {
+            "hold": null,
+            "kalman": null,
+            "mlp": null
+          },
+          "per_method": {
+            "hold": {
+              "predicted": 14,
+              "abstained": 16,
+              "available_mpjpe_mm": 127.21
+            },
+            "kalman": {
+              "predicted": 0,
+              "abstained": 30,
+              "available_mpjpe_mm": null
+            },
+            "mlp": {
+              "predicted": 30,
+              "abstained": 0,
+              "available_mpjpe_mm": 391.75
+            }
+          }
+        },
+        "3": {
+          "eligible": 30,
+          "scored": 0,
+          "mpjpe_mm": {
+            "hold": null,
+            "kalman": null,
+            "mlp": null
+          },
+          "per_method": {
+            "hold": {
+              "predicted": 16,
+              "abstained": 14,
+              "available_mpjpe_mm": 143.75
+            },
+            "kalman": {
+              "predicted": 0,
+              "abstained": 30,
+              "available_mpjpe_mm": null
+            },
+            "mlp": {
+              "predicted": 30,
+              "abstained": 0,
+              "available_mpjpe_mm": 366.95
+            }
+          }
+        }
+      }
+    }
+  }
+}

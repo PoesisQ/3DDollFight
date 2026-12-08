@@ -91,6 +91,10 @@ def test_match_uses_round_wins_and_does_not_leak_future_results():
     assert [r["winner"] for r in duel["rounds"]] == [0, 0, 1]
     assert duel["match"]["wins"] == [2, 1]
     assert duel["match"]["winner"] == 0
+    p1, p2 = duel["match_stats"]
+    assert p1["total_damage"] == p2["damage_taken"] == 200
+    assert p2["total_damage"] == p1["damage_taken"] == 100
+    assert p1["max_combo"] == p2["max_combo"]
     final = duel["frames"][-1]
     assert final["match_winner"] == 0
     assert final["wins"] == [2, 1]
@@ -327,6 +331,17 @@ def test_knockout_export_metadata_uses_actual_finish_and_globally_unique_contact
     assert timeline["matchMode"] == "knockout" and timeline["roundCount"] == 1
     assert timeline["regulationDuration"] == 135
     assert timeline["finishTime"] == first_finished["time"] == run["duel"]["finish_time"]
+    assert timeline["matchStats"][0] == {
+        "maxCombo": len(timeline["contacts"]),
+        "parries": 0,
+        "perfectDodges": 0,
+        "headshots": 0,
+        "guardBreaks": 0,
+        "totalDamage": 100,
+        "damageTaken": 0,
+        "punchAttempts": len(timeline["contacts"]),
+        "punchHits": len(timeline["contacts"]),
+    }
     assert all(f["round"] == 1 and not f["overtime"] for f in timeline["frames"])
     identifiers = [c["id"] for c in timeline["contacts"]]
     assert len(set(identifiers)) == len(identifiers)

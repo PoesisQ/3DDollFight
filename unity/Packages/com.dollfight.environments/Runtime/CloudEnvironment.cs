@@ -27,11 +27,13 @@ namespace DollFight.Environments
         IEnumerator Start()
         {
             yield return DuelScanStage.WaitForScene(scan, duel);
+            if (duel != null && duel.LoadFailed) yield break;
             if (scan == null || !scan.HasValidRenderSetup)
             {
                 status = scan == null ? "Cloud scan renderer is missing" : scan.loadError ?? "Cloud scan is unavailable";
                 if (duel == null || !duel.LiveMode)
                 {
+                    duel?.MarkLoadFailed(status);
                     Debug.LogError("CLOUD_LOAD_FAILED " + status);
                     yield break;
                 }
@@ -43,6 +45,7 @@ namespace DollFight.Environments
             }
             if (duel != null)
             {
+                if (!fallback) ScanCombatEffects.Bind(scan, duel);
                 BuildCloudLighting();
                 var camera = duel.MainCamera;
                 camera.transform.SetPositionAndRotation(duelCameraPosition,
@@ -84,7 +87,8 @@ namespace DollFight.Environments
 
         void OnGUI()
         {
-            if (fallback || (duel != null && duel.SelectionOpen)) return;
+            if (Event.current != null && Event.current.type != EventType.Repaint) return;
+            if (fallback || (duel != null && (duel.SelectionOpen || duel.LoadFailed))) return;
             if (scan != null && scan.HasValidRenderSetup) return;
             Matrix4x4 previousMatrix = GUI.matrix;
             Color previousColor = GUI.color;
@@ -109,14 +113,9 @@ namespace DollFight.Environments
     {
         internal static IEnumerator WaitForScene(GaussianSplatRenderer scan, DollFightDemo duel)
         {
-            while (scan != null && (scan.isLoading || !scan.HasValidRenderSetup || (duel != null && !duel.Ready)))
-            {
-                if (!string.IsNullOrEmpty(scan.loadError)) break;
-                if (duel != null && duel.LiveMode && (!scan.isActiveAndEnabled || !scan.isLoading && !scan.HasValidRenderSetup)) break;
-                yield return null;
-            }
-            // The fallback reuses the arena materials, cameras and lights made by the demo.
-            while (duel != null && duel.LiveMode && !duel.Ready) yield return null;
+            while (scan != null && scan.isActiveAndEnabled && scan.isLoading) yield return null;
+            // The ready and fallback paths both use the fighters' cameras and stage materials.
+            while (duel != null && !duel.Ready && !duel.LoadFailed) yield return null;
         }
     }
 }

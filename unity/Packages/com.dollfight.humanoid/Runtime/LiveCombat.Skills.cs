@@ -55,13 +55,17 @@ namespace DollFight
                 int guardMask = Fighters[1 - SkillAttacker].Weakened(time) ? 0 : target.guardMask | target.parryMask;
                 bool guard = guardMask != 0 && LiveCombatGeometry.GuardContact(sampled[0], 1, false, false, false,
                     sampled[1], guardMask, out _, out point);
-                if (guard)
+                if (guard && !Obstructed(sampled[0], point))
                 {
                     zone = "guard";
                     return ResolveSkillContact(true, time);
                 }
-                if (LiveCombatGeometry.HurtContact(sampled[0], 1, false, false, false, sampled[1], legs, out _, out zone, out point))
+                if (LiveCombatGeometry.HurtContact(sampled[0], 1, false, false, false, sampled[1], legs, out _, out zone, out point) &&
+                    !Obstructed(sampled[0], point))
+                {
+                    if (zone == "head") Fighters[SkillAttacker].MatchStats.headshots++;
                     return ResolveSkillContact(false, time);
+                }
             }
             return DuelSkillContact.None;
         }
@@ -79,7 +83,11 @@ namespace DollFight
                 return DuelSkillContact.Block;
             }
             skillConfirmed = true;
-            if (guarded) Burnout(1 - SkillAttacker, now);
+            if (guarded)
+            {
+                Fighters[SkillAttacker].MatchStats.guardBreaks++;
+                Burnout(1 - SkillAttacker, now);
+            }
             return guarded ? DuelSkillContact.GuardBreak : DuelSkillContact.Hit;
         }
 
@@ -88,9 +96,7 @@ namespace DollFight
             if (!skillConfirmed || skillDamageApplied) return 0;
             skillDamageApplied = true;
             int defender = 1 - SkillAttacker;
-            var target = Fighters[defender];
-            int damage = Mathf.Min(target.hp, ActiveSkill == DuelSkill.Super ? SuperDamage : ComboDamage);
-            target.hp -= damage;
+            int damage = DealDamage(SkillAttacker, ActiveSkill == DuelSkill.Super ? SuperDamage : ComboDamage);
             if (damage > 0)
             {
                 Stagger(defender, now, .42f);

@@ -18,8 +18,8 @@ namespace AstraUnity
         public bool Tracked => isActiveAndEnabled && Calibrated && lastBody != null &&
             lastBody.id == CalibratedBodyId && lastBody.Joint(JointType.BaseSpine)?.status > 0 &&
             Time.unscaledTime - lastBodyAt <= .3f;
-        float lastHipHeight;
         SkeletonFrame sampledBody;
+        int sampledPerson;
         HandFrame sampledHands;
         readonly HandEntry[] measuredHands = new HandEntry[2];
         readonly float[] wristAt = new float[2];
@@ -36,7 +36,9 @@ namespace AstraUnity
             game = next;
             actor = null;
             Calibrated = false;
-            lastBody = null;
+            lastBody = lastRawBody = null;
+            hasLastSensorHipWorld = false;
+            ResetVisualOrientation();
             nextCalibrationAt = bodySeenSince = -1;
             game.RegisterLiveInput(Slot, this, dualCamera);
         }
@@ -59,7 +61,6 @@ namespace AstraUnity
         void CalibrateCombatPose(SkeletonBody body)
         {
             ResetSamples();
-            lastHipHeight = baseHip.y;
             MapPose(body, sensorHip, Time.unscaledTime);
             var pose = SensorPose;
             var p = pose.joints;
@@ -91,11 +92,14 @@ namespace AstraUnity
         public void RecenterStation()
         {
             if (!Tracked) return;
-            var hip = lastBody.Joint(JointType.BaseSpine);
+            var source = lastRawBody ?? lastBody;
+            var hip = source.Joint(JointType.BaseSpine);
             if (hip == null || hip.status == 0) return;
             var world = receiver.ToWorldPosition(hip.position);
             sensorHip.x = world.x;
             sensorHip.z = world.z;
+            lastSensorHipWorld = world;
+            hasLastSensorHipWorld = true;
             StationStep = Vector2.zero;
         }
 
@@ -104,13 +108,39 @@ namespace AstraUnity
             sampledBody = null;
             sampledHands = null;
             Array.Clear(measuredHands, 0, 2);
+            SensorPose.palmTime[0] = SensorPose.palmTime[1] = float.NegativeInfinity;
             Gestures.Reset();
         }
 
         public bool ReadSample(float now, bool weakened)
         {
             if (!Tracked) return false;
+            var frame = receiver.LatestFrame;
+            float packetAt = now - (float)receiver.AgeSeconds;
+            if (sampledBody != null && sampledBody != frame &&
+                (sampledPerson != CalibratedBodyId || packetAt - SampleTime > AstraPoseEstimator.Horizon))
+                ResetSamples();
+            RefreshVisualOrientation(now);
             var hands = handReceiver != null && handReceiver.IsReceiving ? handReceiver.LatestFrame : null;
+            var pose = SensorPose;
+            pose.stationRotation = liveFacing * Quaternion.LookRotation(modelDepth, Vector3.up);
+            pose.palmTime[0] = pose.palmTime[1] = float.NegativeInfinity;
+            if (hands != null && hands.version >= 3 && handReceiver.AgeSeconds <= .15)
+            {
+                float observed = now - (float)handReceiver.AgeSeconds;
+                foreach (var hand in hands.hands)
+                {
+                    if (hand.wristDepthMeasured && !hand.DepthMatches(calibratedSession, CalibratedBodyId)) continue;
+                    if (!hand.TryOpenPalm(pose.armLength * .15f, out var offset, out var normal)) continue;
+                    int side = hand.IsLeft ? 0 : 1;
+                    pose.palmOffset[side] = ToStation(receiver.transform.TransformVector(receiver.ToLocalDirection(offset)));
+                    pose.palmNormal[side] = ToStation(receiver.transform.TransformVector(receiver.ToLocalDirection(normal))).normalized;
+                    if (flipPalmNormal) pose.palmNormal[side] *= -1;
+                    pose.palmTime[side] = observed;
+                }
+            }
+            if (!float.IsFinite(pose.palmTime[0]) || !float.IsFinite(pose.palmTime[1]) || weakened)
+                Gestures.CancelOrb();
             if (hands != null && hands != sampledHands)
             {
                 sampledHands = hands;
@@ -122,15 +152,19 @@ namespace AstraUnity
                     float grip = hand.Grip;
                     if (grip < 0 && hand.gesture == "open") grip = 0;
                     if (grip < 0 && hand.gesture == "fist") grip = 1;
+                    if (grip < 0 && float.IsFinite(pose.palmTime[side])) grip = 0;
                     if (grip >= 0) Gestures.ObserveHand(side, grip, stamp);
                     if (hand.HasWrist) { measuredHands[side] = hand; wristAt[side] = stamp; }
                 }
             }
-            var frame = receiver.LatestFrame;
-            if (frame == null || frame == sampledBody || frame.session != calibratedSession ||
-                frame.bodies.Length == 0 || frame.bodies[0].id != CalibratedBodyId) return false;
+            if (frame == null || frame == sampledBody || frame.session != calibratedSession) return false;
             sampledBody = frame;
-            var body = frame.bodies[0];
+            // One gesture sample per accepted packet, including a short reported
+            // dropout. Display latency compensation must never manufacture strikes.
+            var estimate = receiver.SampleBody(false);
+            if (estimate == null || estimate.id != CalibratedBodyId) return false;
+            RecordSensorHip(estimate);
+            var body = OrientedBody(estimate);
             var hip = body.Joint(JointType.BaseSpine);
             if (hip == null || hip.status == 0) return false;
             Vector3 origin = receiver.ToWorldPosition(hip.position);
@@ -140,7 +174,8 @@ namespace AstraUnity
             MapPose(body, origin, now);
             // Use packet arrival time, so two sensor samples separated by 33 ms
             // stay 33 ms apart even if the render loop runs at 120 Hz.
-            SampleTime = now - (float)receiver.AgeSeconds;
+            sampledPerson = estimate.id;
+            SampleTime = packetAt;
             Gestures.Sample(SensorPose, SampleTime, weakened);
             return true;
         }
@@ -156,20 +191,26 @@ namespace AstraUnity
             for (int side = 0; side < 2; side++)
             {
                 int wrist = side == 0 ? 7 : 10;
+                int status = body.Joint((JointType)sensorBone[wrist])?.status ?? 0;
+                SensorPose.wristDepthEstimated[side] = status < 2;
                 SensorPose.wristFromHand[side] = false;
                 SensorPose.wristTime[side] = float.NaN;
                 var hand = measuredHands[side];
-                if (SensorPose.visible[wrist] || hand == null || now - wristAt[side] > .15f) continue;
+                if (hand == null || now - wristAt[side] > .15f) continue;
+                if (status == 2 || !MatchesPredictedWrist(hand, side, body)) continue;
                 SensorPose.joints[wrist] = ToStation(receiver.ToWorldPosition(hand.Wrist) - origin);
                 SensorPose.visible[wrist] = true;
                 SensorPose.wristFromHand[side] = true;
+                SensorPose.wristDepthEstimated[side] = false;
                 SensorPose.wristTime[side] = wristAt[side];
             }
         }
 
         public void UpdateCombatView()
         {
-            if (Tracked && game.showPlayerViews) UpdatePlayerView(lastBody);
+            if (game.showPlayerViews && (Tracked ||
+                (Calibrated && hasVisualOrientation && lastBody != null && Time.unscaledTime - lastBodySeenAt < BodyGrace)))
+                UpdatePlayerView(lastBody);
         }
 
         // The editor and an in-repository Windows build live at different depths.

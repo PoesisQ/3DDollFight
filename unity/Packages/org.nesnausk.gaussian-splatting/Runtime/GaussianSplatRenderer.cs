@@ -550,6 +550,54 @@ namespace GaussianSplatting.Runtime
 
         public int splatCount => m_SplatCount;
 
+        // xyz = world contact, w = radius in metres. Tint.w is the start time.
+        // These arrays are copied into each camera's command stream before dispatch.
+        const int MaxImpacts = 4;
+        const float ImpactLifetime = .78f;
+        readonly Vector4[] m_ImpactCenters = new Vector4[MaxImpacts], m_ImpactTints = new Vector4[MaxImpacts];
+        int m_ImpactCount;
+        static readonly int ImpactCount = Shader.PropertyToID("_ImpactCount"), ImpactClock = Shader.PropertyToID("_ImpactClock"),
+            ImpactCenters = Shader.PropertyToID("_ImpactCenters"), ImpactTints = Shader.PropertyToID("_ImpactTints");
+
+        public void AddImpact(Vector3 world, float radius, Color team)
+        {
+            if (!isActiveAndEnabled || !float.IsFinite(world.sqrMagnitude) || !float.IsFinite(radius)) return;
+            float now = Time.unscaledTime;
+            TrimImpacts(now);
+            if (m_ImpactCount == MaxImpacts) RemoveOldestImpact();
+            m_ImpactCenters[m_ImpactCount] = new Vector4(world.x, world.y, world.z, Mathf.Clamp(radius, 1.5f, 3));
+            m_ImpactTints[m_ImpactCount++] = new Vector4(team.r, team.g, team.b, now);
+            InvalidateTemporalHistory();
+        }
+
+        void RemoveOldestImpact()
+        {
+            --m_ImpactCount;
+            Array.Copy(m_ImpactCenters, 1, m_ImpactCenters, 0, m_ImpactCount);
+            Array.Copy(m_ImpactTints, 1, m_ImpactTints, 0, m_ImpactCount);
+        }
+
+        void TrimImpacts(float now)
+        {
+            while (m_ImpactCount > 0 && now - m_ImpactTints[0].w >= ImpactLifetime) RemoveOldestImpact();
+        }
+
+        public void ClearImpacts()
+        {
+            if (m_ImpactCount == 0) return;
+            m_ImpactCount = 0;
+            InvalidateTemporalHistory();
+        }
+
+        // Bind the immutable scan for one-off geometry queries (e.g. stage collision fitting).
+        public void BindGeometry(ComputeShader shader, int kernel)
+        {
+            shader.SetInt(Props.SplatCount, m_SplatCount);
+            shader.SetBuffer(kernel, Props.SplatPos, m_GpuPosData);
+            shader.SetBuffer(kernel, Props.SplatOther, m_GpuOtherData);
+            shader.SetMatrix(Props.MatrixObjectToWorld, transform.localToWorldMatrix);
+        }
+
         const int kKernelCalcViewData = 0;
 
         public bool HasValidRenderResources => resourcesAreSetUp;
@@ -646,6 +694,15 @@ namespace GaussianSplatting.Runtime
 
             cmb.SetComputeIntParam(cs, Props.SHCoefficients, m_SHCoefficients);
             cmb.SetComputeIntParam(cs, Props.SplatCount, m_SplatCount);
+            float now = Time.unscaledTime;
+            TrimImpacts(now);
+            cmb.SetComputeIntParam(cs, ImpactCount, m_ImpactCount);
+            if (m_ImpactCount > 0)
+            {
+                cmb.SetComputeFloatParam(cs, ImpactClock, now);
+                cmb.SetComputeVectorArrayParam(cs, ImpactCenters, m_ImpactCenters);
+                cmb.SetComputeVectorArrayParam(cs, ImpactTints, m_ImpactTints);
+            }
         }
 
         internal void SetDataOnMaterial(MaterialPropertyBlock mat)
@@ -655,6 +712,15 @@ namespace GaussianSplatting.Runtime
             mat.SetBuffer(Props.SplatSH, m_GpuSHData);
             mat.SetBuffer(Props.SplatColor, m_GpuColorData);
             mat.SetInteger(Props.SHCoefficients, m_SHCoefficients);
+            float now = Time.unscaledTime;
+            TrimImpacts(now);
+            mat.SetInteger(ImpactCount, m_ImpactCount);
+            if (m_ImpactCount > 0)
+            {
+                mat.SetFloat(ImpactClock, now);
+                mat.SetVectorArray(ImpactCenters, m_ImpactCenters);
+                mat.SetVectorArray(ImpactTints, m_ImpactTints);
+            }
         }
 
         static void DisposeBuffer(ref GraphicsBuffer buf)
@@ -665,6 +731,7 @@ namespace GaussianSplatting.Runtime
 
         void DisposeResources()
         {
+            ClearImpacts();
             DisposeBuffer(ref m_GpuColorData);
 
             DisposeBuffer(ref m_GpuPosData);

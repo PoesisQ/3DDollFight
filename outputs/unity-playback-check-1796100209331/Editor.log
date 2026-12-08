@@ -1,0 +1,53 @@
+VBCSCompilerServerWatchdog: watching VBCSCompiler (PID 55352)
+[Licensing::Module] Trying to connect to existing licensing client channel...
+[Licensing::IpcConnector] Successfully connected to: "LicenseClient-yizhe" at "2026-12-01T04:43:45.7039211Z"
+Built from '6000.3/staging' branch; Version is '6000.3.27f1 (672d562a42a7) revision 6761814'; Using compiler version '194234433'; Build Type 'Release'
+OS: 'Windows 11  (10.0.26200) CoreCountrySpecific' Language: 'zh' Physical Memory: 32507 MB
+BatchMode: 0, IsHumanControllingUs: 1, StartBugReporterOnCrash: 1, Is64bit: 1
+System  architecture: x64
+Process architecture: x64
+Date: 2026-12-01T04:43:45Z
+[Licensing::Client] Code 10 while verifying Licensing Client signature (process Id: 26044, path: "C:/Program Files/Unity Hub/UnityLicensingClient_V1/Unity.Licensing.Client.exe")
+[Licensing::Module] LicensingClient has failed validation; ignoring
+[Licensing::Client] Handshaking with LicensingClient:
+  Version:                 1.18.3+d7ffd15
+  Session Id:              9f712d44b78340eeb57d639a79164045
+  Correlation Id:          5c0321872829764242d69a3136e637cc
+  External correlation Id: 4545791498434593929
+  Machine Id:              hiwat6+4rSvgwggP+sSdKxlx5iU=
+[Licensing::Module] Successfully connected to LicensingClient on channel: "LicenseClient-yizhe" (connect: 0.00s, validation: 0.01s, handshake: 0.13s)
+[Licensing::IpcConnector] Successfully connected to: "LicenseClient-yizhe-notifications" at "2026-12-01T04:43:45.8378672Z"
+[Licensing::Client] Successfully updated the access token
+[Licensing::Module] Successfully updated the access token VsOKNc_Lcm...
+[Licensing::Client] Successfully resolved entitlement details
+[Licensing::Module] License group:
+  Id: 20067694227995-UnityPersXXXX
+  Product: Unity Personal
+  Type: Assigned
+  Expiration: Unlimited
+[Licensing::Client] Successfully updated license, isAsync: True, time: 0.00
+[Licensing::Client] Successfully resolved entitlement details
+[Licensing::Module] Licensing Background thread has ended after 0.20s
+
+COMMAND LINE ARGUMENTS:
+C:\Program Files\Unity\Hub\Editor\6000.3.27f1\Editor\Unity.exe
+-projectpath
+D:\keyan\3DDollFight\unity
+-acceptSoftwareTermsForThisRunOnly
+-executeMethod
+DollFight.Editor.DemoBuild.OpenScene
+-logFile
+D:\keyan\3DDollFight\outputs\unity-playback-check-1796100209331\Editor.log
+-dollfightBenchmark
+D:\keyan\3DDollFight\outputs\unity-playback-check-1796100209331\playback.json
+-useHub
+-hubIPC
+-cloudEnvironment
+production
+-hubSessionId
+c5a69c30-7069-4eb9-bcb2-b5719cb22890
+-accessToken
+VsOKNc_LcmQ4ux9lXSriB0kNI0VTkb0zB82c92EAgD8012f
+Successfully changed project path to: D:\keyan\3DDollFight\unity
+D:/keyan/3DDollFight/unity
+Exiting without the bug reporter. Application will terminate with return code 0

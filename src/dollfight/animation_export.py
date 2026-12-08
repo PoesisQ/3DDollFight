@@ -201,4 +201,19 @@ def export_duel(run):
         "contacts": contact_events,
         "frames": snapshots,
     }
+    if "match_stats" in duel:
+        timeline["matchStats"] = [
+            {
+                "maxCombo": stats["max_combo"],
+                "parries": stats["parries"],
+                "perfectDodges": stats["perfect_dodges"],
+                "headshots": stats["headshots"],
+                "guardBreaks": stats["guard_breaks"],
+                "totalDamage": stats["total_damage"],
+                "damageTaken": stats["damage_taken"],
+                "punchAttempts": stats["punch_attempts"],
+                "punchHits": stats["punch_hits"],
+            }
+            for stats in duel["match_stats"]
+        ]
     return players, timeline

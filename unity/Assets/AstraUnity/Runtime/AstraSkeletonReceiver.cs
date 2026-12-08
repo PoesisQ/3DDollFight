@@ -34,6 +34,18 @@ namespace AstraUnity
         public bool IsListening { get { return client != null; } }
         public double AgeSeconds { get { return (Stopwatch.GetTimestamp() - lastAcceptedTicks) / (double)Stopwatch.Frequency; } }
         public event Action<SkeletonFrame> FrameReceived;
+        readonly AstraPoseEstimator poseEstimator = new AstraPoseEstimator();
+        internal AstraHandReceiver RaySource { get; set; }
+        PoseRayFrame lastFusedRays;
+        // The body clock is relative to the sender session. AgeSeconds is measured
+        // locally from arrival, so the sender and Unity clocks need no shared epoch.
+        double poseTime;
+
+        public SkeletonBody SampleBody(bool displayLead) =>
+            IsReceiving ? poseEstimator.Sample(displayLead ? AgeSeconds : 0, displayLead) : null;
+
+        public bool TryPredictPosition(JointType type, out Vector3 millimeters) =>
+            poseEstimator.TryPredictPosition(type, AgeSeconds, out millimeters);
 
         private sealed class Datagram
         {
@@ -88,6 +100,8 @@ namespace AstraUnity
                 return;
             }
             owners[port] = this;
+            if (RaySource == null) RaySource = GetComponent<AstraHandReceiver>();
+            poseEstimator.Reset();
             LatestFrame = null; AcceptedFrames = 0; LastError = null; lastAcceptedTicks = 0; SelectedBodyId = 0;
             FramesWithBody = 0; SessionsSeen = 0; sessionSeen = null; lastAcceptedHadBody = false;
             lock (gate) { pending = null; workerError = null; }
@@ -145,6 +159,10 @@ namespace AstraUnity
         public void Reconnect()
         {
             CloseSocket();
+            lock (gate) pending = null;
+            poseEstimator.Reset();
+            LatestFrame = null;
+            SelectedBodyId = 0;
             AstraSkeletonReceiver owner;
             if (owners.TryGetValue(port, out owner) && owner == this) owners.Remove(port);
             nextBindAttempt = 0f;
@@ -189,8 +207,25 @@ namespace AstraUnity
                 if (frame.session != sessionSeen) { sessionSeen = frame.session; ++SessionsSeen; }
                 bool hasBody = HasTrackedBody(frame);
                 if (!Accept(frame, hasBody)) return;
-                if (LatestFrame == null || frame.session != LatestFrame.session) SelectedBodyId = 0;
+                bool newSession = LatestFrame == null || frame.session != LatestFrame.session;
+                if (newSession)
+                {
+                    SelectedBodyId = 0;
+                    poseEstimator.Reset();
+                    poseTime = 0;
+                }
+                else
+                {
+                    double interval = (frame.timestampMs - LatestFrame.timestampMs) * .001;
+                    if (interval <= 0) interval = (message.ticks - lastAcceptedTicks) / (double)Stopwatch.Frequency;
+                    poseTime += Math.Max(0, interval);
+                }
                 SelectOneBody(frame);
+                var rays = RaySource != null ? RaySource.RecentPoseRays : null;
+                var body = frame.bodies.Length > 0 ? frame.bodies[0] : null;
+                bool fuse = body != null && rays != null && rays != lastFusedRays && rays.Matches(frame, body.id);
+                poseEstimator.Observe(body, poseTime, fuse ? rays.joints : null);
+                if (fuse) lastFusedRays = rays;
                 LatestFrame = frame; lastAcceptedTicks = message.ticks; ++AcceptedFrames; LastError = null;
                 lastAcceptedHadBody = hasBody;
                 if (hasBody) ++FramesWithBody;
@@ -274,6 +309,7 @@ namespace AstraUnity
             AstraSkeletonReceiver owner;
             if (owners.TryGetValue(port, out owner) && owner == this) owners.Remove(port);
             CloseSocket();
+            poseEstimator.Reset();
             LatestFrame = null; SelectedBodyId = 0;
             lock (gate) pending = null;
         }

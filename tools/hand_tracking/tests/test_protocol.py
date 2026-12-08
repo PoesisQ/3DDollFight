@@ -47,6 +47,26 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(message["sequence"], 7)
         self.assertEqual(len(message["hands"]), 1)
         self.assertEqual(len(message["hands"][0]["joints"]), 63)
+        self.assertNotIn("hasBodyOrientation", message)
+
+    def test_encode_carries_360_body_orientation_when_present(self):
+        import body_orientation
+
+        pose = body_orientation.BodyOrientation(
+            chest_yaw=178.4,
+            pelvis_yaw=-172.6,
+            head_yaw=540.0,
+            back_facing=True,
+            confidence=0.87,
+        )
+        message = json.loads(protocol.encode("session", 8, 1260, [], orientation=pose))
+        self.assertEqual(message["version"], 4)
+        self.assertTrue(message["hasBodyOrientation"])
+        self.assertTrue(message["backFacing"])
+        self.assertAlmostEqual(message["bodyConfidence"], 0.87, places=3)
+        self.assertAlmostEqual(message["chestYaw"], 178.4, places=2)
+        self.assertAlmostEqual(message["pelvisYaw"], -172.6, places=2)
+        self.assertAlmostEqual(message["headYaw"], 180.0, places=2)
 
     def test_wrist_is_sent_when_it_is_a_position_in_the_room(self):
         # The avatar has nothing else to aim the forearm at once the body

@@ -397,6 +397,25 @@ namespace DollFight.Tests
             Strike(LiveMove.Glancing, 0);
         }
 
+        [Test]
+        public void VerifiedOpticalHandoffCompletesTheExistingPunchWithoutCountingTheSensorOffset()
+        {
+            input.ObserveHand(0, .8f, 0);
+            input.Sample(pose, 0);
+            Reach(0, .30f);
+            input.Sample(pose, .06f);
+            Assert.That(input.Strikes, Is.Empty);
+            pose.wristFromHand[0] = true;
+            pose.wristTime[0] = .09f;
+            Reach(0, .43f);
+            input.Sample(pose, .09f);
+            Assert.That(input.Strikes, Is.Empty);
+            pose.wristTime[0] = .13f;
+            Reach(0, .55f);
+            input.Sample(pose, .13f);
+            Strike(LiveMove.Jab, 0);
+        }
+
         [TestCase(false)]
         [TestCase(true)]
         public void ATrackedLiftCanUseTheAnkleOrKneeAndStaysSpentUntilLowered(bool knee)
@@ -430,6 +449,65 @@ namespace DollFight.Tests
             input.Sample(pose, .18f);
             Assert.That(input.Dodging && input.ForwardLean, Is.True);
             Assert.That(input.Crouching, Is.False);
+        }
+
+        [Test]
+        public void OrbUsesDepthSeparationAndReleasesOnlyOnThePairedPush()
+        {
+            Vector3 across = new Vector3(1, 0, 1).normalized;
+            void Cup(float time, float depth)
+            {
+                pose.joints[7] = new Vector3(-.025f, .40f, .15f);
+                pose.joints[10] = new Vector3(.025f, .40f, .15f + depth);
+                for (int side = 0; side < 2; side++)
+                {
+                    input.ObserveHand(side, .12f, time);
+                    pose.palmTime[side] = time;
+                    pose.palmNormal[side] = side == 0 ? across : -across;
+                }
+                input.Sample(pose, time);
+            }
+            Cup(0, .05f);
+            float initial = input.OrbRadius;
+            Assert.That(initial, Is.GreaterThan(0));
+            Cup(.12f, .17f);
+            float expanded = input.OrbRadius;
+            Assert.That(expanded, Is.GreaterThan(initial * 2));
+            Assert.That(input.ReleasedOrbRadius, Is.Zero);
+            Assert.That(input.Guard(0) || input.Guard(1), Is.False);
+            pose.joints[7].z += .12f;
+            pose.palmNormal[0] = pose.palmNormal[1] = Vector3.forward;
+            input.Sample(pose, .18f);
+            Assert.That(input.ReleasedOrbRadius, Is.Zero);
+            pose.joints[10].z += .12f;
+            input.Sample(pose, .23f);
+            Assert.That(input.ReleasedOrbRadius, Is.EqualTo(expanded));
+            Assert.That(input.OrbRadius, Is.Zero);
+            Assert.That(input.Strikes, Is.Empty);
+            input.Sample(pose, .25f);
+            Assert.That(input.ReleasedOrbRadius, Is.Zero);
+            Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [Test]
+        public void BacksParallelPalmsAndExpiredObservationsCannotCharge()
+        {
+            for (int side = 0; side < 2; side++)
+            {
+                input.ObserveHand(side, .2f, 0);
+                pose.palmTime[side] = 0;
+                pose.palmNormal[side] = side == 0 ? Vector3.left : Vector3.right;
+            }
+            input.Sample(pose, 0);
+            Assert.That(input.OrbRadius, Is.Zero);
+            pose.palmNormal[0] = Vector3.right;
+            input.Sample(pose, .03f);
+            Assert.That(input.OrbRadius, Is.Zero);
+            pose.palmNormal[1] = Vector3.left;
+            input.Sample(pose, .06f);
+            Assert.That(input.OrbRadius, Is.Positive);
+            input.Sample(pose, .16f);
+            Assert.That(input.OrbRadius, Is.Zero);
         }
 
         [Test]

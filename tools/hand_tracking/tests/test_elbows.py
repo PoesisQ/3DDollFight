@@ -61,6 +61,21 @@ def arms(joints=None):
     return points
 
 
+class ReachBody:
+    session = "reach"
+    body_id = 7
+
+    def __init__(self, joints):
+        self.joints = joints
+
+    def is_fresh(self):
+        return True
+
+    def joint(self, kind, min_status=1):
+        status, point = self.joints.get(kind, (0, None))
+        return point if status >= min_status else None
+
+
 class ElbowTest(unittest.TestCase):
     def setUp(self) -> None:
         self.solver = run.ArmSolver()
@@ -68,6 +83,68 @@ class ElbowTest(unittest.TestCase):
     def solve(self, points, measured=frozenset(), aims=None, now=0.0):
         drawn, _held = self.solver.solve(points, measured, aims=aims, centre_x=410.0, now=now)
         return drawn
+
+    def test_forward_reach_with_hidden_elbow_stays_on_the_short_projected_arm(self):
+        for shoulder, elbow, wrist, _ in run.ARMS:
+            for confidence in (0, 1):
+                with self.subTest(wrist=wrist, confidence=confidence):
+                    self.solver.reset()
+                    body = ReachBody(
+                        {
+                            shoulder: (2, (0, 0, 1800)),
+                            wrist: (2, (20, 5, 1250)),
+                            elbow: (confidence, (0, -280, 1800)),
+                        }
+                    )
+                    points = torso()
+                    sx, sy = points[shoulder]
+                    points.update({elbow: (sx, sy + 100), wrist: (sx + 12, sy - 3)})
+                    hints = self.solver.forward_reaches(body, [])
+                    weight, dz = hints[wrist]
+                    self.assertAlmostEqual(weight, 1250 / (1800 + 1250))
+                    self.assertEqual(dz, 550)
+                    drawn, estimated = self.solver.solve(
+                        points, set(), now=1, forward_reaches=hints
+                    )
+                    self.assertAlmostEqual(drawn[elbow][0], sx + 12 * weight)
+                    self.assertAlmostEqual(drawn[elbow][1], sy - 3 * weight)
+                    self.assertIn(elbow, estimated)
+
+    def test_forward_hint_requires_same_body_measured_wrist_and_an_unreliable_elbow(self):
+        body = ReachBody({2: (2, (0, 0, 1800)), 16: (1, (0, 0, 1250))})
+        surface = dict(
+            side="Left",
+            wrist=[0, 0, 1250],
+            wristDepthMeasured=True,
+            wristBodyId=7,
+            wristBodySession="reach",
+        )
+        self.assertIn(16, self.solver.forward_reaches(body, [surface]))
+        for overrides in (
+            dict(wristDepthMeasured=False),
+            dict(wristBodyId=8),
+            dict(wristBodySession="other"),
+            dict(held=True),
+        ):
+            self.assertFalse(self.solver.forward_reaches(body, [{**surface, **overrides}]))
+        body.joints[16] = 2, (550, 0, 1800)
+        self.assertFalse(self.solver.forward_reaches(body, []))
+        body.joints.update({16: (2, (0, 0, 1250)), 3: (2, (10, 10, 1518))})
+        self.assertFalse(self.solver.forward_reaches(body, []))
+
+    def test_forward_hint_pairs_swapped_astra_arm_with_anatomical_hand_when_back_facing(self):
+        # When back-facing, Astra's LeftShoulder(2)/LeftWrist(16) sits on the player's
+        # anatomical Right arm, while hand["side"] carries the anatomical "Right" label.
+        body = ReachBody({2: (2, (0, 0, 1800)), 16: (1, (0, 0, 1250))})
+        right_surface = dict(
+            side="Right",
+            wrist=[0, 0, 1250],
+            wristDepthMeasured=True,
+            wristBodyId=7,
+            wristBodySession="reach",
+        )
+        self.assertFalse(self.solver.forward_reaches(body, [right_surface], swapped=False))
+        self.assertIn(16, self.solver.forward_reaches(body, [right_surface], swapped=True))
 
     def test_a_hand_on_the_belly_puts_the_elbow_on_the_upper_arm(self):
         # The body tracker collapsed both arms onto the hips: elbow straight

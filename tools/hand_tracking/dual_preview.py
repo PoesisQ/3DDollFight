@@ -38,6 +38,7 @@ from collections import deque
 from pathlib import Path
 
 import numpy as np
+from feed import open_uvc_capture
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -128,21 +129,10 @@ class Camera:
         self.stamps: deque[float] = deque(maxlen=30)
 
     def open(self) -> bool:
-        import cv2
-
-        cap = cv2.VideoCapture(self.index, cv2.CAP_DSHOW)
+        cap = open_uvc_capture(self.index, self.width, self.height, self.fps)
         if not cap.isOpened():
             cap.release()
             return False
-        # MJPEG keeps the USB payload around 5 MB/s instead of 18 MB/s for raw
-        # YUY2. With two cameras and two depth streams on one controller that
-        # difference is the difference between stable and "USB control request
-        # failed".
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-        cap.set(cv2.CAP_PROP_FPS, self.fps)
-        cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         ok, frame = cap.read()
         if not ok or frame is None:
             cap.release()

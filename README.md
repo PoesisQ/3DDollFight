@@ -16,6 +16,8 @@ Unity 现有街机美术升级：工业擂台、角色补光与接触阴影、�
 
 双人对战使用 `Assets/AstraUnity/DualCameraGame.unity`。两台 Astra 各自提供身体和手部输入，Unity 实时判定命中、体势、击退和胜负。默认三局两胜，每局 55 秒。攒满 5 格斗气后，胸前双拳相碰 0.30 秒可尝试大招，每名玩家整场最多命中一次。单摄玩家可在 `SingleCameraGame.unity` 练习，P2 为固定靶。[使用说明](使用说明.md)
 
+在胸前让掌心相对并拉开，能量球会随双手的三维间距变大。双掌同步前推可把球打向对手。防守方能用张开的手掌改变球的反弹方向，也能用斜盾卸开重拳。
+
 ## Unity 入口
 
 双击 `Start-Unity.cmd` 可在 Unity 6000.3.27f1 打开双摄场景。按 Play 后先选角色和场地，绑定身体后开始倒数。已有新版 Windows 构建时可双击 `Play-DollFight-Unity.cmd`。**V** 开关玩家视角，**B** 查看判定体，**Esc** 设置赛制和反馈，**T** 返回选角。离线演示可用 `Play-DollFight-Unity.cmd -dollfightReplay` 启动。[Unity 工程说明](unity/README.md)

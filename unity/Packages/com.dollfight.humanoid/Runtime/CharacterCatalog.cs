@@ -5,12 +5,32 @@ using UnityEngine;
 
 namespace DollFight
 {
+    public enum DuelUltimateStyle { Ember, Stone, Gale, Frost }
+
+    [Serializable] public sealed class CharacterUltimate
+    {
+        [SerializeField] string style = nameof(DuelUltimateStyle.Ember);
+        public string displayName = "焰环";
+        public Color color = new Color(1f, .18f, .027f), highlight = new Color(1f, .72f, .23f);
+        public DuelUltimateStyle Style { get; private set; }
+
+        internal void Validate(string characterId)
+        {
+            if (string.IsNullOrWhiteSpace(displayName) ||
+                !Enum.TryParse(style, out DuelUltimateStyle parsed) ||
+                !Enum.IsDefined(typeof(DuelUltimateStyle), parsed) || color.a <= 0 || highlight.a <= 0)
+                throw new InvalidDataException("Invalid ultimate for character: " + characterId);
+            Style = parsed;
+        }
+    }
+
     [Serializable] public sealed class CharacterDefinition
     {
         public string id, displayName, modelKind, resourcePath, modelFile, clothFile;
         // X = backward metres, Y = downward metres in the view-only shoulder rig.
         public Vector2 firstPersonShoulderOffset;
         public LiveCombatProfile combatProfile;
+        public CharacterUltimate ultimate = new CharacterUltimate();
     }
 
     /// <summary>Model configuration is independent of the two player motion slots.</summary>
@@ -45,6 +65,8 @@ namespace DollFight
                 if (!float.IsFinite(offset.x) || !float.IsFinite(offset.y) || offset.x < 0 || offset.y < 0)
                     throw new InvalidDataException("Invalid first-person shoulder offset: " + character.id);
                 if (character.combatProfile == null) character.combatProfile = new LiveCombatProfile();
+                if (character.ultimate == null) character.ultimate = new CharacterUltimate();
+                character.ultimate.Validate(character.id);
                 byId.Add(character.id, character);
             }
             Characters = Array.AsReadOnly(characters);

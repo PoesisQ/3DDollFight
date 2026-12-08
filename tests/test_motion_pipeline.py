@@ -115,6 +115,46 @@ def test_noisy_idle_does_not_trigger_and_processing_rejects_duplicate_time():
         solver.process(rest_pose(), np.ones(19), 1.0)
 
 
+def test_fast_wrist_crosses_a_short_gap_and_returns_continuously():
+    solver = SkeletonSolver(rest_pose(), constraints=False)
+    dt = 1 / 30
+    wrist = 7
+    pose = rest_pose()
+    confidence = np.ones(19)
+    for frame in range(9):
+        pose[wrist, 2] += 3 * dt
+        output, _, _ = solver.process(pose.copy(), confidence, frame * dt)
+    last_z = output[wrist, 2]
+    confidence[wrist] = 0
+    hidden = []
+    for frame in range(9, 15):
+        output, states, valid = solver.process(pose.copy(), confidence, frame * dt)
+        hidden.append(output[wrist, 2])
+        assert not valid[wrist]
+        assert states[wrist] == ("predicted" if frame < 14 else "missing")
+    assert hidden[1] - last_z > 0.1
+    assert abs(hidden[-1] - hidden[-2]) < 0.15
+    confidence[wrist] = 1
+    pose[wrist, 2] = hidden[-1] - 0.35
+    output, _, _ = solver.process(pose.copy(), confidence, 15 * dt)
+    assert pose[wrist, 2] < output[wrist, 2] < hidden[-1]
+    for frame in (16, 17, 18):
+        output, _, _ = solver.process(pose.copy(), confidence, frame * dt)
+    assert output[wrist, 2] == pytest.approx(pose[wrist, 2])
+
+
+def test_isolated_resting_joint_teleport_is_not_accepted_as_motion():
+    solver = SkeletonSolver(rest_pose())
+    pose = rest_pose()
+    solver.process(pose, np.ones(19), 0)
+    spike = pose.copy()
+    spike[7, 0] += 0.32
+    _, states, valid = solver.process(spike, np.ones(19), 1 / 30)
+    assert not valid[7] and states[7] == "predicted"
+    _, states, valid = solver.process(pose, np.ones(19), 2 / 30)
+    assert valid[7] and states[7] == "observed"
+
+
 def test_poseframe_export_import_and_cross_stream_rejection():
     run = make_run({"source": "punch", "noise_mm": 0})
     messages = export_poseframes(run)

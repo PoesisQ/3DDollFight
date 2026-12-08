@@ -2,8 +2,6 @@ using UnityEngine;
 
 namespace DollFight
 {
-    enum DuelUltimateStyle { Ember, Stone }
-
     sealed partial class DuelSkillAnimation
     {
         public Vector3 UltimateContactPoint
@@ -11,11 +9,11 @@ namespace DollFight
             get
             {
                 FighterPose target = poses[1 - Attacker];
-                return target.At(0, Style == DuelUltimateStyle.Ember ? .20f : -.39f, .10f);
+                return target.At(0, StoneThrow ? -.39f : .20f, .10f);
             }
         }
 
-        void PoseEmber(float time)
+        void PoseArc(float time)
         {
             var dancer = poses[Attacker];
             var target = poses[1 - Attacker];
@@ -72,6 +70,29 @@ namespace DollFight
             target.Feet(.18f + .34f * victimFall + .13f * victimAir, -.26f - .11f * victimAir,
                 .89f * victimAir, .79f * victimAir, entry);
             target.ShapeHands(.35f * victimFall, .42f * victimFall);
+            Vector3 contact = UltimateContactPoint - direction * (.09f * dancer.Scale);
+            if (UltimateArt.Style == DuelUltimateStyle.Gale)
+            {
+                // Both open palms drive through the target as the front foot plants.
+                float thrust = Wave(2.44f, ImpactAt, 3.20f, time);
+                dancer.Hand(true, contact - side * (.12f * dancer.Scale), thrust);
+                dancer.Hand(false, contact + side * (.12f * dancer.Scale), thrust);
+                dancer.TurnPalm(true, -23 * thrust, -50 * thrust);
+                dancer.TurnPalm(false, 23 * thrust, -50 * thrust);
+            }
+            else if (UltimateArt.Style == DuelUltimateStyle.Frost)
+            {
+                // Two alternating jabs cover the landing before the rising kick.
+                float left = Wave(2.03f, 2.19f, 2.36f, time);
+                float right = Wave(2.23f, 2.39f, 2.53f, time);
+                float kick = Wave(2.47f, ImpactAt, 3.09f, time);
+                dancer.Hand(true, contact + Vector3.up * .09f, left);
+                dancer.Hand(false, contact, right);
+                dancer.ShapeHands(.65f + .35f * left, .65f + .35f * right);
+                dancer.Kick(Vector3.Lerp(dancer.Ankle(false), contact, kick), .25f * dancer.Scale, kick);
+            }
+            dancer.GroundToFloor();
+            target.GroundToFloor();
         }
 
         void PoseStone(float time)
@@ -129,6 +150,8 @@ namespace DollFight
             lifter.GuideFoot(true, planted - side * (.31f + .28f * riseFoot),
                 .51f * riseFoot, -27 * riseFoot + 10 * compress, entry);
             lifter.GuideFoot(false, stance + side * .24f - direction * .34f, 0, 0, entry);
+            target.GroundToFloor();
+            lifter.GroundToFloor();
         }
 
         static float Window(float from, float hold, float release, float until, float time) =>
@@ -136,8 +159,8 @@ namespace DollFight
 
         void PositionUltimateCamera(Camera camera, float time)
         {
-            if (Style == DuelUltimateStyle.Ember) EmberCamera(camera, time);
-            else StoneCamera(camera, time);
+            if (StoneThrow) StoneCamera(camera, time);
+            else EmberCamera(camera, time);
         }
 
         void EmberCamera(Camera camera, float t)

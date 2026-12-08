@@ -16,7 +16,7 @@ namespace AstraUnity.Editor
 {
     // -batchmode -executeMethod AstraUnity.Editor.AstraLiveCombatSelfTest.Run
     // -dollfightExternalSensors -dollfightSkipSelection (the test exits the editor itself).
-    // Add -dollfightTestP2 to drive the second station and exercise its Stone ultimate.
+    // -dollfightTestPalms exercises the v4 orb and shield. -dollfightTestP2 swaps stations.
     [InitializeOnLoad]
     public static class AstraLiveCombatSelfTest
     {
@@ -92,14 +92,18 @@ namespace AstraUnity.Editor
             readonly SkeletonFrame[] bodies = { MakeBody(0), MakeBody(1) };
             readonly HandEntry openHand = MakeHand(false), closedHand = MakeHand(true), closedLeft = MakeHand(true, "Left");
             readonly HandFrame handFrame = new HandFrame { version = 4, session = "live-check-hand" };
+            readonly HandEntry[] cup = { MakeHand(false, "Left"), MakeHand(false) };
+            readonly HandFrame shieldFrame = new HandFrame { version = 4, session = "live-shield", hands = new[] { MakeHand(false) } };
             readonly HandEntry[] oneHand = new HandEntry[1], bothHands = new HandEntry[2];
             readonly AstraLivePlayer[] rigs = new AstraLivePlayer[2];
             readonly float[] stepMm = new float[2];
             readonly HashSet<string> moves = new HashSet<string>(), hits = new HashSet<string>();
             readonly IPEndPoint[] bodyPorts = { Local(7001), Local(7002) };
             readonly IPEndPoint handPort;
+            readonly IPEndPoint shieldPort;
+            bool testPalms;
+            float cupWidth = 60;
             readonly int attacker, defender;
-            readonly string ultimateName;
             DollFightDemo game;
             string phase = "loading", lastImpact = "none", undergroundSummary;
             bool feeding, tPose = true, fist, hideLegs, attacking, chestFists;
@@ -112,7 +116,7 @@ namespace AstraUnity.Editor
                 this.attacker = attacker;
                 defender = 1 - attacker;
                 handPort = Local(7011 + attacker * 10);
-                ultimateName = attacker == 0 ? "焰环" : "落岳";
+                shieldPort = Local(7011 + defender * 10);
             }
 
             static IPEndPoint Local(int port) => new IPEndPoint(IPAddress.Loopback, port);
@@ -152,6 +156,11 @@ namespace AstraUnity.Editor
                     frame.health[defender] == frame.maxHealth[defender] && frame.roundRemaining > 54f,
                     "Unexpected initial distance, tracking mode, health or round timer.");
                 float initialHp = frame.health[defender];
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "-dollfightTestPalms") >= 0)
+                {
+                    await VerifyPalms(frame);
+                    return;
+                }
                 fist = true;
                 await Pump("stepping into range before the defender holds position", 4, age => {
                     // Both stations start at 2.40 m. The extra closing step leaves room
@@ -211,6 +220,7 @@ namespace AstraUnity.Editor
 
             async Task VerifyUltimate(DuelFrame frame)
             {
+                string ultimateName = game.SelectedCharacter(attacker).ultimate.displayName;
                 attacking = true;
                 await Pump($"charge P{attacker + 1} from five live hits", 10, age => {
                     float beat = Mathf.Repeat(age, 1.0f);
@@ -224,8 +234,9 @@ namespace AstraUnity.Editor
                 var camera = game.MainCamera;
                 game.Feedback.RestoreCamera(camera);
                 int mask = camera.cullingMask;
-                float fov = camera.fieldOfView;
-                Vector3 position = camera.transform.position;
+                var clearFlags = camera.clearFlags;
+                var background = camera.backgroundColor;
+                var arenaDirection = camera.transform.forward;
                 float hp = frame.health[defender];
                 await Pump("chest fists spend five gauges on the opening lunge", 5, _ => frame.power[attacker] == 0);
                 Check(game.ActiveUltimate == null && !frame.ultimateUsed[attacker] && frame.health[defender] == hp,
@@ -260,17 +271,59 @@ namespace AstraUnity.Editor
                     "Ultimate damage or feedback was attributed to the wrong player.");
                 await Pump("ultimate restores the main camera", 6, _ => game.ActiveUltimate == null);
                 Check(frame.health[defender] == hp - LiveCombat.SuperDamage && frame.ultimateUsed[attacker] &&
-                    camera.cullingMask == mask && Mathf.Abs(camera.fieldOfView - fov) < .001f &&
-                    Vector3.Distance(camera.transform.position, position) < .01f && frame.roundState == "fighting",
+                    camera.cullingMask == mask && camera.clearFlags == clearFlags && camera.backgroundColor == background &&
+                    Vector3.Dot(camera.transform.forward, arenaDirection) > .98f && frame.roundState == "fighting",
                     $"Unexpected return from ultimate. HP={frame.health[defender]}, mask={camera.cullingMask}/{mask}, " +
-                    $"FOV={camera.fieldOfView}/{fov}, camera offset={Vector3.Distance(camera.transform.position, position)}, " +
                     $"round={frame.roundState}, used={frame.ultimateUsed[attacker]}.");
+                foreach (var actor in game.Actors)
+                {
+                    var chest = camera.WorldToViewportPoint(actor.Bones[2].position);
+                    Check(chest.z > 0 && chest.x > 0 && chest.x < 1 && chest.y > 0 && chest.y < 1,
+                        $"Arena camera lost {actor.name} after the ultimate: {chest}");
+                }
                 for (int slot = 0; slot < rigs.Length; slot++)
                     Check(rigs[slot].Calibrated && rigs[slot].status == statusBeforeSelection[slot],
                         $"P{slot + 1} calibration status changed after returning from selection: " +
                         $"'{statusBeforeSelection[slot]}' -> '{rigs[slot].status}'.");
                 hitHp = frame.health[defender];
                 Debug.Log($"ASTRA_LIVE_ULTIMATE_TEST_PASS attacker=P{attacker + 1} defender=P{defender + 1} ultimate={ultimateName} damage={hp - hitHp}");
+            }
+
+            async Task VerifyPalms(DuelFrame frame)
+            {
+                testPalms = true;
+                // BaseZ is -X on both hands: the left palm points right and the right palm points left.
+                foreach (var hand in cup) hand.basis = new float[] { 0,0,1, 0,1,0, -1,0,0 };
+                var gesture = rigs[attacker].Gestures;
+                await Pump("v4 cupped hands and opposing open shield", 5, _ =>
+                    gesture.OrbRadius > 0 && rigs[defender].Gestures.Guard(1));
+                float small = gesture.OrbRadius;
+                await Pump("grow between retargeted palms", 4, age => {
+                    cupWidth = Mathf.Lerp(60, 190, age / .4f);
+                    return gesture.OrbRadius > small + .09f;
+                });
+                bool sawOrb = false, sawShield = false;
+                var sensor = rigs[defender].SensorPose;
+                Vector3 normal = sensor.stationRotation * sensor.palmNormal[1];
+                foreach (var mesh in game.GetComponentsInChildren<MeshRenderer>())
+                {
+                    if (!mesh.enabled || mesh.sharedMaterial == null ||
+                        mesh.sharedMaterial.shader.name != "DollFight/Palm Energy") continue;
+                    Vector3 scale = mesh.transform.lossyScale;
+                    sawOrb |= mesh.gameObject.layer == 12 + attacker && Mathf.Abs(scale.z * .5f - gesture.OrbRadius) < .002f;
+                    sawShield |= mesh.gameObject.layer == 12 + defender && scale.z < .03f &&
+                        Vector3.Dot(mesh.transform.forward, normal) > .99f;
+                }
+                Check(sawOrb && sawShield, "Expected a growing orb and a visible shield aligned to the measured palm.");
+                await Pump("push the wave into the live shield", 4, age => {
+                    extension = Mathf.Clamp01(age / .14f);
+                    return game.Feedback.LastContact?.outcome == "reflect";
+                });
+                await Pump("reflected wave hits original sender", 4, _ => frame.health[attacker] < frame.maxHealth[attacker]);
+                var hit = game.Feedback.LastContact;
+                Check(frame.health[defender] == frame.maxHealth[defender] && hit.action == "energy_wave" &&
+                    hit.attacker == defender && hit.outcome == "hit", "The reflected wave was credited to the wrong fighter.");
+                Debug.Log($"ASTRA_PALM_RETURN P{attacker + 1} HP={frame.health[attacker]}, P{defender + 1} HP={frame.health[defender]}, damage={hit.damage}");
             }
 
             bool FindGame(string scene)
@@ -380,10 +433,33 @@ namespace AstraUnity.Editor
                             }
                             joints[7].position = joints[17].position + (joints[17].position - joints[6].position).normalized * 70;
                         }
+                        if (testPalms)
+                        {
+                            for (int side = i == attacker ? 0 : 1; side < 2; side++)
+                            {
+                                int elbow = side == 0 ? 3 : 6, wrist = 16 + side;
+                                float sign = side == 0 ? -1 : 1;
+                                float reach = i == attacker ? Mathf.Lerp(180, 530, extension) : 310;
+                                joints[wrist].position = depth + new Vector3(i == attacker ? sign * cupWidth : 0, 390, 2000 - reach);
+                                joints[elbow].position = depth + new Vector3(sign * 270, 252, 1990 - reach * .45f);
+                                joints[elbow + 1].position = joints[wrist].position + Vector3.up * 70;
+                            }
+                        }
                     }
                     Transmit(body, bodyPorts[i]);
                 }
                 handFrame.sequence = sequence; handFrame.timestampMs = clock.ElapsedMilliseconds;
+                if (testPalms)
+                {
+                    UpdateWrist(cup[0], 16);
+                    UpdateWrist(cup[1], 17);
+                    handFrame.hands = cup;
+                    Transmit(handFrame, handPort);
+                    shieldFrame.sequence = sequence; shieldFrame.timestampMs = handFrame.timestampMs;
+                    shieldFrame.hands[0].wrist = null; // The defender's 3D wrist comes from the body stream.
+                    Transmit(shieldFrame, shieldPort);
+                    return;
+                }
                 var hand = fist ? closedHand : openHand;
                 UpdateWrist(hand, 17);
                 handFrame.hands = chestFists ? bothHands : oneHand;

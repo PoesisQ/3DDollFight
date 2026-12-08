@@ -16,6 +16,13 @@ namespace DollFight
         // time stays fixed until the optical tracker actually sees a new position.
         public readonly bool[] wristFromHand = new bool[2];
         public readonly float[] wristTime = { float.NaN, float.NaN };
+        public readonly Vector3[] palmOffset = new Vector3[2], palmNormal = new Vector3[2];
+        public readonly bool[] wristDepthEstimated = new bool[2];
+        public readonly float[] palmTime = { float.NegativeInfinity, float.NegativeInfinity };
+        public Quaternion stationRotation = Quaternion.identity;
+        public bool HasPalm(int side, float now) => visible[7 + 3 * side] && !wristDepthEstimated[side] &&
+            Mathf.Abs(now - palmTime[side]) <= .15f;
+        public Vector3 PalmCenter(int side) => joints[7 + 3 * side] + palmOffset[side];
     }
 
     public readonly struct LiveGestureStrike
@@ -73,11 +80,12 @@ namespace DollFight
             public float parriedAt = Never, pushingAt = Never, palmPulseAt = Never;
             public Vector3 reach, velocity;
             bool retracted, fastConsumed, parryFast, pushing, palmFast, chargeBlocked, glancing;
-            bool opticalWrist;
+            bool opticalWrist, verifiedOpticalWrist;
             Vector3 pathOrigin, pathTangent, committedReach, committedDirection;
             float pathLength, lastMotionAt, committedAt, activeUntil, retractDistance, chargeBegan, chargeReleased;
             float wristAt, palmStartZ, extendedRestAt;
             public bool CanPush => armed || committedAt == Never;
+            public float PushTravel => reach.z - palmStartZ;
 
             public void Reset()
             {
@@ -188,6 +196,25 @@ namespace DollFight
                 float stamp = optical && float.IsFinite(pose.wristTime[side]) ? pose.wristTime[side] : now;
                 bool sameSource = tracked && optical == opticalWrist && dt <= MaxSampleGap;
                 float observationDelta = stamp - wristAt;
+                bool measuredHandoff = tracked && optical != opticalWrist && dt <= .15f &&
+                    (optical ? !pose.wristDepthEstimated[side] : verifiedOpticalWrist);
+                if (measuredHandoff)
+                {
+                    // The two sensors can disagree about the exact wrist centre. Keep
+                    // the accumulated sweep, but do not count their offset as motion.
+                    var nextReach = pose.joints[wrist] - pose.joints[shoulder];
+                    var shift = nextReach - reach;
+                    pathOrigin += shift;
+                    committedReach += shift;
+                    palmStartZ += shift.z;
+                    reach = nextReach;
+                    velocity = Vector3.zero;
+                    parryGesture = false;
+                    opticalWrist = optical;
+                    verifiedOpticalWrist = optical && !pose.wristDepthEstimated[side];
+                    wristAt = stamp;
+                    return;
+                }
                 if (sameSource && observationDelta == 0)
                 {
                     parryGesture = false;
@@ -208,6 +235,7 @@ namespace DollFight
                 }
                 tracked = true;
                 opticalWrist = optical;
+                verifiedOpticalWrist = optical && !pose.wristDepthEstimated[side];
                 wristAt = stamp;
                 Vector3 delta = reach - previous;
                 velocity = continuous ? delta / observationDelta : Vector3.zero;
@@ -347,6 +375,10 @@ namespace DollFight
         readonly List<LiveGestureStrike> strikes = new List<LiveGestureStrike>(4);
         float sampledAt, nextParry, superHeldAt, comboHeldAt;
         bool superConsumed, comboConsumed;
+        float smallestPalmGap, lastCuppedAt, spreadAt;
+        bool spread;
+        public float OrbRadius { get; private set; }
+        public float ReleasedOrbRadius { get; private set; }
 
         public IReadOnlyList<LiveGestureStrike> Strikes => strikes;
         public bool Guard(int side) => arms[side].guard;
@@ -378,6 +410,7 @@ namespace DollFight
             sampledAt = nextParry = superHeldAt = comboHeldAt = Never;
             superConsumed = comboConsumed = PalmStartup = Crouching = Dodging = ForwardLean = false;
             SkillGesture = DuelSkill.None;
+            CancelOrb();
         }
 
         public void ObserveHand(int side, float grip, float now) { hands[side].Observe(grip, now); }
@@ -388,12 +421,47 @@ namespace DollFight
         {
             for (int side = 0; side < 2; side++) { arms[side].Interrupt(); legs[side].Interrupt(); }
             PalmStartup = false;
+            CancelOrb();
+        }
+
+        public void CancelOrb()
+        {
+            OrbRadius = ReleasedOrbRadius = 0;
+            spread = false;
+            lastCuppedAt = Never;
+            smallestPalmGap = float.PositiveInfinity;
+        }
+
+        void SampleOrb(LiveSensorPose pose, float now, float length, bool permitted)
+        {
+            if (!permitted || !pose.HasPalm(0, now) || !pose.HasPalm(1, now))
+            { CancelOrb(); return; }
+            Vector3 left = pose.PalmCenter(0), right = pose.PalmCenter(1), across = right - left;
+            float gap = across.magnitude;
+            Vector3 axis = across.normalized;
+            bool cupped = AtChest(arms[0], length) && AtChest(arms[1], length) &&
+                Mathf.Abs((left.x + right.x - pose.joints[5].x - pose.joints[8].x) * .5f) < .55f * length &&
+                gap > .09f * length && gap < 1.55f * length &&
+                Vector3.Dot(pose.palmNormal[0], pose.palmNormal[1]) < -.52f &&
+                Vector3.Dot(pose.palmNormal[0], axis) > .55f && Vector3.Dot(pose.palmNormal[1], axis) < -.55f;
+            if (cupped)
+            {
+                lastCuppedAt = now;
+                smallestPalmGap = Mathf.Min(smallestPalmGap, gap);
+                bool wide = gap - smallestPalmGap >= .13f * length;
+                if (wide && !spread) spreadAt = now;
+                spread = wide;
+                OrbRadius = Mathf.Clamp(.42f * gap, .025f, .22f);
+            }
+            // Allow the palms to rotate towards the opponent during the release.
+            else if (!spread || now - lastCuppedAt > .18f) CancelOrb();
         }
 
         public void Sample(LiveSensorPose pose, float now, bool weakened = false)
         {
             strikes.Clear();
             SkillGesture = DuelSkill.None;
+            ReleasedOrbRadius = 0;
             if (!float.IsFinite(now) || now <= sampledAt) return;
             float dt = now - sampledAt;
             sampledAt = now;
@@ -415,15 +483,25 @@ namespace DollFight
                 legs[side].Sample(pose, side, dt, strikes);
             }
             bool pushPossible = bothOpen && arms[0].tracked && arms[1].tracked;
+            if (dt > MaxSampleGap) CancelOrb();
+            SampleOrb(pose, now, armLength, pushPossible && !weakened);
             PalmStartup = pushPossible && now - Mathf.Min(arms[0].pushingAt, arms[1].pushingAt) < PalmSync;
-            if (PalmStartup)
+            if (PalmStartup || OrbRadius > 0)
             {
                 foreach (var arm in arms) { arm.guard = false; arm.parriedAt = Never; }
             }
-            if (pushPossible && now - Mathf.Min(arms[0].palmPulseAt, arms[1].palmPulseAt) < PalmSync)
+            float firstPulse = Mathf.Min(arms[0].palmPulseAt, arms[1].palmPulseAt);
+            bool launch = spread && firstPulse >= spreadAt && Mathf.Min(arms[0].PushTravel, arms[1].PushTravel) >= .10f * armLength;
+            if (pushPossible && (OrbRadius == 0 || launch) && now - firstPulse < PalmSync)
             {
                 bool glancing = !arms[0].CanPush || !arms[1].CanPush || weakened;
-                strikes.Add(new LiveGestureStrike(LiveMove.PalmPush, 0, forceGlancing: glancing));
+                if (launch)
+                {
+                    float radius = OrbRadius;
+                    CancelOrb();
+                    ReleasedOrbRadius = radius;
+                }
+                else strikes.Add(new LiveGestureStrike(LiveMove.PalmPush, 0, forceGlancing: glancing));
                 foreach (var arm in arms)
                 {
                     arm.Commit(now, glancing ? LiveMove.Glancing : LiveMove.PalmPush, armLength, palm: true);
@@ -431,7 +509,7 @@ namespace DollFight
                 }
                 PalmStartup = false;
             }
-            else if (!PalmStartup && now >= nextParry)
+            else if (!PalmStartup && OrbRadius == 0 && now >= nextParry)
             {
                 for (int side = 0; side < 2; side++)
                     if (arms[side].parryGesture)

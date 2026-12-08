@@ -1,0 +1,22 @@
+#pragma kernel SampleChurch
+ByteAddressBuffer _SplatPos, _SplatOther;
+float4x4 _MatrixObjectToWorld;
+uint _SplatCount, _GridWidth;
+float _CellSize;
+RWStructuredBuffer<uint> _Counts;
+
+// One load-time histogram. Band zero locates the floor at the original fight elevation.
+[numthreads(256,1,1)]
+void SampleChurch(uint3 id : SV_DispatchThreadID)
+{
+    uint i = id.x;
+    if (i >= _SplatCount) return;
+    float3 world = mul(_MatrixObjectToWorld, float4(asfloat(_SplatPos.Load3(i * 12)), 1)).xyz;
+    int2 cell = (int2)floor(world.xz / _CellSize + _GridWidth * .5);
+    if (any(cell < 0) || any(cell >= (int)_GridWidth)) return;
+    if (f16tof32(_SplatOther.Load(i * 12 + 8) >> 16) < .18) return;
+    float y = world.y;
+    int band = abs(y) <= .25 ? 0 : y >= .35 && y < .90 ? 1 :
+        y >= .95 && y < 1.55 ? 2 : y >= 1.65 && y < 2.25 ? 3 : y >= 2.4 && y < 3.2 ? 4 : -1;
+    if (band >= 0) InterlockedAdd(_Counts[(cell.y * _GridWidth + cell.x) * 5 + band], 1);
+}

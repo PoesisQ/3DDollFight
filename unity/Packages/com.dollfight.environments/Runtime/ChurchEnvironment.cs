@@ -36,12 +36,14 @@ namespace DollFight.Environments
         IEnumerator Start()
         {
             yield return DuelScanStage.WaitForScene(scan, duel);
+            if (duel != null && duel.LoadFailed) yield break;
             if (scan == null || !scan.HasValidRenderSetup)
             {
                 status = scan == null ? "Church scan renderer is missing" : scan.loadError ?? "Church scan is unavailable";
                 if (duel == null || !duel.LiveMode)
                 {
-                    if (scan != null) Debug.LogError("SAINT_MAURICE_LOAD_FAILED " + status);
+                    duel?.MarkLoadFailed(status);
+                    Debug.LogError("SAINT_MAURICE_LOAD_FAILED " + status);
                     yield break;
                 }
                 fallback = true;
@@ -50,6 +52,11 @@ namespace DollFight.Environments
             }
             if (duel != null)
             {
+                if (!fallback)
+                {
+                    ScanCombatEffects.Bind(scan, duel);
+                    if (duel.LiveMode) ChurchScanCover.Build(scan, duel.GetComponent<LiveDuelController>());
+                }
                 duel.MainCamera.transform.position = duelCameraPosition;
                 // Leave clear space for the tall hat beneath the combat HUD.
                 // Apply once to the baseline; shake is restored separately each frame.
@@ -139,7 +146,8 @@ namespace DollFight.Environments
 
         void OnGUI()
         {
-            if (fallback || (duel != null && duel.SelectionOpen)) return;
+            if (Event.current != null && Event.current.type != EventType.Repaint) return;
+            if (fallback || (duel != null && (duel.SelectionOpen || duel.LoadFailed))) return;
             Matrix4x4 previousMatrix = GUI.matrix;
             Color previousColor = GUI.color;
             GUIStyle label = GUI.skin.label;

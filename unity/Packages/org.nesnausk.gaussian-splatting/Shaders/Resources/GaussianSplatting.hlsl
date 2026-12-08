@@ -2,6 +2,36 @@
 #ifndef GAUSSIAN_SPLATTING_HLSL
 #define GAUSSIAN_SPLATTING_HLSL
 
+int _ImpactCount;
+float _ImpactClock;
+float4 _ImpactCenters[4], _ImpactTints[4];
+
+// All distances are measured from the immutable world-space rest position.
+float3 SplatImpactOffset(uint idx, float3 rest, out float4 tint)
+{
+    float3 offset = 0;
+    tint = 0;
+    for (int i = 0; i < _ImpactCount; ++i)
+    {
+        float3 delta = rest - _ImpactCenters[i].xyz;
+        float radius = _ImpactCenters[i].w;
+        float d2 = dot(delta, delta);
+        if (d2 >= radius * radius) continue;
+        float distance = sqrt(d2);
+        float age = (_ImpactClock - _ImpactTints[i].w - .09 * distance / radius) / .68;
+        if (age < 0 || age >= 1) continue;
+        uint3 hash = (idx + 1u) * uint3(747796405u, 2891336453u, 277803737u);
+        float3 grain = float3((hash ^ (hash >> 16)) & 1023u) / 511.5 - 1;
+        float envelope = (1 - smoothstep(.15, 1, distance / radius)) * (1 - age) * (1 - age);
+        float spring = sin(age * 10.5) * envelope;
+        offset += (delta / max(distance, .001) + grain * .55) * (radius * .22 * spring);
+        float flash = saturate(envelope * abs(sin(age * 10.5)) * 1.8);
+        tint.rgb += _ImpactTints[i].rgb * flash;
+        tint.a += flash;
+    }
+    return offset;
+}
+
 float3x3 CalcMatrixFromRotationScale(float4 rot, float3 scale)
 {
     float3x3 ms = float3x3(
@@ -183,33 +213,33 @@ float3 LoadSplatSH(uint baseOffset, uint coefficient, float range)
     return signedValue * (range / float3(15, 31, 15));
 }
 
-SplatData LoadSplatGeometry(uint idx)
+void LoadSplatGeometry(uint idx, inout SplatData s)
 {
-    SplatData s = (SplatData)0;
-    s.pos = LoadSplatPos(idx);
     uint3 geometry = _SplatOther.Load3(idx * 12);
     s.rot = DecodeSpzSmallest3Rotation(geometry.x);
     s.scale = float3(f16tof32(geometry.y), f16tof32(geometry.y >> 16), f16tof32(geometry.z));
     s.opacity = f16tof32(geometry.z >> 16);
-    return s;
 }
 
-void LoadSplatColor(uint idx, inout SplatData s)
+half3 LoadSplatBaseColor(uint idx)
 {
     uint color = _SplatColor.Load(idx * 4);
     float colorScale = asfloat(((color >> 30) + 116u) << 23); // 2^(exponent - 11)
-    s.sh.col = float3(color & 1023u, (color >> 10) & 1023u, (color >> 20) & 1023u) * colorScale - 0.3125;
-    if (_SHCoefficients > 0)
+    return float3(color & 1023u, (color >> 10) & 1023u, (color >> 20) & 1023u) * colorScale - 0.3125;
+}
+
+void LoadSplatColor(uint idx, uint shOrder, inout SplatData s)
+{
+    s.sh.col = LoadSplatBaseColor(idx);
+    if (shOrder >= 1 && _SHCoefficients >= 3)
     {
+        // The source degree determines the stride even when only a lower band is rendered.
         uint offset = idx * ((_SHCoefficients * 2 + 5) / 4) * 4;
         float range = f16tof32(_SplatSH.Load(offset));
-        if (_SHCoefficients >= 3)
-        {
-            s.sh.sh1 = LoadSplatSH(offset, 0, range);
-            s.sh.sh2 = LoadSplatSH(offset, 1, range);
-            s.sh.sh3 = LoadSplatSH(offset, 2, range);
-        }
-        if (_SHCoefficients >= 8)
+        s.sh.sh1 = LoadSplatSH(offset, 0, range);
+        s.sh.sh2 = LoadSplatSH(offset, 1, range);
+        s.sh.sh3 = LoadSplatSH(offset, 2, range);
+        if (shOrder >= 2 && _SHCoefficients >= 8)
         {
             s.sh.sh4 = LoadSplatSH(offset, 3, range);
             s.sh.sh5 = LoadSplatSH(offset, 4, range);
@@ -217,7 +247,7 @@ void LoadSplatColor(uint idx, inout SplatData s)
             s.sh.sh7 = LoadSplatSH(offset, 6, range);
             s.sh.sh8 = LoadSplatSH(offset, 7, range);
         }
-        if (_SHCoefficients >= 15)
+        if (shOrder >= 3 && _SHCoefficients >= 15)
         {
             s.sh.sh9 = LoadSplatSH(offset, 8, range);
             s.sh.sh10 = LoadSplatSH(offset, 9, range);
@@ -228,13 +258,6 @@ void LoadSplatColor(uint idx, inout SplatData s)
             s.sh.sh15 = LoadSplatSH(offset, 14, range);
         }
     }
-}
-
-SplatData LoadSplatData(uint idx)
-{
-    SplatData s = LoadSplatGeometry(idx);
-    LoadSplatColor(idx, s);
-    return s;
 }
 
 struct SplatViewData

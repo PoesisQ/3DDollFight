@@ -89,6 +89,11 @@ namespace DollFight
         /// it to keep the shoes on the floor.
         /// </summary>
         public AvatarSoleContact SoleContact => soles;
+        public Quaternion BindRelativeRotation(int parentSlot, int childSlot) =>
+            bindWorld != null && parentSlot >= 0 && parentSlot < bindWorld.Length &&
+            childSlot >= 0 && childSlot < bindWorld.Length
+                ? Quaternion.Inverse(bindWorld[parentSlot]) * bindWorld[childSlot]
+                : Quaternion.identity;
         public float Duration => clip?.frames[clip.frames.Length - 1].time ?? 0;
 
         public static readonly HumanBodyBones[] BoneOrder = {

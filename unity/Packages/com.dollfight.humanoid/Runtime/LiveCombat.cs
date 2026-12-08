@@ -1,10 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Security.Cryptography;
 using UnityEngine;
 
 namespace DollFight
 {
-    public enum LiveMove { Glancing, Jab, Hook, Uppercut, Heavy, PalmPush, Kick }
+    public enum LiveMove { Glancing, Jab, Hook, Uppercut, Heavy, PalmPush, Kick, EnergyWave }
 
     [Serializable]
     public sealed class LiveCombatProfile
@@ -34,17 +35,19 @@ namespace DollFight
         static readonly LiveMoveStats[] Moves = {
             new LiveMoveStats("glancing", 2, 5, 4, .18f, .03f),
             new LiveMoveStats("jab", 5, 10, 14, .24f, .10f),
-            new LiveMoveStats("hook", 5, 15, 22, .28f, .16f),
-            new LiveMoveStats("uppercut", 5, 16, 24, .28f, .16f),
-            new LiveMoveStats("heavy", 5, 22, 38, .30f, .32f),
+            new LiveMoveStats("hook", 7, 15, 22, .28f, .16f),
+            new LiveMoveStats("uppercut", 8, 16, 24, .28f, .16f),
+            new LiveMoveStats("heavy", 11, 22, 38, .30f, .32f),
             new LiveMoveStats("palm_push", 4, 20, 55, .26f, .45f),
-            new LiveMoveStats("kick", 7, 20, 28, .32f, .38f)
+            new LiveMoveStats("kick", 9, 20, 28, .32f, .38f),
+            new LiveMoveStats("energy_wave", 9, 16, 0, 0, .18f)
         };
         public static LiveMoveStats Get(LiveMove move) => Moves[(int)move];
     }
 
     public sealed class LiveFighterState
     {
+        public DuelMatchStats MatchStats { get; } = new DuelMatchStats();
         public int hp { get; internal set; }
         public int maxHp { get; internal set; }
         public int combo { get; internal set; }
@@ -107,8 +110,9 @@ namespace DollFight
         public DuelContact contact;
         public LiveMove move, sourceMove;
         public string zone;
-        public int attackSide, guardSide, knockPlayer = -1;
+        public int attackSide, guardSide, clashSide = -1, legSide = -1, knockPlayer = -1;
         public float knockDistance;
+        public Vector3 slide;
         public bool interrupted, effectiveHit, knockout;
     }
 
@@ -116,18 +120,24 @@ namespace DollFight
     public sealed partial class LiveCombat
     {
         public const float TradeWindow = .015f;
+        const float CriticalChance = .30f, CriticalMultiplier = 1.5f;
         const float SweepStep = .025f;
         const float HistoryLimit = .20f;
         public LiveFighterState[] Fighters { get; }
+        readonly Func<float> criticalRoll;
         readonly List<LiveCombatEvent> events = new List<LiveCombatEvent>(8);
         public IReadOnlyList<LiveCombatEvent> Events => events;
         public bool HasPendingContacts => pending.Count != 0;
+        public LiveStageCover Cover { get; set; }
+        bool Obstructed(LiveCombatFrame source, Vector3 point) =>
+            Cover != null && Cover.Trace(source.bones[2], point, out _);
 
         struct Command
         {
             public int player, side;
             public LiveMove move;
             public bool knee, forceGlancing;
+            public float releaseTime;
         }
 
         sealed class Strike
@@ -136,22 +146,24 @@ namespace DollFight
             public LiveMove move;
             public float end;
             public readonly LiveCombatFrame targetStart = new LiveCombatFrame();
-            public bool avoided;
+            public bool avoided, clashed;
             public Vector3 dodgePoint;
             public bool BothHands => command.move == LiveMove.PalmPush;
             public bool Leg => command.move == LiveMove.Kick;
             public int LimbMask => Leg ? 4 << command.side : BothHands ? 3 : 1 << command.side;
+            public bool CanClash(float time) => !clashed && time <= end &&
+                (move == LiveMove.Jab || move == LiveMove.Hook || move == LiveMove.Uppercut || move == LiveMove.Heavy);
         }
 
-        enum Result { Hit, Block, Parry, Dodge }
+        enum Result { Hit, Block, Parry, Dodge, Clash, Reflect, Deflect }
         struct Contact
         {
-            public Strike strike;
+            public Command source;
             public LiveMove move;
             public Result result;
-            public int guardSide, round;
+            public int guardSide, clashSide, legSide, round;
             public string zone;
-            public Vector3 point;
+            public Vector3 point, slide;
             public float time, stateMultiplier;
             public bool intercept, buffed, armored, heavyPunish, suddenDeath;
         }
@@ -172,7 +184,14 @@ namespace DollFight
         int round, eventSequence;
 
         public LiveCombat(LiveCombatProfile p0, LiveCombatProfile p1)
+            : this(p0, p1, RollCriticalChance) { }
+
+        // GetInt32 uses the OS random source and samples each of the 100 outcomes uniformly.
+        static float RollCriticalChance() => RandomNumberGenerator.GetInt32(100) / 100f;
+
+        public LiveCombat(LiveCombatProfile p0, LiveCombatProfile p1, Func<float> criticalRoll)
         {
+            this.criticalRoll = criticalRoll ?? throw new ArgumentNullException(nameof(criticalRoll));
             Fighters = new[] { new LiveFighterState(p0), new LiveFighterState(p1) };
             for (int p = 0; p < 2; p++)
                 for (int limb = 0; limb < 4; limb++) windupTargets[p, limb] = new LiveCombatFrame();
@@ -192,6 +211,7 @@ namespace DollFight
         public void ResetTracking()
         {
             hasPose = false; commands.Clear(); strikes.Clear();
+            waves.Clear();
             touching[0] = touching[1] = 0;
             winding[0] = winding[1] = 0;
         }
@@ -204,11 +224,14 @@ namespace DollFight
         }
 
         /// <summary>Queue one newly recognized outward stroke. Repeated pose samples are not new commands.</summary>
-        public void Submit(int player, LiveMove move, int side, bool knee = false, bool forceGlancing = false)
+        public void Submit(int player, LiveMove move, int side, bool knee = false, bool forceGlancing = false,
+            float releaseTime = float.NaN)
         {
             if ((uint)player > 1 || (uint)side > 1 || (uint)move > (uint)LiveMove.Kick)
                 throw new ArgumentOutOfRangeException(nameof(move), "Invalid live strike, player or side.");
-            commands.Add(new Command { player = player, side = side, move = move, knee = knee, forceGlancing = forceGlancing });
+            if (float.IsInfinity(releaseTime)) throw new ArgumentOutOfRangeException(nameof(releaseTime));
+            commands.Add(new Command { player = player, side = side, move = move, knee = knee,
+                forceGlancing = forceGlancing, releaseTime = releaseTime });
         }
 
         public void Step(float now, LiveCombatFrame p0, LiveCombatFrame p1, bool legsEnabled = true,
@@ -263,7 +286,9 @@ namespace DollFight
 
         void StartStrike(Command command, float start)
         {
+            if (float.IsNaN(command.releaseTime)) command.releaseTime = start;
             var fighter = Fighters[command.player];
+            if (IsPunch(command.move)) fighter.MatchStats.punchAttempts++;
             var move = command.forceGlancing || fighter.Weakened(start) ? LiveMove.Glancing : command.move;
             var spec = LiveCombatMoves.Get(move);
             float cost = spec.cost * (move == LiveMove.Jab ? Positive(fighter.profile.jabCostMultiplier) : 1);
@@ -291,10 +316,11 @@ namespace DollFight
 
         void Sweep(float start, float end, bool legs)
         {
-            if (strikes.Count == 0 && (touching[0] | touching[1]) == 0) { SettleThrough(end); return; }
+            if (waves.Count == 0 && strikes.Count == 0 && (touching[0] | touching[1]) == 0) { SettleThrough(end); return; }
             float span = end - start;
             float travel = LiveCombatGeometry.MaxTravel(previous[0], current[0]) +
                 LiveCombatGeometry.MaxTravel(previous[1], current[1]);
+            if (waves.Count != 0) travel += span * WaveSpeed;
             int steps = Mathf.Max(1, Mathf.Max(Mathf.CeilToInt(travel / SweepStep), Mathf.CeilToInt(span / TradeWindow)));
             float time = start;
             if (!SampleAt(time, start, span, legs) || span <= 0) return;
@@ -320,12 +346,14 @@ namespace DollFight
             if (Fighters[0].hp == 0 || Fighters[1].hp == 0) return false;
             float t = span > 0 ? Mathf.Clamp01((time - start) / span) : 1;
             for (int p = 0; p < 2; p++) sampled[p].Interpolate(previous[p], current[p], t);
+            SampleWaves(time, legs);
             for (int p = 0; p < 2; p++)
                 if (touching[p] != 0) ReleaseSeparatedLimbs(p, time, legs);
+            if (strikes.Count >= 2) QueueClashes(time);
             for (int i = strikes.Count - 1; i >= 0; i--)
             {
                 var strike = strikes[i];
-                if ((!legs && strike.Leg) || time > strike.end || Evaluate(strike, time, legs))
+                if (strike.clashed || (!legs && strike.Leg) || time > strike.end || Evaluate(strike, time, legs))
                     strikes.RemoveAt(i);
                 else if (time >= strike.end)
                 {
@@ -335,6 +363,40 @@ namespace DollFight
                 }
             }
             return true;
+        }
+
+        void QueueClashes(float time)
+        {
+            foreach (var first in strikes)
+            {
+                if (first.command.player != 0 || !first.CanClash(time)) continue;
+                foreach (var second in strikes)
+                {
+                    if (second.command.player != 1 || !second.CanClash(time) ||
+                        Mathf.Abs(first.command.releaseTime - second.command.releaseTime) >= TradeWindow) continue;
+                    if (!LiveCombatGeometry.FistContact(sampled[0], first.command.side, sampled[1], second.command.side,
+                        out var point) || Obstructed(sampled[0], point) || Obstructed(sampled[1], point) ||
+                        PunchMeetsGuard(first, time) || PunchMeetsGuard(second, time)) continue;
+                    first.clashed = second.clashed = true;
+                    touching[0] |= first.LimbMask;
+                    touching[1] |= second.LimbMask;
+                    pending.Add(new Contact { source = first.command, move = first.move, result = Result.Clash,
+                        clashSide = second.command.side, guardSide = -1, legSide = -1, zone = "fist",
+                        point = point, time = time, round = round });
+                    break;
+                }
+            }
+        }
+
+        bool PunchMeetsGuard(Strike punch, float time)
+        {
+            int player = punch.command.player, other = 1 - player;
+            int mask = current[other].guardMask | current[other].parryMask;
+            return !Fighters[other].Weakened(time) &&
+                (punch.move == LiveMove.Heavy && LiveCombatGeometry.DeflectHeavy(sampled[player], previous[player],
+                    current[player], punch.command.side, sampled[other], out _, out _, out _) ||
+                mask != 0 && LiveCombatGeometry.GuardContact(sampled[player], punch.command.side, false, false, false,
+                    sampled[other], mask, out _, out _));
         }
 
         void ReleaseSeparatedLimbs(int p, float time, bool legs)
@@ -367,20 +429,27 @@ namespace DollFight
             Vector3 point;
             if (!Fighters[other].Weakened(time))
             {
+                if (strike.move == LiveMove.Heavy && LiveCombatGeometry.DeflectHeavy(source, previous[player],
+                    current[player], side, target, out int shieldSide, out point, out var slide) && !Obstructed(source, point))
+                { Queue(strike, Result.Deflect, time, point, "shield", shieldSide, slide: slide); return true; }
                 if (input.parryMask != 0 && time - Fighters[other].lastParry >= .55f &&
                     LiveCombatGeometry.GuardContact(source, side, both, strike.Leg, strike.command.knee,
-                        target, input.parryMask, out int parrySide, out point))
+                        target, input.parryMask, out int parrySide, out point) && !Obstructed(source, point))
                 { Queue(strike, Result.Parry, time, point, "guard", parrySide); return true; }
                 int guarding = input.guardMask | input.parryMask;
                 if (guarding != 0 && LiveCombatGeometry.GuardContact(source, side, both, strike.Leg,
-                    strike.command.knee, target, guarding, out int guardSide, out point))
+                    strike.command.knee, target, guarding, out int guardSide, out point) && !Obstructed(source, point))
                 { Queue(strike, Result.Block, time, point, "guard", guardSide); return true; }
             }
             if (LiveCombatGeometry.HurtContact(source, side, both, strike.Leg, strike.command.knee,
-                target, legs, out _, out var zone, out point))
-            { Queue(strike, Result.Hit, time, point, zone, -1); return true; }
+                target, legs, out int hurtIndex, out var zone, out point) && !Obstructed(source, point))
+            {
+                Queue(strike, Result.Hit, time, point, zone, -1, LiveCombatGeometry.LegSide(hurtIndex));
+                return true;
+            }
             if (!strike.avoided && input.dodging && LiveCombatGeometry.HurtContact(source, side, both,
-                strike.Leg, strike.command.knee, strike.targetStart, legs, out int hurt, out _, out _) &&
+                strike.Leg, strike.command.knee, strike.targetStart, legs, out int hurt, out _, out var avoidedPoint) &&
+                !Obstructed(source, avoidedPoint) &&
                 LiveCombatGeometry.HurtVisible(target, hurt))
             {
                 strike.avoided = true; strike.dodgePoint = target.bones[2];
@@ -388,7 +457,8 @@ namespace DollFight
             return false;
         }
 
-        void Queue(Strike strike, Result result, float time, Vector3 position, string zone, int guardSide)
+        void Queue(Strike strike, Result result, float time, Vector3 position, string zone, int guardSide, int legSide = -1,
+            Vector3 slide = default)
         {
             int player = strike.command.player, other = 1 - player;
             var attacker = Fighters[player]; var defender = Fighters[other];
@@ -400,8 +470,8 @@ namespace DollFight
             bool intercept = strike.move == LiveMove.Jab && current[other].windingUp;
             float punish = intercept || defender.Weakened(time) || (strike.move == LiveMove.Uppercut && current[other].crouching) ? 1.25f : 1;
             attacker.RefreshBuff(time);
-            pending.Add(new Contact { strike = strike, move = strike.move, result = result, guardSide = guardSide,
-                point = position, zone = zone, time = time, round = round,
+            pending.Add(new Contact { source = strike.command, move = strike.move, result = result, guardSide = guardSide, slide = slide,
+                point = position, zone = zone, legSide = legSide, time = time, round = round,
                 intercept = intercept, buffed = attacker.buffMultiplier > 1, armored = time < defender.armorUntil,
                 heavyPunish = strike.move == LiveMove.Heavy && defender.Weakened(time),
                 stateMultiplier = Mathf.Max(punish, attacker.buffMultiplier), suddenDeath = suddenDeath });
@@ -449,16 +519,31 @@ namespace DollFight
 
         LiveCombatEvent Resolve(Contact hit)
         {
-            int p = hit.strike.command.player, other = 1 - p;
+            int p = hit.source.player, other = 1 - p;
             var attacker = Fighters[p]; var target = Fighters[other];
             LiveMove move = hit.move; var stats = LiveCombatMoves.Get(move);
-            var e = new LiveCombatEvent { move = move, sourceMove = hit.strike.command.move, zone = hit.zone,
-                attackSide = hit.strike.command.side, guardSide = hit.guardSide };
+            var e = new LiveCombatEvent { move = move, sourceMove = hit.source.move, zone = hit.zone,
+                attackSide = hit.source.side, guardSide = hit.guardSide, legSide = hit.legSide, slide = hit.slide };
             float time = hit.time;
             var contact = e.contact = new DuelContact { id = "live-" + (++eventSequence), action = stats.action,
                 attacker = p, defender = other, time = time, round = hit.round, position = HumanoidReplay.StageToUnity(hit.point) };
+            if (hit.result == Result.Reflect || hit.result == Result.Deflect)
+            {
+                bool reflect = hit.result == Result.Reflect;
+                contact.outcome = reflect ? "reflect" : "deflect";
+                contact.label = reflect ? "掌盾反射" : "斜掌卸力";
+                return e;
+            }
+            if (hit.result == Result.Clash)
+            {
+                contact.outcome = contact.action = "clash"; contact.label = "拼拳相杀";
+                e.clashSide = hit.clashSide; e.knockDistance = .12f;
+                Charge(p); Charge(other);
+                return e;
+            }
             if (hit.result == Result.Parry && time - target.lastParry >= .55f)
             {
+                target.MatchStats.parries++;
                 contact.outcome = "parry"; contact.label = "精准拨挡 · 反击强化";
                 target.lastParry = time; target.stance = Mathf.Min(100, target.stance + 25);
                 target.parryBuffUntil = time + 1.5f; target.RefreshBuff(time);
@@ -469,6 +554,7 @@ namespace DollFight
             }
             if (hit.result == Result.Dodge)
             {
+                target.MatchStats.perfectDodges++;
                 contact.outcome = "perfect_dodge"; contact.label = "完美闪避 · 反击强化";
                 target.stance = Mathf.Min(100, target.stance + 20);
                 target.dodgeBuffUntil = time + 1.2f; target.RefreshBuff(time);
@@ -491,7 +577,11 @@ namespace DollFight
             }
             else
             {
-                if (broken) { Burnout(other, time); Stagger(other, time, .8f); }
+                if (broken)
+                {
+                    attacker.MatchStats.guardBreaks++;
+                    Burnout(other, time); Stagger(other, time, .8f);
+                }
                 e.effectiveHit = move != LiveMove.Glancing;
                 contact.heavyPunish = hit.heavyPunish;
                 contact.outcome = broken ? "guard_break" : e.effectiveHit ? "hit" : "glancing";
@@ -502,13 +592,16 @@ namespace DollFight
                     attacker.combo = time - attacker.lastHit <= 1.2f ? attacker.combo + 1 : 1;
                     attacker.lastHit = time;
                     contact.comboCount = attacker.combo;
+                    attacker.MatchStats.maxCombo = Mathf.Max(attacker.MatchStats.maxCombo, attacker.combo);
+                    if (IsPunch(e.sourceMove)) attacker.MatchStats.punchHits++;
+                    if (hit.zone == "head") attacker.MatchStats.headshots++;
                     contact.counter = hit.buffed || hit.intercept;
                     float combo = attacker.combo <= 2 ? 1 : attacker.combo == 3 ? .85f : .70f;
                     if (attacker.combo >= 3) combo = Mathf.Max(combo, Mathf.Clamp01(attacker.profile.lateComboMultiplier));
                     float zone = hit.zone == "head" ? 1.25f : hit.zone == "leg" ? .8f : 1;
-                    contact.damage = move == LiveMove.PalmPush
-                        ? Mathf.RoundToInt(stats.damage * zone * hit.stateMultiplier * combo)
-                        : stats.damage;
+                    contact.critical = criticalRoll() < CriticalChance;
+                    float critical = contact.critical ? CriticalMultiplier : 1f;
+                    contact.damage = Mathf.RoundToInt(stats.damage * zone * hit.stateMultiplier * combo * critical);
                     if (hit.zone == "head") contact.label += " · 头部";
                     else if (hit.zone == "leg") contact.label += " · 腿部";
                     if (!broken && !(hit.armored && move == LiveMove.Jab))
@@ -520,17 +613,29 @@ namespace DollFight
                 else contact.damage = stats.damage;
                 e.knockDistance = knock * (contact.comboCount >= 3 ? 1.6f : 1);
             }
-            int hpBefore = target.hp;
-            int minimum = hit.suddenDeath && !e.effectiveHit ? Mathf.Min(hpBefore, 1) : 0;
-            target.hp = Mathf.Max(minimum, hpBefore - (int)contact.damage);
-            if (e.effectiveHit && target.hp < hpBefore) Charge(p);
+            int damage = DealDamage(p, (int)contact.damage, leaveOneHp: hit.suddenDeath && !e.effectiveHit);
+            if (e.effectiveHit && damage > 0) Charge(p);
             if (hit.suddenDeath)
             {
-                contact.damage = hpBefore - target.hp;
+                contact.damage = damage;
                 if (contact.outcome == "glancing") contact.label = contact.damage > 0 ? "虚招 −" + (int)contact.damage : "虚招";
             }
-            e.knockout = hpBefore > 0 && target.hp == 0;
+            e.knockout = damage > 0 && target.hp == 0;
             return e;
+        }
+
+        // A glancing hand gesture is an attempted punch. Kicks and two-handed pushes
+        // retain their original identity when weakened into glancing contacts.
+        static bool IsPunch(LiveMove source) => source != LiveMove.Kick && source != LiveMove.PalmPush && source != LiveMove.EnergyWave;
+
+        int DealDamage(int attacker, int amount, bool leaveOneHp = false)
+        {
+            var target = Fighters[1 - attacker];
+            int damage = Mathf.Min(amount, leaveOneHp ? Mathf.Max(0, target.hp - 1) : target.hp);
+            target.hp -= damage;
+            target.MatchStats.damageTaken += damage;
+            Fighters[attacker].MatchStats.totalDamage += damage;
+            return damage;
         }
 
         static float Positive(float multiplier) => multiplier > 0 ? multiplier : 1;
@@ -543,7 +648,7 @@ namespace DollFight
             WeakenStrikes(player, time);
         }
 
-        void Stagger(int player, float time, float duration)
+        internal void Stagger(int player, float time, float duration)
         {
             Fighters[player].staggerUntil = Mathf.Max(Fighters[player].staggerUntil, time + duration);
             WeakenStrikes(player, time);

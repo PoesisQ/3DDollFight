@@ -37,6 +37,15 @@ namespace AstraUnity
         public float[] basis;
         /// <summary>Wrist position in sensor millimetres: x right, y up, z into the scene.</summary>
         public float[] wrist;
+        public bool wristDepthMeasured;
+        public int wristBodyId;
+        public string wristBodySession;
+        [NonSerialized] internal long receivedTicks;
+        [NonSerialized] internal string handSession;
+
+        public bool DepthMatches(string session, int bodyId) =>
+            wristDepthMeasured && !held && bodyId > 0 && wristBodyId == bodyId &&
+            !string.IsNullOrEmpty(session) && session == wristBodySession && HasWrist;
 
         public bool IsLeft { get { return side == "Left"; } }
 
@@ -95,6 +104,37 @@ namespace AstraUnity
         /// </summary>
         public Vector3 BaseZ { get { return HasBasis ? new Vector3(basis[6], basis[7], basis[8]) : Vector3.forward; } }
 
+        // Local landmarks are in palm lengths. Use the wrist and all four MCPs
+        // for the palm centre; scaleMm shrinks when the palm turns edge-on.
+        public bool TryOpenPalm(float palmLength, out Vector3 offset, out Vector3 normal)
+        {
+            offset = normal = Vector3.zero;
+            if (held || confidence < .5f || !HasSkeleton || !HasBasis ||
+                Vector3.Dot(Vector3.Cross(BaseX, BaseY), BaseZ) < .85f) return false;
+            Vector3 wristJoint = Landmark(0), knuckles = Vector3.zero;
+            int extended = 0;
+            for (int finger = 1; finger <= 4; finger++)
+            {
+                int mcp = 1 + 4 * finger;
+                knuckles += Landmark(mcp) - wristJoint;
+                bool straight = curls != null && curls.Length == CurlCount
+                    ? (curls[finger * 3] + curls[finger * 3 + 1] + curls[finger * 3 + 2]) / 3 <= .42f
+                    : Landmark(mcp + 3).y - Landmark(mcp).y > .42f;
+                if (straight) extended++;
+            }
+            if (extended < 3) return false;
+            Vector3 local = knuckles * (.125f * palmLength);
+            offset = BaseX * local.x + BaseY * local.y + BaseZ * local.z;
+            normal = IsLeft ? -BaseZ : BaseZ;
+            // wire_axes uses -image.z. Sensor wrist positions use +depth.
+            offset.z = -offset.z;
+            normal.z = -normal.z;
+            return true;
+        }
+
+        Vector3 Landmark(int index) =>
+            new Vector3(joints[3 * index], joints[3 * index + 1], joints[3 * index + 2]);
+
         public bool IsValid(int version)
         {
             if (side != "Left" && side != "Right") return false;
@@ -140,6 +180,13 @@ namespace AstraUnity
         public long sequence;
         public long timestampMs;
         public HandEntry[] hands;
+        public PoseRayFrame poseRays;
+        public bool hasBodyOrientation;
+        public bool backFacing;
+        public float bodyConfidence;
+        public float chestYaw;
+        public float pelvisYaw;
+        public float headYaw;
 
         public bool IsValid()
         {
@@ -154,7 +201,16 @@ namespace AstraUnity
                 if (hand.IsLeft) { if (left) return false; left = true; }
                 else { if (right) return false; right = true; }
             }
+            if (hasBodyOrientation)
+            {
+                if (!Finite(bodyConfidence) || bodyConfidence < 0f || bodyConfidence > 1f ||
+                    !Finite(chestYaw) || Mathf.Abs(chestYaw) > 180.01f ||
+                    !Finite(pelvisYaw) || Mathf.Abs(pelvisYaw) > 180.01f ||
+                    !Finite(headYaw) || Mathf.Abs(headYaw) > 180.01f) return false;
+            }
             return true;
         }
+
+        private static bool Finite(float value) { return !float.IsNaN(value) && !float.IsInfinity(value); }
     }
 }

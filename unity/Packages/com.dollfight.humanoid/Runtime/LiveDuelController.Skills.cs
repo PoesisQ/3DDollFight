@@ -12,12 +12,13 @@ namespace DollFight
         int skillEvent;
 
         public bool Cinematic => skillAnimation.Cinematic;
-        public string ActiveUltimate => skillAnimation.Ultimate ? skillAnimation.UltimateName : null;
+        internal CharacterUltimate ActiveUltimateArt => skillAnimation.Ultimate ? skillAnimation.UltimateArt : null;
+        public string ActiveUltimate => ActiveUltimateArt?.displayName;
 
         void StartSkill(int player, DuelSkill skill)
         {
             if (!combat.TryStartSkill(player, skill, Rounds.Elapsed)) return;
-            skillAnimation.BeginLunge(demo.Actors, player, skill, Rounds.Elapsed);
+            skillAnimation.BeginLunge(demo.Actors, player, skill, demo.SelectedCharacter(player).ultimate, Rounds.Elapsed, arena.Cover);
             // poses still holds the preceding combat frame, before this frame's lunge is applied.
             RememberSkillPose(Rounds.Elapsed);
         }
@@ -69,13 +70,15 @@ namespace DollFight
 
         void BeginPerformance(float end)
         {
+            combat.ClearWaves();
+            palmEffects?.Hide();
             skillClock = end;
             skillScored = ultimateImpact = false;
             demo.Feedback.RestoreCamera(demo.MainCamera);
             skillAnimation.BeginCinematic(demo.Actors, end, demo.MainCamera);
             foreach (var reaction in reactions) reaction.Clear();
             if (skillAnimation.Ultimate)
-                ultimateStage.Begin(demo.MainCamera, demo.Actors, skillAnimation.Style, skillAnimation.Attacker,
+                ultimateStage.Begin(demo.MainCamera, demo.Actors, skillAnimation.UltimateArt, skillAnimation.Attacker,
                     skillAnimation.Center, skillAnimation.Direction, skillAnimation.ImpactAt, demo.Feedback);
         }
 
@@ -90,7 +93,7 @@ namespace DollFight
             bool finished = age >= skillAnimation.Duration;
             if (finished)
             {
-                arena.PushBack(1 - attacker, skillAnimation.Ultimate ? .52f : .66f);
+                arena.PushBack(1 - attacker, skillAnimation.Ultimate ? .52f : .66f, wallSplat: true);
                 ReleaseSkill();
                 for (int player = 0; player < 2; player++) SetHorizontal(player);
             }
@@ -119,9 +122,10 @@ namespace DollFight
                 ultimateImpact = true;
                 Vector3 point = skillAnimation.UltimateContactPoint;
                 ultimateStage.RecordImpact(point);
+                ultimateStage.RevealScan(demo.ScanLayerMask);
                 int damage = combat.FinishSkillDamage(now);
                 skillScored = damage > 0;
-                EmitSkill(attacker, "ultimate", skillAnimation.UltimateName, "hit", damage, point, now);
+                EmitSkill(attacker, "ultimate", skillAnimation.UltimateArt.displayName, "hit", damage, point, now);
                 return;
             }
 
@@ -145,7 +149,7 @@ namespace DollFight
                 id = "skill-" + (++skillEvent), attacker = attacker, defender = 1 - attacker,
                 action = action, label = label, outcome = outcome, damage = damage,
                 time = now, round = frame.round, position = HumanoidReplay.StageToUnity(worldPoint)
-            });
+            }, ActiveUltimateArt?.color);
         }
 
         void ReleaseSkill(float? now = null)
@@ -163,6 +167,7 @@ namespace DollFight
 
         void OnDestroy()
         {
+            palmEffects?.Dispose();
             ReleaseSkill();
             ultimateStage?.Dispose();
         }

@@ -1,0 +1,103 @@
+VBCSCompilerServerWatchdog: watching VBCSCompiler (PID 39316)
+CreateDirectory 'C:/Users/yizhe/AppData/Local/Unity/Caches' failed: 系统找不到指定的路径。
+ (current dir: )
+CreateDirectory 'C:/Users/yizhe/AppData/Local/Unity/Caches' failed: 系统找不到指定的路径。
+ (current dir: )
+[Licensing::Module] Trying to connect to existing licensing client channel...
+Built from '6000.3/staging' branch; Version is '6000.3.27f1 (672d562a42a7) revision 6761814'; Using compiler version '194234433'; Build Type 'Release'
+[Licensing::IpcConnector] Channel LicenseClient-yizhe doesn't exist
+OS: 'Windows 11  (10.0.26200) CoreCountrySpecific' Language: 'zh' Physical Memory: 32507 MB
+BatchMode: 0, IsHumanControllingUs: 1, StartBugReporterOnCrash: 1, Is64bit: 1
+System  architecture: x64
+Process architecture: x64
+Date: 2026-12-01T03:37:38Z
+[Licensing::Module] Successfully launched the LicensingClient (PId: 48264)
+
+COMMAND LINE ARGUMENTS:
+C:\Program Files\Unity\Hub\Editor\6000.3.27f1\Editor\Unity.exe
+-projectPath
+D:\keyan\3DDollFight\unity
+-executeMethod
+DollFight.Editor.DemoBuild.OpenScene
+-logFile
+D:\keyan\3DDollFight\outputs\unity-playback-check-1796096250352\Editor.log
+-dollfightBenchmark
+D:\keyan\3DDollFight\outputs\unity-playback-check-1796096250352\playback.json
+Successfully changed project path to: D:\keyan\3DDollFight\unity
+D:/keyan/3DDollFight/unity
+[UnityMemory] Configuration Parameters - Can be set up in boot.config
+    "memorysetup-temp-allocator-size-nav-mesh-worker=65536"
+    "memorysetup-temp-allocator-size-audio-worker=65536"
+    "memorysetup-temp-allocator-size-gfx=262144"
+    "memorysetup-allocator-temp-initial-block-size-main=262144"
+    "memorysetup-allocator-temp-initial-block-size-worker=262144"
+    "memorysetup-temp-allocator-size-background-worker=32768"
+    "memorysetup-temp-allocator-size-job-worker=262144"
+    "memorysetup-temp-allocator-size-preload-manager=33554432"
+    "memorysetup-remapper-allocator-initial-capacity=32768"
+    "memorysetup-temp-allocator-size-gi-baking-worker=262144"
+    "memorysetup-temp-allocator-size-gi-baking-worker=262144"
+    "memorysetup-temp-allocator-size-gi-baking-worker=262144"
+    "memorysetup-temp-allocator-size-gi-baking-worker=262144"
+    "memorysetup-temp-allocator-size-gi-baking-worker=262144"
+    "memorysetup-bucket-allocator-granularity=16"
+    "memorysetup-bucket-allocator-bucket-count=8"
+    "memorysetup-bucket-allocator-block-size=33554432"
+    "memorysetup-bucket-allocator-block-count=8"
+    "memorysetup-main-allocator-block-size=16777216"
+    "memorysetup-thread-allocator-block-size=16777216"
+    "memorysetup-gfx-main-allocator-block-size=16777216"
+    "memorysetup-gfx-thread-allocator-block-size=16777216"
+    "memorysetup-cache-allocator-block-size=4194304"
+    "memorysetup-typetree-allocator-block-size=2097152"
+    "memorysetup-profiler-bucket-allocator-granularity=16"
+    "memorysetup-profiler-bucket-allocator-bucket-count=8"
+    "memorysetup-profiler-bucket-allocator-block-size=33554432"
+    "memorysetup-profiler-bucket-allocator-block-count=8"
+    "memorysetup-profiler-allocator-block-size=16777216"
+    "memorysetup-profiler-editor-allocator-block-size=1048576"
+    "memorysetup-temp-allocator-size-main=16777216"
+    "memorysetup-job-temp-allocator-block-size=2097152"
+    "memorysetup-job-temp-allocator-block-size-background=1048576"
+    "memorysetup-job-temp-allocator-reduction-small-platforms=262144"
+    "memorysetup-temp-allocator-size-cloud-worker=32768"
+Failed to start primary listening socket at (0.0.0.0:55504-55512).
+Player connection [16188]  Target information:
+
+Player connection [16188]  * "[IP] 172.31.80.1 [Port] 55511 [Flags] 2 [Guid] 492598437 [EditorId] 492598437 [Version] 1048832 [Id] WindowsEditor(7,yizhequishan) [Debug] 1 [PackageName] WindowsEditor [ProjectName] Editor" 
+
+Player connection [16188]  * "[IP] 198.18.0.0 [Port] 55511 [Flags] 2 [Guid] 492598437 [EditorId] 492598437 [Version] 1048832 [Id] WindowsEditor(7,yizhequishan) [Debug] 1 [PackageName] WindowsEditor [ProjectName] Editor" 
+
+Player connection [16188]  * "[IP] 10.197.203.81 [Port] 55511 [Flags] 2 [Guid] 492598437 [EditorId] 492598437 [Version] 1048832 [Id] WindowsEditor(7,yizhequishan) [Debug] 1 [PackageName] WindowsEditor [ProjectName] Editor" 
+
+Player connection [16188] Host joined multi-casting on [225.0.0.222:54997]...
+Player connection [16188] Host joined alternative multi-casting on [225.0.0.222:34997]...
+Input System module state changed to: Initialized.
+[Physics::Module] Initialized fallback backend.
+[Physics::Module] Id: 0xdecafbad
+[Licensing::IpcConnector] Successfully connected to: "LicenseClient-yizhe" at "2026-12-01T03:37:43.1541787Z"
+[Package Manager] Connected to IPC stream "Upm-37508" after 0.2 seconds.
+[Licensing::Module] Licensing is not yet initialized.
+[Licensing::Client] Code 10 while verifying Licensing Client signature (process Id: 48264, path: "C:/Program Files/Unity/Hub/Editor/6000.3.27f1/Editor/Data/Resources/Licensing/Client/Unity.Licensing.Client.exe")
+[Licensing::Module] LicensingClient has failed validation; ignoring
+[Licensing::Client] Handshaking with LicensingClient:
+  Version:                 1.18.3+d7ffd15
+  Session Id:              f9ead27b49924482b37ae4f51b3b3e1c
+  Correlation Id:          63a5e09ac18d0dce25515d8fb6b592f0
+  External correlation Id: 5787062209908509743
+  Machine Id:              hiwat6+4rSvgwggP+sSdKxlx5iU=
+[Licensing::Module] Successfully connected to LicensingClient on channel: "LicenseClient-yizhe" (connect: 4.37s, validation: 1.56s, handshake: 0.17s)
+[Licensing::IpcConnector] Successfully connected to: "LicenseClient-yizhe-notifications" at "2026-12-01T03:37:44.8847399Z"
+[Licensing::Module] Connected to LicensingClient (PId: 48264, launch time: 0.13, total connection time: 6.10s)
+[Licensing::Module] Error: Access token is unavailable; failed to update
+[Licensing::Client] Error: Code 404 while processing request (status: Found 0 entitlement groups and 0 free entitlements matching requested entitlement ids)
+[Licensing::Client] Successfully updated license, isAsync: False, time: 0.08
+[Licensing::Client] Error: Code 404 while processing request (status: Found 0 entitlement groups and 0 free entitlements matching requested entitlement ids)
+[Licensing::Module] Error: 'com.unity.editor.ui' was not found.
+[Licensing::Module] Licensing Background thread has ended after 6.37s
+[Licensing::Module] Licensing is initialized (took 1.84s).
+[Licensing::Client] Error: Code 404 while processing request (status: Found 0 entitlement groups and 0 free entitlements matching requested entitlement ids)
+[Licensing::Module] Error: 'com.unity.editor.ui' was not found.
+[Licensing::Client] Error: Code 404 while processing request (status: Found 0 entitlement groups and 0 free entitlements matching requested entitlement ids)
+No valid Unity Editor license found. Please activate your license.
+Exiting without the bug reporter. Application will terminate with return code 198

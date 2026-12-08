@@ -9,12 +9,15 @@ namespace DollFight
     public sealed class AvatarSoleContact
     {
         struct Sample { public Vector3 vertex; public BoneWeight weight; public int mesh; }
-        sealed class Skin { public Transform[] bones; public Matrix4x4[] bind, palette; }
+        sealed class Skin { public Transform[] bones; public Matrix4x4[] bind, palette; public int[] activeBones; }
         readonly List<Skin> skins = new List<Skin>();
         readonly List<Sample>[] samples = { new List<Sample>(), new List<Sample>() };
+        readonly List<Vector3> scratchWorld = new List<Vector3>(32);
+        readonly List<Vector3> scratchContact = new List<Vector3>(32);
         /// <summary>Up direction of each shoe, expressed in that foot bone's own frame.</summary>
         readonly Vector3[] soleUp = { Vector3.up, Vector3.up };
         readonly bool[] soleUpKnown = new bool[2];
+        readonly Transform root;
         readonly Transform[] bones;
         float offset;
         public float RestFloorOffset { get; private set; }
@@ -22,6 +25,7 @@ namespace DollFight
 
         public AvatarSoleContact(Transform root, Transform[] bones)
         {
+            this.root = root;
             this.bones = bones;
             foreach (var renderer in root.GetComponentsInChildren<SkinnedMeshRenderer>())
             {
@@ -54,6 +58,26 @@ namespace DollFight
             }
             if (samples[0].Count == 0 || samples[1].Count == 0)
                 throw new System.ArgumentException("New avatar has no weighted shoe surface for contact calibration");
+            var usedPerSkin = new HashSet<int>[skins.Count];
+            for (int i = 0; i < skins.Count; i++) usedPerSkin[i] = new HashSet<int>();
+            for (int side = 0; side < 2; side++)
+                foreach (var s in samples[side])
+                {
+                    var used = usedPerSkin[s.mesh];
+                    var w = s.weight;
+                    if (w.weight0 > 0f) used.Add(w.boneIndex0);
+                    if (w.weight1 > 0f) used.Add(w.boneIndex1);
+                    if (w.weight2 > 0f) used.Add(w.boneIndex2);
+                    if (w.weight3 > 0f) used.Add(w.boneIndex3);
+                }
+            for (int i = 0; i < skins.Count; i++)
+            {
+                var used = usedPerSkin[i];
+                var indices = new int[used.Count];
+                used.CopyTo(indices);
+                System.Array.Sort(indices);
+                skins[i].activeBones = indices;
+            }
             RestFloorOffset = -Mathf.Min(Height(0), Height(1));
             // Fit the sole plane once, in the pose the model was imported in.
             // Keeping it in foot-local space means it survives every leg pose:
@@ -65,9 +89,12 @@ namespace DollFight
         /// <summary>World height of the lowest point of either shoe in the current pose.</summary>
         public float LowestSole()
         {
-            foreach (var skin in skins) UpdatePalette(skin);
-            return Mathf.Min(Height(0), Height(1));
+            Refresh();
+            return LowestSoleCached();
         }
+
+        /// <summary>Lowest shoe world height using the bone palette already populated by <see cref="Refresh"/>.</summary>
+        public float LowestSoleCached() => Mathf.Min(Height(0), Height(1));
 
         /// <summary>
         /// World height of the lowest point of one shoe, 0 = left, 1 = right.
@@ -78,14 +105,17 @@ namespace DollFight
         /// </summary>
         public float SoleHeight(int side)
         {
-            foreach (var skin in skins) UpdatePalette(skin);
-            return Height(side == 0 ? 0 : 1);
+            Refresh();
+            return SoleHeightCached(side);
         }
+
+        /// <summary>One shoe's world height using the bone palette already populated by <see cref="Refresh"/>.</summary>
+        public float SoleHeightCached(int side) => Height(side == 0 ? 0 : 1);
 
         /// <summary>Re-reads the bone transforms after something moved them.</summary>
         public void Refresh()
         {
-            foreach (var skin in skins) UpdatePalette(skin);
+            for (int i = 0; i < skins.Count; i++) UpdatePalette(skins[i]);
         }
 
         /// <summary>
@@ -113,13 +143,19 @@ namespace DollFight
         /// </summary>
         public bool TrySoleNormal(int side, Vector3 reference, out Vector3 worldUp)
         {
+            Refresh();
+            return TrySoleNormalCached(side, reference, out worldUp);
+        }
+
+        /// <summary>Same as <see cref="TrySoleNormal(int, Vector3, out Vector3)"/> using the palette already populated by <see cref="Refresh"/>.</summary>
+        public bool TrySoleNormalCached(int side, Vector3 reference, out Vector3 worldUp)
+        {
             worldUp = Vector3.up;
             var points = samples[side];
             if (points.Count < 12) return false;
-            Refresh();
-            var world = new List<Vector3>(points.Count);
-            foreach (var point in points) world.Add(Position(point));
-            if (!ThinDirection(world, out worldUp)) return false;
+            scratchWorld.Clear();
+            for (int i = 0; i < points.Count; i++) scratchWorld.Add(Position(points[i]));
+            if (!ThinDirection(scratchWorld, out worldUp)) return false;
             // A principal axis has no sign. It has to be turned to face the
             // same way as the modelled sole before the band is cut, or the band
             // is taken from the top of the shoe and the fit describes the
@@ -130,8 +166,8 @@ namespace DollFight
             // That is the whole difference from the version that lied: the axis
             // it was banded on *was* the pose, so the band was cut at the angle
             // the shoe had already been rolled to.
-            var contact = Band(world, worldUp);
-            if (contact.Count >= 6 && ThinDirection(contact, out Vector3 refined))
+            Band(scratchWorld, worldUp, scratchContact);
+            if (scratchContact.Count >= 6 && ThinDirection(scratchContact, out Vector3 refined))
             {
                 if (Vector3.Dot(refined, worldUp) < 0f) refined = -refined;
                 worldUp = refined;
@@ -146,14 +182,14 @@ namespace DollFight
         /// sampled surface is upper and ankle, which do not lie in the sole's
         /// plane and drag a fit through them off it.
         /// </summary>
-        static List<Vector3> Band(List<Vector3> points, Vector3 axis, float width = 0.02f)
+        static void Band(List<Vector3> points, Vector3 axis, List<Vector3> contact, float width = 0.02f)
         {
             float lowest = float.PositiveInfinity;
-            foreach (var p in points) lowest = Mathf.Min(lowest, Vector3.Dot(p, axis));
-            var contact = new List<Vector3>(points.Count);
-            foreach (var p in points)
-                if (Vector3.Dot(p, axis) <= lowest + width) contact.Add(p);
-            return contact;
+            for (int i = 0; i < points.Count; i++) lowest = Mathf.Min(lowest, Vector3.Dot(points[i], axis));
+            contact.Clear();
+            float limit = lowest + width;
+            for (int i = 0; i < points.Count; i++)
+                if (Vector3.Dot(points[i], axis) <= limit) contact.Add(points[i]);
         }
 
         /// <summary>The fitted plane's own normal, pointing up.</summary>
@@ -208,8 +244,8 @@ namespace DollFight
             // 15 mm above the contact points (measured: 17 cells within 4 mm,
             // 15 more at 15-23 mm, 2 at the ankle), and a plane through all of
             // them is a plane through neither.
-            var contact = Band(world, Vector3.up);
-            if (contact.Count >= 6 && ThinDirection(contact, out Vector3 refined))
+            Band(world, Vector3.up, scratchContact);
+            if (scratchContact.Count >= 6 && ThinDirection(scratchContact, out Vector3 refined))
             {
                 if (Vector3.Dot(refined, Vector3.up) < 0f) refined = -refined;
                 if (refined.y > 0.5f) normal = refined;
@@ -286,24 +322,38 @@ namespace DollFight
 
         void UpdatePalette(Skin skin)
         {
-            for (int i = 0; i < skin.palette.Length; i++) skin.palette[i] = skin.bones[i].localToWorldMatrix * skin.bind[i];
+            var indices = skin.activeBones;
+            if (indices == null)
+            {
+                for (int i = 0; i < skin.palette.Length; i++) skin.palette[i] = skin.bones[i].localToWorldMatrix * skin.bind[i];
+                return;
+            }
+            for (int i = 0; i < indices.Length; i++)
+            {
+                int b = indices[i];
+                skin.palette[b] = skin.bones[b].localToWorldMatrix * skin.bind[b];
+            }
         }
         Vector3 Position(Sample s)
         {
             var p = skins[s.mesh].palette; var w = s.weight; var v = s.vertex;
-            return p[w.boneIndex0].MultiplyPoint3x4(v) * w.weight0 + p[w.boneIndex1].MultiplyPoint3x4(v) * w.weight1 +
-                p[w.boneIndex2].MultiplyPoint3x4(v) * w.weight2 + p[w.boneIndex3].MultiplyPoint3x4(v) * w.weight3;
+            Vector3 result = w.weight0 > 0f ? p[w.boneIndex0].MultiplyPoint3x4(v) * w.weight0 : Vector3.zero;
+            if (w.weight1 > 0f) result += p[w.boneIndex1].MultiplyPoint3x4(v) * w.weight1;
+            if (w.weight2 > 0f) result += p[w.boneIndex2].MultiplyPoint3x4(v) * w.weight2;
+            if (w.weight3 > 0f) result += p[w.boneIndex3].MultiplyPoint3x4(v) * w.weight3;
+            return result;
         }
         float Height(int side)
         {
             float height = float.PositiveInfinity;
-            foreach (var sample in samples[side]) height = Mathf.Min(height, Position(sample).y);
+            var list = samples[side];
+            for (int i = 0; i < list.Count; i++) height = Mathf.Min(height, Position(list[i]).y);
             return height;
         }
 
         public void Apply(Vector3[] source, Vector3[] rest, float ratio, float dt, bool reset)
         {
-            foreach (var skin in skins) UpdatePalette(skin);
+            Refresh();
             var errors = Vector2.zero; var weight = Vector2.zero;
             for (int side = 0; side < 2; side++)
             {
@@ -322,6 +372,14 @@ namespace DollFight
                 int foot = side == 0 ? 13 : 17;
                 float remaining = Mathf.Clamp((errors[side] - offset) * weight[side], -0.075f, 0.075f);
                 HumanoidLimbIK.Solve(bones[foot - 2], bones[foot - 1], bones[foot], bones[foot].position + Vector3.up * remaining);
+            }
+            float floor = root != null ? root.position.y : 0f;
+            float lowest = LowestSole();
+            if (float.IsFinite(lowest) && lowest < floor)
+            {
+                float lift = floor - lowest;
+                bones[0].position += Vector3.up * lift;
+                MaximumCorrection = Mathf.Max(MaximumCorrection, Mathf.Abs(offset + lift));
             }
         }
     }

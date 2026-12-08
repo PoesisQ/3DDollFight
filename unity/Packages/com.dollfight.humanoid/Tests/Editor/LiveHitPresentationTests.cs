@@ -71,6 +71,23 @@ namespace DollFight.Tests
         }
 
         [Test]
+        public void ClashHoldsTheRenderPoseAndRestoresTheAdvancingSensorPose()
+        {
+            Vector3 origin = bones[0].position;
+            presentation.Impact("clash", "hand", 1, Vector3.left, false, false);
+            Render();
+            presentation.RestorePose();
+            bones[0].position = origin + Vector3.left * .12f;
+            now += .04;
+            Render();
+            Assert.That(Vector3.Distance(bones[0].position, origin), Is.LessThan(.0001f));
+            presentation.RestorePose();
+            now += .15;
+            Render();
+            Assert.That(Vector3.Distance(bones[0].position, origin + Vector3.left * .12f), Is.LessThan(.0001f));
+        }
+
+        [Test]
         public void LightReactsWithoutHoldAndGlancingLeavesPoseAvailable()
         {
             presentation.Impact("hit", "torso", 0, Vector3.forward, false, false);
@@ -85,6 +102,53 @@ namespace DollFight.Tests
             presentation.Impact("glancing", "head", 0, Vector3.forward, false, false);
             Render();
             Assert.That(Quaternion.Angle(Quaternion.identity, bones[4].rotation), Is.LessThan(.01f));
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        public void LegHitBucklesTheContactedThighAndRestoresThePelvis(int side)
+        {
+            int hit = side == 0 ? 11 : 15, other = side == 0 ? 15 : 11;
+            presentation.Impact("hit", "leg", side, Vector3.forward, false, false);
+            Render();
+            Assert.That(Quaternion.Angle(Quaternion.identity, bones[0].localRotation), Is.GreaterThan(3));
+            Assert.That(Quaternion.Angle(Quaternion.identity, bones[hit].localRotation), Is.GreaterThan(12));
+            Assert.That(Quaternion.Angle(Quaternion.identity, bones[other].localRotation), Is.LessThan(.01f));
+            presentation.RestorePose();
+            Assert.That(Quaternion.Angle(Quaternion.identity, bones[0].localRotation), Is.LessThan(.01f));
+            Assert.That(Quaternion.Angle(Quaternion.identity, bones[hit].localRotation), Is.LessThan(.01f));
+            now += .26;
+            Render();
+            Assert.That(Quaternion.Angle(Quaternion.identity, bones[hit].rotation), Is.LessThan(.01f));
+        }
+
+        [TestCase("head", 4)]
+        [TestCase("torso", 2)]
+        [TestCase("leg", 11)]
+        public void RoundKoSlowsTheSensorPoseAndSpringAfterHitstopAndCatchesUp(string zone, int bone)
+        {
+            const float duration = .45f;
+            double start = now;
+            presentation.Impact("hit", zone, 0, Vector3.forward, true, true);
+            for (int step = 0; step <= 15; step++)
+            {
+                presentation.RestorePose();
+                now = start + step * .02;
+                bones[0].localPosition = Vector3.right * (float)(now - start);
+                presentation.Present(false, false, false, false, false, duration);
+            }
+            // At 300 ms the ordinary 180 ms freeze, 100 ms blend and 250 ms spring have all expired.
+            Assert.That(bones[0].localPosition.x, Is.InRange(.08f, .10f));
+            Assert.That(Quaternion.Angle(Quaternion.identity, bones[bone].rotation), Is.GreaterThan(.3f));
+            presentation.RestorePose();
+            Assert.That(bones[0].localPosition.x, Is.EqualTo(.30f).Within(.0001f));
+            Assert.That(Quaternion.Angle(Quaternion.identity, bones[bone].rotation), Is.LessThan(.01f));
+
+            now = start + .46;
+            bones[0].localPosition = Vector3.right * .46f;
+            presentation.Present(false, false, false, false, false, duration);
+            Assert.That(bones[0].localPosition.x, Is.EqualTo(.46f));
+            Assert.That(Quaternion.Angle(Quaternion.identity, bones[bone].rotation), Is.LessThan(.01f));
         }
 
         [Test]

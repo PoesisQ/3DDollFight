@@ -1,6 +1,10 @@
 Shader "DollFight/UltimateSky"
 {
-    Properties { _Theme ("Earth palette", Float) = 0 }
+    Properties
+    {
+        _Theme ("Earth palette", Float) = 0
+        _Accent ("Ultimate light color", Color) = (1,.18,.027,1)
+    }
     SubShader
     {
         Tags { "Queue"="Background" "RenderType"="Opaque" }
@@ -14,6 +18,7 @@ Shader "DollFight/UltimateSky"
             #pragma fragment frag
             #include "UnityCG.cginc"
             float _Theme;
+            float4 _Accent;
 
             struct Varyings { float4 pos : SV_POSITION; float3 world : TEXCOORD0; };
             Varyings vert(float4 vertex : POSITION)
@@ -45,13 +50,13 @@ Shader "DollFight/UltimateSky"
                 float3 ray = normalize(i.world - _WorldSpaceCameraPos);
                 float horizon = exp(-abs(ray.y + .055) * 5.5);
                 float3 zenith = lerp(float3(.020,.036,.081), float3(.040,.071,.121), _Theme);
-                float3 haze = lerp(float3(.154,.069,.059), float3(.128,.198,.251), _Theme);
+                float3 haze = zenith * .80 + _Accent.rgb * lerp(.13,.16,_Theme);
                 float2 field = ray.xz / max(.24, ray.y + .38);
                 field = field * float2(.85,1.13) + float2(.038,.027) * _Time.y;
                 float density = cloud(field * 3.2) * .7 + cloud(field * 7.3) * .3;
                 float coverage = smoothstep(.34,.81,density) * (.28+.72*horizon);
                 float moonlight = pow(saturate(dot(ray, normalize(float3(-.63,.29,-.64)))), 13);
-                float3 cast = lerp(float3(.36,.135,.078), float3(.35,.54,.72), _Theme);
+                float3 cast = lerp(_Accent.rgb, 1.0, .12) * lerp(.40,.72,_Theme);
                 float3 color = lerp(zenith, haze, horizon * .69);
                 color *= 1 - .49 * coverage;
                 color += cast * (coverage * horizon * .22 + moonlight * .26);

@@ -4,7 +4,7 @@
 
 外层 `Parish Church of Saint Maurice.sog` 已接入 Unity，可在教堂内部播放双人动捕排练。当前默认 showcase 为单局 KO、55 秒常规时限；画面按 16:9 适配，默认使用 1440×900，玩家视窗默认关闭。它是 Gaussian Splat 扫描，Unity 默认只把 SOG 识别为 `DefaultAsset`，不能直接当 FBX 或普通场景打开。规则和操作见[普通战斗规则](combat-rules.md)与[对战画面说明](combat-presentation.md)。
 
-渲染使用 MIT 开源的 [UnityGaussianSplatting](https://github.com/aras-p/UnityGaussianSplatting)，固定上游提交 `0cc0bf8bb0e9af75ff1c002592024f86057ced58`、包版本 2.0.0，嵌入 `unity/Packages/org.nesnausk.gaussian-splatting/`。本地只增加相机层过滤，避免在自身手脚的叠加相机重复画教堂。格式转换使用 [PlayCanvas splat-transform](https://github.com/playcanvas/splat-transform) 3.10.3，依赖及锁文件在 `tools/splat-transform/`。
+渲染使用 MIT 开源的 [UnityGaussianSplatting](https://github.com/aras-p/UnityGaussianSplatting)，固定上游提交 `0cc0bf8bb0e9af75ff1c002592024f86057ced58`、包版本 2.0.0，嵌入 `unity/Packages/org.nesnausk.gaussian-splatting/`。相机层过滤会跳过手脚叠加相机。战斗命中通过世界坐标驱动 GPU 上的高斯点位移、收缩与阵营着色。实时对战加载教堂时，会以 20 厘米的网格采样地面及四个高度带，优先在可绕行的柱面旁选取双方站位，用扫描表面拟合掩体。格式转换使用 [PlayCanvas splat-transform](https://github.com/playcanvas/splat-transform) 3.10.3，依赖及锁文件在 `tools/splat-transform/`。
 
 ## 启动和编辑
 

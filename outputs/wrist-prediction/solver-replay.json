@@ -1,0 +1,51 @@
+{
+  "label": "SDK status 2 reference, artificially masked wrist, shoulder-relative metres.",
+  "astra_sha256": {
+    "P1-joints.csv": "7bae2a97cca28402666a9116afdf26419859aa4540fd05e80de22d800fe725df",
+    "P2-joints.csv": "50660c99c63098c9dbe0536dfcaef12849baab14ca20ffc6a70d83185b919cf0"
+  },
+  "prediction_horizon_ms": 180,
+  "metrics": {
+    "100": {
+      "n": 287,
+      "hold": {
+        "z_mae_mm": 11.238925039940794,
+        "z_p95_mm": 47.29959558823503,
+        "xyz_mean_mm": 33.74269039780585
+      },
+      "follow_elbow": {
+        "z_mae_mm": 11.443339505021372,
+        "z_p95_mm": 44.11611111110966,
+        "xyz_mean_mm": 32.12586474863638
+      },
+      "project_solver": {
+        "z_mae_mm": 12.431402197113728,
+        "z_p95_mm": 57.261530359148416,
+        "xyz_mean_mm": 36.38962372471777
+      }
+    },
+    "150": {
+      "n": 287,
+      "hold": {
+        "z_mae_mm": 14.610009416709484,
+        "z_p95_mm": 63.62085106383089,
+        "xyz_mean_mm": 43.490316123573486
+      },
+      "follow_elbow": {
+        "z_mae_mm": 12.617020283910007,
+        "z_p95_mm": 51.65912234042583,
+        "xyz_mean_mm": 39.40117997382035
+      },
+      "project_solver": {
+        "z_mae_mm": 14.42126594370773,
+        "z_p95_mm": 59.574379150951245,
+        "xyz_mean_mm": 44.191087104865204
+      }
+    }
+  },
+  "solver_at_149ms": {
+    "horizon_ms": 149,
+    "n": 287,
+    "z_mae_mm": 14.385075402041242
+  }
+}

@@ -11,33 +11,43 @@ namespace DollFight
     public sealed class FirstPersonBody : MonoBehaviour
     {
         readonly List<Mesh> generated = new List<Mesh>();
-        readonly Dictionary<Transform, Transform> copies = new Dictionary<Transform, Transform>();
-        Transform[] sourceNodes, viewNodes;
+        readonly List<SkinnedMeshRenderer> viewRenderers = new List<SkinnedMeshRenderer>();
+        readonly List<(Transform source, Transform view)> poseCopies = new List<(Transform, Transform)>();
+        readonly Transform[,] viewArms = new Transform[2, 3];
         HumanoidReplay actor;
         Camera viewCamera;
         GameObject viewRoot;
         Vector2 shoulderOffset;
+        bool viewActive = true;
         static readonly int[] Arms = { 5, 8 };
+        static readonly int[] Limbs = { 5, 8, 11, 15 };
 
         public void Initialize(HumanoidReplay actor, Camera camera, int worldLayer, int bodyLayer, Vector2 firstPersonShoulderOffset = default)
         {
             this.actor = actor; viewCamera = camera; shoulderOffset = firstPersonShoulderOffset;
             viewRoot = new GameObject("Own view rig (pose copy only)");
             viewRoot.transform.SetParent(actor.ModelRoot.parent, false);
-            copies[actor.ModelRoot] = viewRoot.transform;
-            sourceNodes = actor.ModelRoot.GetComponentsInChildren<Transform>();
-            viewNodes = new Transform[sourceNodes.Length];
-            for (int i = 0; i < sourceNodes.Length; i++)
+            var copies = new Dictionary<Transform, Transform>();
+            Transform CopyNode(Transform node)
             {
-                var node = sourceNodes[i];
-                if (!copies.TryGetValue(node, out var copy))
+                if (copies.TryGetValue(node, out var existing)) return existing;
+                Transform copy;
+                if (node == actor.ModelRoot) copy = viewRoot.transform;
+                else
                 {
+                    var parent = CopyNode(node.parent);
                     copy = new GameObject(node.name).transform;
-                    copy.SetParent(copies[node.parent], false); copies[node] = copy;
+                    copy.SetParent(parent, false);
                 }
-                copy.localPosition = node.localPosition; copy.localRotation = node.localRotation; copy.localScale = node.localScale;
-                viewNodes[i] = copy;
+                node.GetLocalPositionAndRotation(out var position, out var rotation);
+                copy.SetLocalPositionAndRotation(position, rotation);
+                copy.localScale = node.localScale;
+                copies.Add(node, copy);
+                poseCopies.Add((node, copy));
+                return copy;
             }
+            for (int side = 0; side < Arms.Length; side++)
+                for (int joint = 0; joint < 3; joint++) viewArms[side, joint] = CopyNode(actor.Bones[Arms[side] + joint]);
             var head = actor.Bones[3]; // Remove neck as well: no open neck near the eye.
             var originals = actor.ModelRoot.GetComponentsInChildren<Renderer>();
             foreach (var renderer in originals)
@@ -50,13 +60,21 @@ namespace DollFight
                 var source = skin.sharedMesh;
                 var weights = source.boneWeights;
                 if (weights.Length != source.vertexCount) continue;
-                var headBones = new bool[skin.bones.Length];
-                var limbBones = new bool[skin.bones.Length];
+                var palette = skin.bones;
+                var headBones = new bool[palette.Length];
+                var limbBones = new bool[palette.Length];
+                var armBones = new bool[palette.Length];
                 for (int b = 0; b < headBones.Length; b++)
                 {
-                    headBones[b] = skin.bones[b] == head || skin.bones[b].IsChildOf(head);
-                    foreach (int limb in new[] { 5, 8, 11, 15 })
-                        limbBones[b] |= skin.bones[b] == actor.Bones[limb] || skin.bones[b].IsChildOf(actor.Bones[limb]);
+                    var bone = palette[b];
+                    if (bone == null) continue;
+                    headBones[b] = bone.IsChildOf(head);
+                    foreach (int limb in Limbs)
+                        if (bone.IsChildOf(actor.Bones[limb]))
+                        {
+                            limbBones[b] = true;
+                            if (limb == Arms[0] || limb == Arms[1]) armBones[b] = true;
+                        }
                 }
                 var hidden = new bool[weights.Length];
                 for (int v = 0; v < weights.Length; v++)
@@ -76,27 +94,64 @@ namespace DollFight
                 }
                 var mesh = Instantiate(source); mesh.name = source.name + " (headless view)";
                 int visible = 0;
+                var drawnVertices = new bool[weights.Length];
                 for (int sub = 0; sub < source.subMeshCount; sub++)
                 {
                     var input = source.GetTriangles(sub); var triangles = new List<int>(input.Length);
                     for (int t = 0; t < input.Length; t += 3)
                         if (!hidden[input[t]] && !hidden[input[t + 1]] && !hidden[input[t + 2]])
-                        { triangles.Add(input[t]); triangles.Add(input[t + 1]); triangles.Add(input[t + 2]); }
+                        {
+                            for (int corner = 0; corner < 3; corner++)
+                            {
+                                int vertex = input[t + corner];
+                                triangles.Add(vertex);
+                                drawnVertices[vertex] = true;
+                            }
+                        }
                     visible += triangles.Count;
                     mesh.SetTriangles(triangles, sub, false);
                 }
                 if (visible == 0) { Destroy(mesh); continue; }
+                // Only arm IK diverges from the world pose. Share all other bones, including
+                // the legs and cloth, and copy arm descendants used by retained triangles.
+                var counts = source.GetBonesPerVertex();
+                var influences = source.GetAllBoneWeights();
+                var usedArms = new bool[palette.Length];
+                for (int vertex = 0, first = 0; vertex < drawnVertices.Length; vertex++)
+                {
+                    int end = first + counts[vertex];
+                    if (drawnVertices[vertex])
+                        for (int w = first; w < end; w++)
+                        {
+                            int bone = influences[w].boneIndex;
+                            if (armBones[bone]) usedArms[bone] = true;
+                        }
+                    first = end;
+                }
+                for (int b = 0; b < palette.Length; b++)
+                    if (usedArms[b]) palette[b] = CopyNode(palette[b]);
                 generated.Add(mesh);
                 var go = new GameObject(skin.name + " own body");
-                go.transform.SetParent(copies[skin.transform], false); go.layer = bodyLayer;
+                go.transform.SetParent(CopyNode(skin.transform), false); go.layer = bodyLayer;
                 var view = go.AddComponent<SkinnedMeshRenderer>();
                 view.sharedMesh = mesh; view.sharedMaterials = skin.sharedMaterials;
-                view.bones = System.Array.ConvertAll(skin.bones, b => copies[b]);
-                view.rootBone = skin.rootBone != null ? copies[skin.rootBone] : viewRoot.transform;
+                view.bones = palette;
+                view.rootBone = skin.rootBone != null ? CopyNode(skin.rootBone) : viewRoot.transform;
                 view.localBounds = skin.localBounds; view.updateWhenOffscreen = true;
                 view.shadowCastingMode = ShadowCastingMode.Off;
                 view.receiveShadows = false;
+                viewRenderers.Add(view);
             }
+            SetViewActive(viewCamera != null && viewCamera.enabled);
+        }
+
+        void SetViewActive(bool active)
+        {
+            if (viewActive == active) return;
+            viewActive = active;
+            for (int i = 0; i < viewRenderers.Count; i++)
+                if (viewRenderers[i] != null) viewRenderers[i].enabled = active;
+            if (viewRoot != null) viewRoot.SetActive(active);
         }
 
         /// <summary>
@@ -120,15 +175,18 @@ namespace DollFight
 
         void LateUpdate()
         {
-            if (sourceNodes == null || !actor.Ready || !viewCamera.enabled) return;
-            for (int i = 0; i < sourceNodes.Length; i++)
+            if (actor == null || !actor.Ready) return;
+            bool visible = viewCamera != null && viewCamera.enabled;
+            SetViewActive(visible);
+            if (!visible) return;
+            foreach (var pair in poseCopies)
             {
-                viewNodes[i].localPosition = sourceNodes[i].localPosition;
-                viewNodes[i].localRotation = sourceNodes[i].localRotation;
+                pair.source.GetLocalPositionAndRotation(out var position, out var rotation);
+                pair.view.SetLocalPositionAndRotation(position, rotation);
             }
-            foreach (int arm in Arms)
+            for (int side = 0; side < Arms.Length; side++)
             {
-                Transform shoulder = copies[actor.Bones[arm]], elbow = copies[actor.Bones[arm + 1]], hand = copies[actor.Bones[arm + 2]];
+                Transform shoulder = viewArms[side, 0], elbow = viewArms[side, 1], hand = viewArms[side, 2];
                 Vector3 local = viewCamera.transform.InverseTransformPoint(hand.position);
                 // Character-specific view-only offset; world pose and hand target stay intact.
                 shoulder.position -= viewCamera.transform.forward * shoulderOffset.x + Vector3.up * shoulderOffset.y;

@@ -29,6 +29,10 @@ namespace AstraUnity
         public bool dualCamera = false;
         [Tooltip("Which UVC camera each preview opens, in player order. Empty = \"1,2\". Fill \"2,1\" if the windows show the other player's camera.")]
         public string previewCameras = "";
+        [Tooltip("Use the paired camera's palm surface depth when its SDK wrist is lost or inferred.")]
+        public bool useWristSurfaceDepth = true;
+        [Tooltip("Write per-frame diagnostic CSV traces (P1-trace.csv / P2-trace.csv) from the dual preview processes. Leave off during normal play to avoid disk I/O overhead.")]
+        public bool traceDualPreview = false;
         [Tooltip("P1 body overlay offset, in pixels on the 640x480 preview. Does not change 3D tracking.")]
         public Vector2 previewOffsetP1 = Vector2.zero;
         [Tooltip("P2 body overlay offset, in pixels on the 640x480 preview. Does not change 3D tracking.")]
@@ -40,7 +44,8 @@ namespace AstraUnity
 
         public AstraSkeletonReceiver receiver;
         public AstraHandReceiver handReceiver;
-        public float smoothing = 12f;
+        [Tooltip("Resting rotation filter rate (per second). Fast turns raise its cutoff automatically.")]
+        [Min(.01f)] public float smoothing = 12f;
         [Tooltip("Flip if the tracked palm comes out mirrored (back of hand where the palm should be).")]
         public bool flipPalmNormal;
         /// <summary>
@@ -70,8 +75,11 @@ namespace AstraUnity
         // ankle angle there is: without it a bound foot keeps whatever the
         // previous frame left behind while the leg swings away from it.
         private readonly Quaternion[] ankleBindings = { Quaternion.identity, Quaternion.identity };
+        private HumanoidReplay footBindingsOwner;
         private Vector3 baseHip;
         private Vector3 sensorHip;
+        private Vector3 lastSensorHipWorld;
+        private bool hasLastSensorHipWorld;
         private Vector3 liveHip;
         private Vector3 initialHip;
         // Ankle height of the pose the game spawned the character in. That pose
@@ -199,11 +207,15 @@ namespace AstraUnity
         /// <summary>True when the current bind came from a stance, not a T-pose.</summary>
         private bool stanceBound;
         private float calibratedAt = -100f;
-        // Upper bound on the hip lift that keeps the shoes out of the floor. A
-        // real crouch shortens the legs as it lowers the hip, so this only ever
-        // pays out the residual; the cap is there so a bad sole measurement
-        // cannot float the whole character.
-        private const float maxSoleLift = 0.08f;
+        // Safety bound on upward hip lift to guard against corrupted/non-finite
+        // measurements while still recovering from any real crouch, tilted
+        // camera, untracked leg or sensor hip drop so shoes never sink below
+        // the floor.
+        private const float maxSoleLift = 3.0f;
+        // Minimum clearance above the floor plane for knees and hips so folded
+        // shins in a deep kneel cannot push upper leg segments beneath the ground.
+        private const float KneeFloorClearance = 0.05f;
+        private const float HipFloorClearance = 0.12f;
         // The same residual in the other direction: a shoe hovering just above
         // the floor is the model's leg length, not a jump. Anything larger is
         // left alone so a raised foot is not pulled back down.
@@ -235,6 +247,7 @@ namespace AstraUnity
         /// levelling - the one failure this code cannot see by itself.
         /// </summary>
         private float soleResidual;
+        private float nextSoleResidualAt;
         /// <summary>
         /// Turn about the floor that levelling the shoe would have introduced,
         /// in degrees, before it was undone. This is the pigeon-toed angle: it
@@ -259,34 +272,18 @@ namespace AstraUnity
         private const float ArmForwardSlack = 0.30f;
         /// <summary>Largest amount of forward elbow this frame that BesideHand had to remove.</summary>
         private float armPush;
-        // A body that vanishes for a frame or two is a detection gap, not a
-        // person leaving. Throwing the calibration away for it meant every such
-        // gap needed another T-pose to recover from.
-        private const float BodyGrace = 2f;
+        // A body that vanishes or switches ID briefly while turning side-on is a
+        // sensor dropout, not a person leaving. Hold calibration across spins.
+        private const float BodyGrace = 3.5f;
         private float lastBodySeenAt = -100f;
-        /// <summary>
-        /// The last frame that actually carried a body, and when it arrived.
-        ///
-        /// The sensor reports one body in about one frame in six: it drops the
-        /// skeleton whenever a limb crosses the torso or the person shifts
-        /// weight, and picks it up again a frame or two later. The uncalibrated
-        /// path used to reset its stopwatch on every empty frame, so
-        /// <see cref="StanceBindDelay"/> seconds of continuous detection could
-        /// never accumulate and a whole recording went by on the replay clip
-        /// with the person standing in front of the camera. Holding the last
-        /// body across a gap - the same grace the calibrated path already had -
-        /// is what lets that stopwatch reach six.
-        /// </summary>
         private SkeletonFrame lastBodyFrame;
         private float lastBodyFrameAt = -100f;
         // The body this frame was posed from, kept for the hand pass that runs
         // after it: a wrist the body has lost is replaced by the hand's own
         // measured one, and the shoulder is the anchor that conversion needs.
         private SkeletonBody lastBody;
+        private SkeletonBody lastRawBody;
         private float lastBodyAt = -100f;
-        // When each wrist was last reported as missing, so a wrist that comes and
-        // goes between packets does not swap the forearm's target every frame.
-        private readonly float[] wristMissingSince = { -1f, -1f };
         private bool handsDriving;
         private float lastHandApplyAt = -100f;
         // Per hand, not per pair: one hand leaving the packet says nothing about
@@ -383,12 +380,12 @@ namespace AstraUnity
             // its own depthPosition lands a hundred pixels off the player, so
             // the bridge builds the pixel from the joint's 3D position and the
             // depth camera's field of view instead.
-            sender = LaunchBridge(exe, ("--device device/sensor0 --port 7001 --mirror-port 7012 --project-world --label P1 --log P1.log" + prefix).Trim(), "P1");
+            sender = LaunchBridge(exe, ("--device device/sensor0 --port 7001 --mirror-port 7012 --project-world --label P1 --log P1.log" + WristDepthArgs(0) + prefix).Trim(), "P1");
             // The second process waits before it touches the SDK. Two cameras
             // enumerated and opened in the same instant compete for the USB
             // controller, and the loser ends up with "Failed to send a USB
             // control request" - a failure that reads like a dead camera.
-            sender2 = LaunchBridge(exe, ("--device device/sensor1 --port 7002 --mirror-port 7022 --project-world --start-delay 1200 --label P2 --log P2.log" + prefix).Trim(), "P2");
+            sender2 = LaunchBridge(exe, ("--device device/sensor1 --port 7002 --mirror-port 7022 --project-world --start-delay 1200 --label P2 --log P2.log" + WristDepthArgs(1) + prefix).Trim(), "P2");
             if (sender == null || sender2 == null)
             {
                 StopSender();
@@ -529,6 +526,9 @@ namespace AstraUnity
             }
         }
 
+        string WristDepthArgs(int slot) =>
+            useWristSurfaceDepth ? " --wrist-depth-port " + (slot == 0 ? 7013 : 7023) : "";
+
         /// <summary>
         /// Two preview windows, one per camera - each one exactly the
         /// single-camera pipeline it always was.
@@ -579,8 +579,8 @@ namespace AstraUnity
                 if (preview != null && !preview.HasExited) return;
                 StopPreviewProcess(ref preview);
                 preview = LaunchPreview(python, script,
-                    "--uvc-ordinal " + uvc1 + " --hand-port 7011 --body-port 7012 --label P1"
-                    + " --preview --trace P1-trace.csv"
+                    "--uvc-ordinal " + uvc1 + " --hand-port 7011 --body-port 7012 --label P1" + WristDepthArgs(0)
+                    + " --preview" + (traceDualPreview ? " --trace P1-trace.csv" : "")
                     + " --preview-offset-x " + previewOffsetP1.x.ToString(System.Globalization.CultureInfo.InvariantCulture)
                     + " --preview-offset-y " + previewOffsetP1.y.ToString(System.Globalization.CultureInfo.InvariantCulture)
                     + " --preview-scale-x " + previewScaleP1.x.ToString(System.Globalization.CultureInfo.InvariantCulture)
@@ -591,8 +591,8 @@ namespace AstraUnity
                 if (preview2 != null && !preview2.HasExited) return;
                 StopPreviewProcess(ref preview2);
                 preview2 = LaunchPreview(python, script,
-                    "--uvc-ordinal " + uvc2 + " --hand-port 7021 --body-port 7022 --label P2"
-                    + " --preview --trace P2-trace.csv"
+                    "--uvc-ordinal " + uvc2 + " --hand-port 7021 --body-port 7022 --label P2" + WristDepthArgs(1)
+                    + " --preview" + (traceDualPreview ? " --trace P2-trace.csv" : "")
                     + " --preview-offset-x " + previewOffsetP2.x.ToString(System.Globalization.CultureInfo.InvariantCulture)
                     + " --preview-offset-y " + previewOffsetP2.y.ToString(System.Globalization.CultureInfo.InvariantCulture)
                     + " --preview-scale-x " + previewScaleP2.x.ToString(System.Globalization.CultureInfo.InvariantCulture)
@@ -990,6 +990,7 @@ namespace AstraUnity
             // and hands included, so both need a receiver - on different ports,
             // 7011 and 7021, which is why the registry is keyed by port.
             if (handReceiver == null) handReceiver = gameObject.AddComponent<AstraHandReceiver>();
+            if (receiver != null) receiver.RaySource = handReceiver;
             // AddComponent runs OnEnable immediately, on the default 7011, so
             // the second player finds that port taken and disables itself. Put
             // it on its own port and toggle enabled to run OnEnable again -
@@ -1032,12 +1033,16 @@ namespace AstraUnity
             if (actor != game.Actors[Slot])
             {
                 actor = game.Actors[Slot]; Calibrated = false;
-                lastBody = null;
+                lastBody = lastRawBody = null;
+                hasLastSensorHipWorld = false;
+                ResetVisualOrientation();
                 sourceRight = sourceDepth = modelRight = modelDepth = Vector3.zero;
                 liveFacing = Quaternion.identity;
                 lastHandApplyAt = lastLeftHandAt = lastRightHandAt = -100f;
                 initialHip = actor.Bones[0].position;
                 initialAnkleY = Mathf.Min(actor.Bones[13].position.y, actor.Bones[17].position.y);
+                footBindingsOwner = null;
+                EnsureFootBindings();
                 playerWorldCamera = playerBodyCamera = null;
             }
             if (game.SelectionOpen) { status = "Choose characters and arena, then press C in T-pose"; return; }
@@ -1049,18 +1054,19 @@ namespace AstraUnity
                 pipelineStarted = true;
                 StartPipeline();
             }
+            RefreshVisualOrientation(Time.unscaledTime);
             var frame = receiver.LatestFrame;
             bool frameHasBody = frame != null && frame.bodies.Length > 0;
-            if (frameHasBody)
+            if (frameHasBody && frame != lastBodyFrame)
             {
                 lastBodyFrame = frame;
-                lastBodyFrameAt = Time.unscaledTime;
+                lastBodyFrameAt = Time.unscaledTime - (float)receiver.AgeSeconds;
             }
             // While uncalibrated, a gap in the body stream is bridged with the
             // last frame that had one. Skipping it here instead restarts the
             // stance stopwatch on every gap, and a body that arrives one frame
             // in six never gets six seconds of it.
-            if (!frameHasBody && !Calibrated && lastBodyFrame != null &&
+            if (!frameHasBody && !Calibrated && lastBodyFrame != null && lastBodyFrame.session == frame?.session &&
                 Time.unscaledTime - lastBodyFrameAt < BodyGrace)
             {
                 frame = lastBodyFrame;
@@ -1079,20 +1085,38 @@ namespace AstraUnity
                     status = "人体暂时丢失，保持校准";
                     return;
                 }
-                Calibrated = false; nextCalibrationAt = -1f; bodySeenSince = -1f;
+                Calibrated = false; hasLastSensorHipWorld = false; nextCalibrationAt = -1f; bodySeenSince = -1f;
                 status = "Waiting for tracked person"; return;
             }
             lastBodySeenAt = Time.unscaledTime;
             var body = frame.bodies[0];
-            if (Calibrated && (body.id != CalibratedBodyId || calibratedSession != frame.session))
-            { Calibrated = false; nextCalibrationAt = -1f; }
+            if (Calibrated && calibratedSession != frame.session)
+            { Calibrated = false; hasLastSensorHipWorld = false; nextCalibrationAt = -1f; }
+            else if (Calibrated && body.id != CalibratedBodyId)
+            {
+                if (CanAdoptSpunBody(body))
+                {
+                    CalibratedBodyId = body.id;
+                    lastRawBody = body;
+                    lastBody = OrientedBody(body);
+                }
+                else
+                {
+                    Calibrated = false;
+                    hasLastSensorHipWorld = false;
+                    nextCalibrationAt = -1f;
+                }
+            }
+            if (Calibrated && body.id == CalibratedBodyId) RecordSensorHip(body);
             if (bodySeenSince < 0f) bodySeenSince = Time.unscaledTime;
             float interval = Calibrated ? CalibrationInterval : CalibrationPollInterval;
             if (nextCalibrationAt < 0) nextCalibrationAt = Time.unscaledTime + interval;
             if (Time.unscaledTime >= nextCalibrationAt)
             {
                 nextCalibrationAt = Time.unscaledTime + interval;
-                bool tpose = IsCalibrationPose(body);
+                bool canCalibrateTPose = !hasVisualOrientation ||
+                    (!visualBackFacing && Mathf.Abs(visualChestYaw) <= 45f);
+                bool tpose = canCalibrateTPose && IsCalibrationPose(body);
                 bool stance = !Calibrated && Time.unscaledTime - bodySeenSince >= StanceBindDelay;
                 // Only re-run the check when it can change the answer: while
                 // uncalibrated, or when the person is actually standing in the
@@ -1149,12 +1173,36 @@ namespace AstraUnity
             return Calibrate(body, true);
         }
 
+        void RecordSensorHip(SkeletonBody body)
+        {
+            if (body == null || receiver == null) return;
+            var hip = body.Joint(JointType.BaseSpine);
+            if (hip == null || hip.status == 0) return;
+            lastSensorHipWorld = receiver.ToWorldPosition(hip.position);
+            hasLastSensorHipWorld = true;
+        }
+
+        bool CanAdoptSpunBody(SkeletonBody candidate)
+        {
+            if (!hasLastSensorHipWorld || candidate == null || !candidate.IsTracked || receiver == null) return false;
+            var hip = candidate.Joint(JointType.BaseSpine);
+            if (hip == null || hip.status == 0) return false;
+            Vector3 world = receiver.ToWorldPosition(hip.position);
+            float horizontal = Vector2.Distance(
+                new Vector2(world.x, world.z),
+                new Vector2(lastSensorHipWorld.x, lastSensorHipWorld.z));
+            return horizontal <= .75f && Mathf.Abs(world.y - lastSensorHipWorld.y) <= .55f;
+        }
+
         // Both modes use the imported avatar bind. A standing calibration uses
         // the rig's anatomical axes to interpret the person's already-bent limbs.
         bool Calibrate(SkeletonBody body, bool useRestPose)
         {
             if (actor == null || receiver == null || receiver.LatestFrame == null || body == null || !body.IsTracked)
             { calibrateNote = "no tracked body"; return false; }
+            RefreshVisualOrientation(Time.unscaledTime);
+            SkeletonBody rawBody = body;
+            if (hasVisualOrientation) body = OrientedBody(body);
             int required = useRestPose ? RequiredSegmentCount : 4;
             for (int i = 0; i < required; i++)
             {
@@ -1178,26 +1226,33 @@ namespace AstraUnity
             { calibrateNote = "shoulders missing"; return false; }
             Vector3 measuredRight = receiver.ToWorldPosition(rightShoulder.position) - receiver.ToWorldPosition(leftShoulder.position);
             measuredRight.y = 0f;
+            if (hasVisualOrientation)
+            {
+                Vector3 cameraRight = receiver.ToWorldPosition(Vector3.right * 1000f) - receiver.ToWorldPosition(Vector3.zero);
+                cameraRight.y = 0f;
+                if (cameraRight.sqrMagnitude >= .0001f) measuredRight = cameraRight;
+            }
             if (measuredRight.sqrMagnitude < .0001f) { calibrateNote = "shoulders too close"; return false; }
             Vector3 anchor = useRestPose ? initialHip : bones[0].position;
             if (Calibrated) anchor = liveHip;
             actor.RestoreBindPose();
+            // Always start vertical grounding from the restored bind pose rather
+            // than a possibly crouched or drifted liveHip.y, and measure the shoe
+            // surface unconditionally so recalibrating can never lock baseHip underground.
+            anchor.y = bones[0].position.y;
             bones[0].position = anchor;
-            // The bind pose has straighter legs than whatever clip the model was
-            // spawned in, so the hip height the game left behind is too low for
-            // it: the shoes end up under the floor. Measure the shoe surface in
-            // the restored pose and plant it on the actor's own floor plane
-            // instead of trusting that hip height.
             var soles = Soles();
             if (soles != null)
             {
                 float lowest = soles.LowestSole();
-                if (lowest > -0.5f && lowest < 0.5f)
+                if (float.IsFinite(lowest))
                 {
                     anchor.y += FloorHeight() - lowest;
                     bones[0].position = anchor;
                 }
             }
+            initialHip.y = anchor.y;
+            initialAnkleY = Mathf.Min(bones[13].position.y, bones[17].position.y);
             Vector3 shoulders = bones[8].position - bones[5].position;
             shoulders.y = 0;
             Vector3 opponentDirection;
@@ -1210,10 +1265,12 @@ namespace AstraUnity
             toeBindings[1] = Quaternion.Inverse(bones[17].rotation) * bones[18].rotation;
             ankleBindings[0] = Quaternion.Inverse(bones[12].rotation) * bones[13].rotation;
             ankleBindings[1] = Quaternion.Inverse(bones[16].rotation) * bones[17].rotation;
-            wristMissingSince[0] = wristMissingSince[1] = -1f;
+            footBindingsOwner = actor;
             baseHip = anchor;
             liveHip = baseHip;
             sensorHip = receiver.ToWorldPosition(hip.position);
+            lastSensorHipWorld = sensorHip;
+            hasLastSensorHipWorld = true;
             // Match the shoulder axes and reverse depth: the person faces the
             // sensor while the avatar faces the opponent.
             sourceRight = measuredRight;
@@ -1228,8 +1285,11 @@ namespace AstraUnity
             sourceDepth = Vector3.Cross(sourceRight, Vector3.up);
             modelDepth = Vector3.Cross(modelRight, Vector3.up);
             liveFacing = Quaternion.identity;
+            if (hasVisualOrientation) body = OrientedBody(rawBody);
             CalibratedBodyId = body.id; calibratedSession = receiver.LatestFrame.session;
             Calibrated = true; bodySeenSince = -1f;
+            lastRawBody = rawBody;
+            lastBody = body;
             CalibrateCombatPose(body);
             BindLiveSkeleton(body, useRestPose);
             calibrateNote = null;
@@ -1508,21 +1568,21 @@ namespace AstraUnity
             // `Calibrated` is what made a 74 second session of correctly
             // detected hands do nothing at all on screen: the body never held
             // the T-pose, so `ApplyHands` was never reached.
-            SkeletonBody body = null;
-            if (Calibrated && receiver.IsReceiving && receiver.LatestFrame.bodies.Length > 0)
-            {
-                var candidate = receiver.LatestFrame.bodies[0];
-                if (candidate.id == CalibratedBodyId && receiver.LatestFrame.session == calibratedSession)
-                    body = candidate;
-            }
+            RefreshVisualOrientation(Time.unscaledTime);
             actor.RemoveForearmRoll();
-            if (body != null)
+            var frame = receiver.LatestFrame;
+            var sample = Calibrated && frame?.session == calibratedSession ? receiver.SampleBody(true) : null;
+            if (sample != null && sample.id == CalibratedBodyId)
             {
-                lastBody = body;
-                lastBodyAt = Time.unscaledTime - (float)receiver.AgeSeconds;
-                ApplyBodyPose(body, Time.deltaTime);
+                if (frame.bodies.Length > 0 && frame.bodies[0].id == sample.id)
+                {
+                    lastRawBody = frame.bodies[0];
+                    RecordSensorHip(lastRawBody);
+                    lastBodyAt = Time.unscaledTime - (float)receiver.AgeSeconds;
+                }
+                lastBody = OrientedBody(sample);
+                ApplyBodyPose(lastBody, Time.unscaledDeltaTime);
             }
-            else if (Tracked) ApplyBodyPose(lastBody, Time.deltaTime);
             else PlantClipFeet();
             ApplyHands();
             actor.ApplyHeldForearmRoll();
@@ -1553,7 +1613,6 @@ namespace AstraUnity
         {
             var bones = actor.Bones;
             armPush = 0f;
-            float t = 1f - Mathf.Exp(-Mathf.Max(0.01f, smoothing) * deltaTime);
             var hip = body.Joint(JointType.BaseSpine);
             if (hip != null && hip.status > 0)
             {
@@ -1564,15 +1623,15 @@ namespace AstraUnity
                 {
                     // Only vertical tracking belongs to the pose. The shared arena solves X/Z for both slots.
                     liveHip = bones[0].position;
-                    liveHip.y = Mathf.Lerp(lastHipHeight, target.y, t);
-                    lastHipHeight = liveHip.y;
+                    liveHip.y = target.y;
                 }
-                else liveHip = Vector3.Lerp(liveHip, target, t);
+                else liveHip = target;
                 bones[0].position = liveHip;
             }
             Quaternion facing = DirectionToOpponent(liveHip, out var opponentDirection)
                 ? FaceDirection(modelDepth, opponentDirection) : liveFacing;
-            PoseLiveSkeleton(body, facing, t, Time.unscaledTime, deltaTime);
+            float restingHz = Mathf.Max(.01f, smoothing) / (2f * Mathf.PI);
+            PoseLiveSkeleton(body, facing, restingHz, Time.unscaledTime, deltaTime);
             PlantFeet(bones);
             if (!game.LiveMode) UpdatePlayerView(body);
         }
@@ -1612,30 +1671,58 @@ namespace AstraUnity
         /// contact patch is one rigid piece across both bones and only the foot
         /// is ours to aim.
         /// </summary>
+        void EnsureFootBindings()
+        {
+            if (actor == null || footBindingsOwner == actor || !actor.Ready) return;
+            toeBindings[0] = actor.BindRelativeRotation(13, 14);
+            toeBindings[1] = actor.BindRelativeRotation(17, 18);
+            ankleBindings[0] = actor.BindRelativeRotation(12, 13);
+            ankleBindings[1] = actor.BindRelativeRotation(16, 17);
+            footBindingsOwner = actor;
+        }
+
         void PlantFeet(Transform[] bones)
         {
+            EnsureFootBindings();
             var soles = Soles();
             toeFix = 0f;
             soleTilt = 0f;
-            soleResidual = 0f;
             soleYaw = 0f;
             soleAirLeft = soleAirRight = false;
             float floor = FloorHeight();
+            // Hang both feet off their shins before measuring heights so the
+            // support plane reflects the current leg pose.
+            if (Calibrated)
+            {
+                for (int side = 0; side < 2; side++)
+                {
+                    FollowAnkle(bones, side);
+                    PairToe(bones, side);
+                }
+            }
+            // If the raw hip dipped below the floor before lifting, compare each
+            // foot against the current lowest sole rather than y = 0 so a lifted
+            // kicking foot is still recognized as airborne.
+            float supportFloor = floor;
+            float leftBefore = floor, rightBefore = floor;
+            if (soles != null)
+            {
+                soles.Refresh();
+                leftBefore = soles.SoleHeightCached(0);
+                rightBefore = soles.SoleHeightCached(1);
+                float lowestBefore = Mathf.Min(leftBefore, rightBefore);
+                if (float.IsFinite(lowestBefore)) supportFloor = Mathf.Min(floor, lowestBefore);
+            }
+            bool plantedLeft = false, plantedRight = false;
+            Vector3 upLeft = Vector3.up, upRight = Vector3.up;
             for (int side = 0; side < 2; side++)
             {
                 int foot = side == 0 ? 13 : 17;
-                // Hang the foot off its shin before anything is measured, so
-                // the shoe starts from a real ankle instead of from whatever
-                // angle the previous frame happened to leave behind.
-                if (Calibrated) FollowAnkle(bones, side);
-                // A foot this far off the floor is being lifted, not standing.
-                bool planted = soles == null || soles.SoleHeight(side) - floor <= GroundedBand;
+                // A foot this far off the support plane is being lifted, not standing.
+                bool planted = soles == null || (side == 0 ? leftBefore : rightBefore) - supportFloor <= GroundedBand;
                 if (!planted)
                 {
                     if (side == 0) soleAirLeft = true; else soleAirRight = true;
-                    // The ankle moved, so the toe has to move with it. The rest
-                    // of the shoe's angle belongs to whoever posed the leg.
-                    if (Calibrated) PairToe(bones, side);
                     continue;
                 }
                 Vector3 up;
@@ -1649,23 +1736,44 @@ namespace AstraUnity
                 if (sole.y > 0.2f)
                     soleYaw = Mathf.Max(soleYaw, AimSole(bones[foot], bones[foot + 1], sole));
                 PairToe(bones, side);
-                // What is left, measured and reported - never acted on. If this
-                // stays large while the lines above did nothing, the modelled
-                // sole is the thing that is wrong, not the levelling.
-                if (soles.TrySoleNormal(side, bones[foot].rotation * up, out Vector3 measured))
-                    soleResidual = Mathf.Max(soleResidual, Vector3.Angle(measured, Vector3.up));
+                if (side == 0) { plantedLeft = true; upLeft = up; }
+                else { plantedRight = true; upRight = up; }
             }
             // With the shoe measured, plant its lowest point on the floor.
             // Without it, fall back to the ankle height the game spawned the
             // character with, which carried the same soles.
-            soles?.Refresh();
+            if (soles != null && (plantedLeft || plantedRight))
+            {
+                soles.Refresh();
+                // Diagnostic only (written at 1 Hz to AstraLiveStatus.txt): throttle
+                // the covariance eigen-fit in PlayMode while keeping tests exact.
+                if (!Application.isPlaying || Time.unscaledTime >= nextSoleResidualAt)
+                {
+                    nextSoleResidualAt = Time.unscaledTime + 0.25f;
+                    soleResidual = 0f;
+                    if (plantedLeft && soles.TrySoleNormalCached(0, bones[13].rotation * upLeft, out Vector3 measuredL))
+                        soleResidual = Mathf.Max(soleResidual, Vector3.Angle(measuredL, Vector3.up));
+                    if (plantedRight && soles.TrySoleNormalCached(1, bones[17].rotation * upRight, out Vector3 measuredR))
+                        soleResidual = Mathf.Max(soleResidual, Vector3.Angle(measuredR, Vector3.up));
+                }
+            }
+            else soleResidual = 0f;
             float gap = soles != null
-                ? FloorHeight() - soles.LowestSole()
+                ? floor - soles.LowestSoleCached()
                 : initialAnkleY - Mathf.Min(bones[13].position.y, bones[17].position.y);
-            // Positive is under the floor. Lifting is unconditional up to the
-            // cap; lowering only pays out a model/person leg-length mismatch and
-            // never chases a foot that has left the ground.
-            if (gap > 0.003f) soleLift = Mathf.Min(gap, maxSoleLift);
+            if (!float.IsFinite(gap)) gap = 0f;
+            // Also guard knees and hips so folded shins in a deep crouch or kneel
+            // cannot push legs or pelvis beneath the ground plane.
+            float lowestKnee = Mathf.Min(bones[12].position.y, bones[16].position.y);
+            float bodyPenetration = Mathf.Max(
+                floor + KneeFloorClearance - lowestKnee,
+                floor + HipFloorClearance - bones[0].position.y);
+            if (float.IsFinite(bodyPenetration) && bodyPenetration > gap) gap = bodyPenetration;
+            // Positive is under the floor. Lifting always recovers the full
+            // penetration (up to the sanity bound) so the avatar never sinks
+            // below the floor; lowering only pays out a small model/person
+            // leg-length mismatch and never chases a foot that has left the ground.
+            if (gap > 0.001f) soleLift = Mathf.Min(gap, maxSoleLift);
             else if (soles != null && gap < -0.005f) soleLift = Mathf.Max(gap, -maxSoleDrop);
             else soleLift = 0f;
             if (soleLift != 0f) bones[0].position += Vector3.up * soleLift;
@@ -1913,7 +2021,7 @@ namespace AstraUnity
         float PalmOffset(Vector3 palmNormal)
         {
             if (modelDepth.sqrMagnitude < 0.5f || palmNormal.sqrMagnitude < 0.04f) return -1f;
-            Vector3 forward = liveFacing * modelDepth;
+            Vector3 forward = liveFacing * chestDelta * modelDepth;
             if (forward.sqrMagnitude < 0.5f) return -1f;
             return Vector3.Angle(palmNormal.normalized, forward.normalized);
         }
@@ -1972,17 +2080,29 @@ namespace AstraUnity
         {
             if (actor == null || receiver == null || !receiver.IsReceiving ||
                 receiver.LatestFrame.bodies.Length == 0 || modelRight.sqrMagnitude < 0.5f) return 0;
-            var body = receiver.LatestFrame.bodies[0];
+            var body = PeekOrientedBody(receiver.LatestFrame.bodies[0]);
             var leftWrist = body.Joint(JointType.LeftWrist); var rightWrist = body.Joint(JointType.RightWrist);
             if (leftWrist == null || rightWrist == null || leftWrist.status == 0 || rightWrist.status == 0) return 0;
+            Vector3 rightAxis = chestDelta * modelRight;
             Vector3 sensor = MapSensorOffset(receiver.ToWorldPosition(rightWrist.position) -
                                              receiver.ToWorldPosition(leftWrist.position));
             Vector3 avatar = actor.Bones[10].position - actor.Bones[7].position;
-            float measured = Vector3.Dot(sensor, modelRight), posed = Vector3.Dot(avatar, liveFacing * modelRight);
+            float measured = Vector3.Dot(sensor, rightAxis), posed = Vector3.Dot(avatar, liveFacing * rightAxis);
             // Wrists within a few centimetres of each other on that axis say
             // nothing either way - that is a cross, not a swapped pair.
             if (Mathf.Abs(measured) < 0.05f || Mathf.Abs(posed) < 0.05f) return 0;
             return (measured < 0f) == (posed < 0f) ? 1 : -1;
+        }
+
+        float BodyYawDegrees()
+        {
+            if (Calibrated && modelDepth.sqrMagnitude > 0.5f)
+            {
+                Vector3 chestForward = Vector3.ProjectOnPlane(chestDelta * modelDepth, Vector3.up);
+                if (chestForward.sqrMagnitude > 0.01f)
+                    return Vector3.SignedAngle(modelDepth, chestForward.normalized, Vector3.up);
+            }
+            return hasVisualOrientation ? visualChestYaw : 0f;
         }
 
         /// <summary>
@@ -2037,8 +2157,14 @@ namespace AstraUnity
                     " handFrames=" + (handReceiver != null ? handReceiver.AcceptedFrames : 0) +
                     " palmOffset=" + (palmOffsetDegrees < 0f ? "-" : palmOffsetDegrees.ToString("F1")) +
                     " frameYaw=" + FrameYawDegrees().ToString("F1") +
+                    " bodyYaw=" + BodyYawDegrees().ToString("F1") +
+                    " visualPose=" + hasVisualOrientation +
+                    " backFacing=" + visualBackFacing +
+                    " sidesSwapped=" + sidesSwapped +
                     " armDepth=" + (flipArmDepth ? "rotation" : "mirror") +
                     " armOrder=" + ArmOrder() +
+                    " elbowFromWristL=" + (Tracked && limbs[0].elbowFromWrist) +
+                    " elbowFromWristR=" + (Tracked && limbs[1].elbowFromWrist) +
                     " armPush=" + armPush.ToString("F2") +
                     " toeFix=" + toeFix.ToString("F1") +
                     " soleTilt=" + soleTilt.ToString("F1") +
@@ -2117,15 +2243,23 @@ namespace AstraUnity
             // middle is the fight. The floor band there is empty until the
             // arena logo comes up. P2's line sits one row above it, and says
             // which fighter it belongs to, so two cameras never read as one.
-            var area = new Rect(0f, Screen.height - 96f - 26f * Slot, Screen.width, 22f);
-            if (Slot != 0) text = PlayerTag + " · " + text;
+            if (Slot != 0) text = PlayerTag + "  ·  " + text;
+            Color accent = faulted ? DuelUiArt.DangerCoral
+                : hint ? DuelUiArt.MintReady
+                : DuelUiArt.AnimeGold;
+            Color team = Slot == 0 ? DuelUiArt.P1Rose : DuelUiArt.P2Cyan;
+            float contentWidth = Mathf.Clamp(badgeStyle.CalcSize(new GUIContent(text)).x + 48f, 280f, Screen.width - 40f);
+            var pill = new Rect((Screen.width - contentWidth) * 0.5f, Screen.height - 100f - 30f * Slot, contentWidth, 25f);
             Color old = GUI.color;
-            GUI.color = new Color(0f, 0f, 0f, 0.6f);
-            GUI.Label(new Rect(area.x, area.y + 1f, area.width, area.height), text, badgeStyle);
-            GUI.color = faulted ? new Color(1f, 0.45f, 0.4f, 0.98f)
-                : hint ? new Color(0.55f, 1f, 0.6f, 0.95f)
-                : new Color(1f, 0.86f, 0.35f, 0.95f);
-            GUI.Label(area, text, badgeStyle);
+            DuelUiArt.SkewPanel(pill, new Color(0.043f, 0.035f, 0.082f, 0.88f), accent, Slot == 0 ? 8f : -8f, 1.5f, new Vector2(0, 2f), 0f);
+            float blink = 0.65f + 0.35f * Mathf.Sin(Time.unscaledTime * 6f);
+            DuelUiArt.Draw(new Rect(pill.x + 12f, pill.y + 5.5f, 14f, 14f), DuelUiArt.Sparkle, DuelUiArt.WithAlpha(team, blink));
+            GUI.color = new Color(0f, 0f, 0f, 0.72f);
+            GUI.Label(new Rect(pill.x + 10f, pill.y + 1f, pill.width - 14f, pill.height), text, badgeStyle);
+            GUI.color = faulted ? new Color(1f, 0.52f, 0.46f, 0.98f)
+                : hint ? new Color(0.62f, 1f, 0.78f, 0.96f)
+                : DuelUiArt.Ivory;
+            GUI.Label(new Rect(pill.x + 10f, pill.y, pill.width - 14f, pill.height), text, badgeStyle);
             GUI.color = old;
         }
 
@@ -2159,7 +2293,10 @@ namespace AstraUnity
             GUI.Label(new Rect(x + 12, 40, width - 24, 22), "数据源：" + source);
             GUI.Label(new Rect(x + 12, 64, width - 24, 22), "连接：" + connection);
             GUI.Label(new Rect(x + 12, 88, width - 24, 22), "人体：" + bodyState);
-            GUI.Label(new Rect(x + 12, 112, width - 24, 22), "控制：" + (Calibrated ? "已校准，控制 " + PlayerTag : status));
+            string turnTag = hasVisualOrientation
+                ? " · 转身 " + BodyYawDegrees().ToString("+0;-0;0") + "°(" + (visualBackFacing ? "背" : "正") + ")"
+                : "";
+            GUI.Label(new Rect(x + 12, 112, width - 24, 22), "控制：" + (Calibrated ? "已校准，控制 " + PlayerTag + turnTag : status));
             GUI.Label(new Rect(x + 12, 136, width - 24, 22), "手部：" + (
                 handReceiver == null ? "未接入" :
                 handReceiver.IsReceiving ? "UDP " + handReceiver.port + " 接收中" :
@@ -2175,7 +2312,7 @@ namespace AstraUnity
             // alive - the fingers moved - while the avatar was standing in the
             // replay clip and its shoes were the clip's. Saying it out loud is
             // the difference between "Astra is broken" and "hold your arms out".
-            if (ShowBareStatus) DrawBindingBadge();
+            if ((Event.current == null || Event.current.type == EventType.Repaint) && ShowBareStatus) DrawBindingBadge();
             // Off by default: this panel is 590 px wide and sits on top of the
             // fight. F1 brings it back when something needs diagnosing.
             if (!showDebugPanel) return;
@@ -2217,16 +2354,20 @@ namespace AstraUnity
                 receiver.LatestFrame.bodies.Length == 0 ?
                 "未识别到人：请全身入镜、面向摄像头。" : "已识别 1 人，编号 " + receiver.SelectedBodyId;
             GUI.Label(new Rect(25, 90, width - 24, 25), "人体：" + bodyState);
+            string turnInfo = hasVisualOrientation
+                ? " · 转身 " + BodyYawDegrees().ToString("+0;-0;0") + "°(" + (visualBackFacing ? "背面" : "正面") + ")"
+                : "";
             string pose = game == null || !game.Ready ? "等待游戏人物加载" : game.SelectionOpen ?
                 "请先完成选角和场地选择" :
                 Calibrated ? (legNote == null ? "已校准，控制 " + PlayerTag
                     : "已校准（" + legNote + "未追踪，腿部保持站立）") +
+                    turnInfo +
                     (Mathf.Abs(soleLift) > 0.003f
                         ? "，鞋底修正 " + (soleLift >= 0f ? "+" : "-") +
                           (Mathf.Abs(soleLift) * 100f).ToString("F1") + " cm"
                         : "（实时对战）")
-                : Time.unscaledTime < calibrationMessageUntil ? calibrationMessage
-                : "双臂平举等待校准；手指不需要校准，已在工作";
+                : (Time.unscaledTime < calibrationMessageUntil ? calibrationMessage
+                    : "双臂平举等待校准；手指不需要校准，已在工作") + turnInfo;
             GUI.Label(new Rect(25, 115, width - 24, 25), "控制：" + pose);
             string handState = handReceiver == null ? "未接入" :
                 !handReceiver.IsListening ? "UDP " + handReceiver.port + " 未绑定" :
@@ -2262,7 +2403,8 @@ namespace AstraUnity
             string countdown = nextCalibrationAt < 0 ? "等待人体" : "下次校准 " + Mathf.CeilToInt(Mathf.Max(0, nextCalibrationAt - Time.unscaledTime)) + " 秒";
             GUI.Label(new Rect(415, 186, 158, 18), countdown);
             GUI.Label(new Rect(25, 208, width - 24, 46), "操作：选角色和场地 → 摄像头自动启动并弹出预览 → 双臂平举等待自动校准。\n手指不需要校准：只要收到 7011 报文就在驱动。身体每 5 秒尝试一次，姿势不满足时保留上次校准。");
-            var body = receiver.IsReceiving && receiver.LatestFrame.bodies.Length > 0 ? receiver.LatestFrame.bodies[0] : null;
+            var body = receiver.IsReceiving && receiver.LatestFrame.bodies.Length > 0
+                ? PeekOrientedBody(receiver.LatestFrame.bodies[0]) : null;
             float previewHeight = Mathf.Clamp(Screen.height - 296, 150, 340);
             DrawPreview(new Rect(12, 286, Mathf.Min(width, 330), previewHeight), body);
             float handTop = 380f;

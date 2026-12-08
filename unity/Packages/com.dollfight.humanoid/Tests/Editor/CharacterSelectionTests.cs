@@ -26,6 +26,17 @@ namespace DollFight.Tests
             Assert.That(catalog.Get("tripo-b9e9ce29").firstPersonShoulderOffset, Is.EqualTo(Vector2.zero));
         }
 
+        [TestCase("tripo-b9e9ce29", DuelUltimateStyle.Ember, "焰环")]
+        [TestCase("team", DuelUltimateStyle.Stone, "落岳")]
+        [TestCase("nozomi", DuelUltimateStyle.Gale, "岚掌")]
+        [TestCase("mizore", DuelUltimateStyle.Frost, "霜连")]
+        public void CharacterDefinesItsUltimate(string id, DuelUltimateStyle style, string name)
+        {
+            var ultimate = catalog.Get(id).ultimate;
+            Assert.That(ultimate.Style, Is.EqualTo(style));
+            Assert.That(ultimate.displayName, Is.EqualTo(name));
+        }
+
         [Test] public void DefaultAndClassicArgumentsResolveBothSlots()
         {
             var defaults = CharacterSelection.FromArguments(catalog, Array.Empty<string>());
@@ -37,6 +48,17 @@ namespace DollFight.Tests
             var overrides = CharacterSelection.FromArguments(catalog, new[] { "-dollfightP2", "team", "-dollfightClassic", "-dollfightP1", "mizore" });
             Assert.That(overrides.IdAt(0), Is.EqualTo("mizore"));
             Assert.That(overrides.IdAt(1), Is.EqualTo("team"));
+        }
+
+        [Test] public void LegacyCharacterEntryLoadsWithTheEmberUltimate()
+        {
+            var legacy = JsonUtility.FromJson<CharacterDefinition>(
+                "{\"id\":\"legacy\",\"displayName\":\"Legacy\",\"modelKind\":\"prefab\",\"resourcePath\":\"TeamCharacter\"}");
+            var catalogWithLegacy = (CharacterCatalog)Activator.CreateInstance(typeof(CharacterCatalog),
+                BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { new[] { legacy } }, null);
+            var art = catalogWithLegacy.Get("legacy").ultimate;
+            Assert.That(art.Style, Is.EqualTo(DuelUltimateStyle.Ember));
+            Assert.That(art.displayName, Is.EqualTo("焰环"));
         }
 
         [Test] public void SlotsAreIndependentAndMirrorSelectionIsAllowed()

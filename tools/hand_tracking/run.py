@@ -27,6 +27,7 @@ import sys
 import time
 from pathlib import Path
 
+import body_orientation
 import curls as curl_module
 import hand3d
 import numpy as np
@@ -92,6 +93,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--host", default="127.0.0.1", help="Unity address")
     parser.add_argument(
+        "--wrist-depth-port",
+        type=int,
+        default=0,
+        help="paired local Astra depth/segmentation feed for lost wrists",
+    )
+    parser.add_argument(
         "--device",
         default="",
         help="Astra stream set for --start-bridge, e.g. device/sensor0; empty means device/default",
@@ -151,6 +158,18 @@ def parse_args() -> argparse.Namespace:
         "--min-confidence", type=float, default=0.5, help="drop hands below this score"
     )
     parser.add_argument(
+        "--pose-every",
+        type=int,
+        default=2,
+        help="run RGB 360-degree body orientation every N frames; 0 disables",
+    )
+    parser.add_argument(
+        "--pose-model",
+        type=Path,
+        default=None,
+        help="optional MediaPipe pose_landmarker .task file for front/back yaw",
+    )
+    parser.add_argument(
         "--trace-hands",
         default="",
         help="write one CSV row per hand per frame: the palm axes that go on the wire, "
@@ -208,6 +227,8 @@ def start_bridge(args: argparse.Namespace) -> subprocess.Popen:
         )
         if mirror and args.body_port > 0:
             command += ["--mirror-port", str(args.body_port)]
+        if mirror and args.body_port > 0 and uses_uvc(args) and args.wrist_depth_port:
+            command += ["--wrist-depth-port", str(args.wrist_depth_port)]
         # Without this every bridge opens device/default, and two rigs would
         # fight over whichever camera the SDK enumerates first.
         if args.device:
@@ -336,7 +357,7 @@ FOCAL_Y = 655.6
 WRIST_GRID = (640.0, 480.0)
 
 
-def wrist_millimetres(hand: dict, body, side: str):
+def wrist_millimetres(hand: dict, body, side: str, swapped: bool = False):
     """Where this hand is, in the sensor's millimetres.
 
     The hand packet says how the palm is turned but never where it is, and the
@@ -360,7 +381,8 @@ def wrist_millimetres(hand: dict, body, side: str):
     screen = hand.get("screen")
     if screen is None or len(screen) == 0:
         return None
-    wrist_joint, elbow_joint, shoulder_joint = (16, 3, 2) if side == "Left" else (17, 6, 5)
+    astra_side = ("Right" if side == "Left" else "Left") if swapped else side
+    wrist_joint, elbow_joint, shoulder_joint = (16, 3, 2) if astra_side == "Left" else (17, 6, 5)
     depth = None
     for joint in (wrist_joint, elbow_joint, shoulder_joint, 1):
         position = body.joint(joint)
@@ -393,7 +415,24 @@ def body_joint_status(body, kind: int):
     return ""
 
 
-def trace_hand(handle, when, side, entry, score, grip, resent, body) -> None:
+def wrist_depth_line(entries, body, swapped: bool = False):
+    readings = []
+    for hand in entries:
+        if hand.get("held") or "wrist" not in hand:
+            continue
+        side = hand["side"]
+        astra_side = ("Right" if side == "Left" else "Left") if swapped else side
+        joint = 16 if astra_side == "Left" else 17
+        source = (
+            "surface"
+            if hand.get("wristDepthMeasured")
+            else ("joint" if body_joint_status(body, joint) == 2 else "estimate")
+        )
+        readings.append(f"{side[0]} {hand['wrist'][2]:.0f} mm ({source})")
+    return "Wrist Z  " + "   ".join(readings) if readings else ""
+
+
+def trace_hand(handle, when, side, entry, score, grip, resent, body, swapped: bool = False) -> None:
     """One row of ``--trace-hands``: the frame that goes on the wire, plus why.
 
     The axes are the ones the receiver turns into a wrist rotation, so a hand
@@ -408,10 +447,11 @@ def trace_hand(handle, when, side, entry, score, grip, resent, body) -> None:
     axes = ",".join(format(float(a), ".4f") for a in basis)
     wrist = entry.get("wrist") or []
     where = ",".join(format(float(a), ".1f") for a in wrist) if wrist else ",,"
+    astra_side = ("Right" if side == "Left" else "Left") if swapped else side
     handle.write(
         f"{when:.3f},{side},{score:.2f},{grip:.2f},"
         f"{float(np.mean(entry.get('curls') or [0.0])):.2f},{resent},"
-        f"{axes},{where},{body_joint_status(body, 16 if side == 'Left' else 17)}\n"
+        f"{axes},{where},{body_joint_status(body, 16 if astra_side == 'Left' else 17)}\n"
     )
     handle.flush()
 
@@ -489,7 +529,9 @@ def palm_facing(hand: dict) -> str:
     return "palm" if sign * hand3d.PALM_SIDE[hand["side"]] < 0.0 else "back"
 
 
-def split_shared_sides(detected: list[dict]) -> bool:
+def split_shared_sides(
+    detected: list[dict], mirrored_back_facing: bool | None = None
+) -> bool:
     """Give two hands different sides when MediaPipe called both the same one.
 
     One person has one left hand, but on the 2026-11-11 recording the model
@@ -501,18 +543,23 @@ def split_shared_sides(detected: list[dict]) -> bool:
 
     ``assign_sides`` already corrects this from the body's wrists, but it needs
     both wrists to be tracked; when the hands are up in front of the chest that
-    is exactly what the body pass tends to lose. This is the same rule it uses,
-    from the picture alone: the camera faces the user, so their left hand is the
-    one further right in the image.
+    is exactly what the body pass tends to lose. When ``mirrored_back_facing``
+    is provided for Astra/UVC's selfie-mirrored feed, front-facing puts ``Left``
+    at smaller ``u`` and back-facing puts ``Right`` at smaller ``u``.
     """
     if len(detected) != 2 or detected[0]["side"] != detected[1]["side"]:
         return False
     first, second = sorted(detected, key=_screen_x)
-    first["side"], second["side"] = "Right", "Left"
+    if mirrored_back_facing is False:
+        first["side"], second["side"] = "Left", "Right"
+    else:
+        first["side"], second["side"] = "Right", "Left"
     return True
 
 
-def assign_sides(detected: list[dict], body: BodyFeed | None) -> bool:
+def assign_sides(
+    detected: list[dict], body: BodyFeed | None, swapped: bool = False
+) -> bool:
     """Pair two detected hands with the body's two wrists, in place.
 
     Astra's +x is the camera's right and image x grows to the right, so the
@@ -527,6 +574,8 @@ def assign_sides(detected: list[dict], body: BodyFeed | None) -> bool:
         return False
     ordered = sorted(detected, key=_screen_x)
     first, second = ("Right", "Left") if left[0] > right[0] else ("Left", "Right")
+    if swapped:
+        first, second = second, first
     ordered[0]["side"], ordered[1]["side"] = first, second
     return True
 
@@ -866,6 +915,7 @@ class ArmSolver:
         self._palm_vel: dict[int, tuple[float, float]] = {}
         self._trust: dict[int, float] = {}
         self._drawn: dict[int, tuple[float, float]] = {}
+        self._arm_lengths: dict[int, tuple[float, float]] = {}
         self._stamp: float | None = None
         # Elbows this frame that the body tracker got wrong, so the preview can
         # say so: a picture that silently corrects the sensor is harder to trust
@@ -878,9 +928,63 @@ class ArmSolver:
         self._palm_vel.clear()
         self._trust.clear()
         self._drawn.clear()
+        self._arm_lengths.clear()
         self._stamp = None
 
-    def solve(self, points, measured, aims=None, centre_x=None, now=None):
+    def forward_reaches(self, body, hands, swapped: bool = False):
+        result = {}
+        if body is None or not body.body_id or not body.is_fresh():
+            return result
+        surfaces = {
+            hand["side"]: hand["wrist"]
+            for hand in hands
+            if hand.get("wristDepthMeasured")
+            and not hand.get("held")
+            and hand.get("wrist")
+            and hand.get("wristBodySession") == body.session
+            and hand.get("wristBodyId") == body.body_id
+        }
+        for side, (s, e, w, _) in zip(("Left", "Right"), ARMS, strict=True):
+            shoulder = body.joint(s, min_status=2)
+            elbow = body.joint(e, min_status=2)
+            wrist = body.joint(w, min_status=2)
+            if shoulder is None or not 200 < shoulder[2] < 8000:
+                continue
+            if elbow is not None:
+                if wrist is not None:
+                    a, b = math.dist(shoulder, elbow), math.dist(elbow, wrist)
+                    if 100 < a < 580 and 100 < b < 550:
+                        self._arm_lengths[w] = (a, b)
+                continue
+            anat_side = ("Right" if side == "Left" else "Left") if swapped else side
+            wrist = wrist if wrist is not None else surfaces.get(anat_side)
+            if wrist is None or not 200 < wrist[2] < 8000:
+                continue
+            a, b = self._arm_lengths.get(w, (280.0, 280.0))
+            reach = math.dist(shoulder, wrist)
+            depth = shoulder[2] - wrist[2]
+            if not (
+                0.85 * (a + b) <= reach <= 1.3 * (a + b)
+                and depth >= 0.75 * reach
+                and abs(wrist[1] - shoulder[1]) <= 0.35 * reach
+            ):
+                continue
+            inferred = body.joint(e)
+            if inferred is not None and abs(math.dist(inferred, wrist) - b) <= 0.2 * b:
+                continue
+            weight = a * wrist[2] / (b * shoulder[2] + a * wrist[2])
+            result[w] = (weight, depth)
+        return result
+
+    def solve(
+        self,
+        points,
+        measured,
+        aims=None,
+        centre_x=None,
+        now=None,
+        forward_reaches=None,
+    ):
         """Return the pixels to draw, and which of them are old rather than new.
 
         ``measured`` names the wrists the palm tracker measured this frame, so a
@@ -892,6 +996,7 @@ class ArmSolver:
         if not points:
             return {}, frozenset()
         aims = aims or {}
+        forward_reaches = forward_reaches or {}
         now = time.perf_counter() if now is None else float(now)
         dt = 0.0 if self._stamp is None else max(0.0, now - self._stamp)
         self._stamp = now
@@ -919,7 +1024,7 @@ class ArmSolver:
                             (wrist[1] - last[0][1]) / gap,
                         )
                 self._palm_wrist[wrist_id] = (wrist, now)
-            elif wrist is not None:
+            elif wrist is not None and wrist_id not in forward_reaches:
                 # The palm tracker lost this hand. Its wrist carried on at the
                 # speed it was measured at is the best guess for where the hand
                 # went - and the body model's wrist is compared against that
@@ -934,7 +1039,16 @@ class ArmSolver:
                         out[wrist_id] = wrist
                         aim = None
             elbow = elbow_raw
-            if upper is not None and wrist is not None:
+            if wrist is not None and wrist_id in forward_reaches:
+                weight, _ = forward_reaches[wrist_id]
+                elbow = (
+                    shoulder[0] + weight * (wrist[0] - shoulder[0]),
+                    shoulder[1] + weight * (wrist[1] - shoulder[1]),
+                )
+                self._solved[elbow_id] = (elbow, now)
+                self.placed.add(elbow_id)
+                held.add(elbow_id)
+            elif upper is not None and wrist is not None:
                 placed = _elbow_hang(shoulder, wrist, upper, centre_x)
                 if elbow_raw is None:
                     elbow = placed
@@ -1037,7 +1151,9 @@ def main() -> int:
     bridge = start_bridge(args) if args.start_bridge else None
     feed = None
     body = None
+    wrist_depth = None
     tracker = None
+    pose_tracker = None
     preview = None
     trace = None
     joints_trace = None
@@ -1045,6 +1161,14 @@ def main() -> int:
     try:
         feed = connect_uvc(args) if uses_uvc(args) else connect_feed(args.color_port)
         tracker = HandTracker(mirror_sides=args.mirror)
+        if args.pose_every > 0:
+            pose_tracker = body_orientation.BodyOrientationTracker(
+                model_path=args.pose_model, pose_every=args.pose_every
+            )
+            if pose_tracker.available:
+                print(f"360° 身体正反面与朝向追踪已启用（每 {args.pose_every} 帧更新）。")
+            else:
+                pose_tracker = None
         lift = hand3d.HandLift()
         if args.body_port > 0:
             try:
@@ -1054,6 +1178,13 @@ def main() -> int:
                     f"无法监听身体骨架 127.0.0.1:{args.body_port}（{error}），"
                     "左右手改用 MediaPipe 标签。"
                 )
+        if args.wrist_depth_port and isinstance(feed, UvcFeed) and body is not None:
+            from wrist_depth import WristDepthFeed, pose_rays
+
+            try:
+                wrist_depth = WristDepthFeed(args.wrist_depth_port)
+            except OSError as error:
+                print(f"手腕深度通道未启动（{error}），沿用身体关节深度。")
 
         sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         session = f"{Path(sys.executable).stat().st_size}-{int(time.time() * 1000)}"
@@ -1142,11 +1273,16 @@ def main() -> int:
             delta = max(1e-3, now - previous)
             previous = now
 
+            depth_frame = None
             if body is not None:
                 body.poll()
+                if wrist_depth is not None:
+                    depth_frame = wrist_depth.nearest(_stamp, body.session, body.body_id)
                 if body.switched:
                     # A new person is a new skeleton: pixels held from the last
-                    # one would draw a second arm next to the first.
+                    # one would draw a second arm next to the first. Keep
+                    # pose_tracker running because Astra often assigns a new
+                    # body_id to the same player mid-spin through 90 degrees.
                     joints_kept.reset()
                     arms.reset()
                     print(f"{prefix}骨架跟随的人体已切换为 id={body.body_id}")
@@ -1196,12 +1332,39 @@ def main() -> int:
                         f"{joint['x']:.1f},{joint['y']:.1f},{joint['z']:.1f}\n"
                     )
                 joints_trace.flush()
+            orientation = None
+            orientation_fresh = False
+            if pose_tracker is not None:
+                torso_uv = None
+                if body is not None and live_screens:
+                    grid_w, grid_h = body.screen_size()
+                    anchor_px = live_screens.get(1) or live_screens.get(8) or live_screens.get(9)
+                    if anchor_px is not None and grid_w > 0 and grid_h > 0:
+                        torso_uv = (
+                            min(1.0, max(0.0, anchor_px[0] / grid_w)),
+                            min(1.0, max(0.0, anchor_px[1] / grid_h)),
+                        )
+                orientation, orientation_fresh = pose_tracker.update(
+                    image, now, int((now - started) * 1000), body_torso_uv=torso_uv
+                )
+            astra_swapped = body_orientation.is_astra_side_swapped(body, orientation)
+            rays = None
+            if orientation_fresh and depth_frame is not None and _width * 3 == _height * 4:
+                rays = pose_rays(depth_frame, body, orientation, astra_swapped, _stamp)
+
             detected = tracker.process(image, int((now - started) * 1000))
-            if assign_sides(detected, body) and not paired:
+            pose_paired = body_orientation.pair_hands_with_pose(detected, orientation)
+            body_paired = not pose_paired and assign_sides(detected, body, swapped=astra_swapped)
+            if body_paired and not paired:
                 paired = True
                 print("左右手已按身体骨架的手腕位置配对，不再依赖 MediaPipe 标签。")
-            # No-op whenever the line above gave the two hands different sides.
-            split_shared_sides(detected)
+            # No-op whenever the lines above gave the two hands different sides.
+            split_shared_sides(
+                detected,
+                mirrored_back_facing=(
+                    bool(orientation.back_facing) if orientation is not None else False
+                ),
+            )
 
             entries = []
             seen = set()
@@ -1220,6 +1383,13 @@ def main() -> int:
                 smoother = left_smoother if side == "Left" else right_smoother
                 curls = smoother.apply(curl_module.compute_curls(hand["points"]), delta)
                 gesture = curl_module.classify(curls)
+                surface = None
+                astra_side = ("Right" if side == "Left" else "Left") if astra_swapped else side
+                if depth_frame is not None and abs(time.perf_counter() * 1000 - _stamp) <= 160:
+                    joint = 16 if astra_side == "Left" else 17
+                    surface = wrist_depth.measure(
+                        depth_frame, hand, astra_side, body, body_joint_status(body, joint), _stamp
+                    )
                 entry = protocol.hand_entry(
                     side,
                     hand["score"],
@@ -1228,11 +1398,29 @@ def main() -> int:
                     curls,
                     gesture,
                     basis=wire_axes(axes),
-                    wrist=wrist_millimetres(hand, body, side),
+                    wrist=surface
+                    if surface is not None
+                    else wrist_millimetres(hand, body, side, swapped=astra_swapped),
                 )
+                if surface is not None and "wrist" in entry:
+                    entry.update(
+                        wristDepthMeasured=True,
+                        wristBodyId=body.body_id,
+                        wristBodySession=body.session,
+                    )
                 entries.append(entry)
                 held[side] = (entry, now)
-                trace_hand(hands_trace, now, side, entry, hand["score"], lift.grip(side), 0, body)
+                trace_hand(
+                    hands_trace,
+                    now,
+                    side,
+                    entry,
+                    hand["score"],
+                    lift.grip(side),
+                    0,
+                    body,
+                    swapped=astra_swapped,
+                )
             # A refused frame used to drop that hand out of the packet, and the
             # receiver answers a missing hand by easing it back towards its bind
             # pose. Curling four fingers into a thumbs-up is enough to produce
@@ -1256,6 +1444,7 @@ def main() -> int:
                         lift.grip(side),
                         1,
                         body,
+                        swapped=astra_swapped,
                     )
             for side in ("Left", "Right"):
                 if side in seen:
@@ -1266,10 +1455,18 @@ def main() -> int:
                     (left_smoother if side == "Left" else right_smoother).reset()
                     lift.reset(side)
 
-            # Keep a steady heartbeat so Unity can fall back when hands leave the view.
-            if entries or now - last_send > 0.2:
+            # Keep a steady heartbeat and stream fresh 360-degree orientation
+            # even when both hands are hidden behind the player's back.
+            if entries or orientation_fresh or now - last_send > 0.2:
                 sink.sendto(
-                    protocol.encode(session, sequence, int(now * 1000), entries),
+                    protocol.encode(
+                        session,
+                        sequence,
+                        int(now * 1000),
+                        entries,
+                        orientation=orientation,
+                        pose_rays=rays,
+                    ),
                     (args.host, args.hand_port),
                 )
                 last_send = now
@@ -1320,12 +1517,14 @@ def main() -> int:
                             (left_shoulder[0] + right_shoulder[0]) * 0.5,
                             (left_shoulder[1] + right_shoulder[1]) * 0.5,
                         )
+                forward_reaches = arms.forward_reaches(body, entries, swapped=astra_swapped)
                 drawn_points, arm_solved = arms.solve(
                     drawn_points,
                     measured,
                     aims=palm_aims,
                     centre_x=None if neck is None else neck[0],
                     now=now,
+                    forward_reaches=forward_reaches,
                 )
                 held_joints = frozenset(held_joints) | arm_solved
                 if drawn_points:
@@ -1354,19 +1553,51 @@ def main() -> int:
                         2,
                     )
                 rate = counted / max(1e-3, now - started)
+                facing_tag = (
+                    f"  yaw={orientation.chest_yaw:+.0f}"
+                    f"({'BACK' if orientation.back_facing else 'FRONT'})"
+                    if orientation is not None
+                    else ""
+                )
                 preview.putText(
                     frame,
                     f"{rate:.1f} fps  hands={len(entries)}  body={len(body_screens)}"
                     f" sure={len(sure_screens)}"
                     f"  id={body.body_id if body is not None else 0}"
                     f"  people={body.tracked_count if body is not None else 0}"
-                    f"  arm={len(arms.placed)}",
+                    f"  arm={len(arms.placed)}{facing_tag}",
                     (8, 24),
                     preview.FONT_HERSHEY_SIMPLEX,
-                    0.7,
+                    0.65,
                     (0, 255, 255),
                     2,
                 )
+                if wrist_depth is not None:
+                    depth_line = wrist_depth_line(entries, body, swapped=astra_swapped)
+                    if depth_line:
+                        preview.putText(
+                            frame,
+                            depth_line,
+                            (8, 46),
+                            preview.FONT_HERSHEY_SIMPLEX,
+                            0.55,
+                            (255, 255, 255),
+                            2,
+                        )
+                if forward_reaches:
+                    reaches = "  ".join(
+                        f"{'L' if w == 16 else 'R'} forward {dz / 10:.0f} cm"
+                        for w, (_, dz) in forward_reaches.items()
+                    )
+                    preview.putText(
+                        frame,
+                        reaches + " (elbow estimated)",
+                        (8, 68),
+                        preview.FONT_HERSHEY_SIMPLEX,
+                        0.55,
+                        (255, 255, 255),
+                        2,
+                    )
                 # An empty body list is not a rendering fault: either the body
                 # channel never started, or the sensor cannot see a person.
                 # Saying which one on the image stops "the skeleton vanished"
@@ -1431,6 +1662,10 @@ def main() -> int:
             preview.close()
         if tracker is not None:
             tracker.close()
+        if pose_tracker is not None:
+            pose_tracker.close()
+        if wrist_depth is not None:
+            wrist_depth.close()
         if body is not None:
             body.close()
         if feed is not None:

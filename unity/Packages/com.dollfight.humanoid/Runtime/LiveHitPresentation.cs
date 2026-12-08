@@ -9,6 +9,8 @@ namespace DollFight
     {
         const int BoneCount = 19;
         const float RecoilSeconds = .25f, CatchUpSeconds = .10f;
+        // At most 60 samples/sec for the longest KO shot (0.78 s), plus its first sample.
+        const int KnockoutSamples = 48;
         static readonly Color Pink = new Color(1, .14f, .64f), Ice = new Color(.23f, .86f, 1);
         static readonly Color Amber = new Color(1, .58f, .08f), Gold = new Color(1, .94f, .26f);
         static readonly int Tint = Shader.PropertyToID("_Color");
@@ -23,6 +25,10 @@ namespace DollFight
 
         readonly Pose[] sensorLocal = new Pose[BoneCount];
         readonly Pose[] frozen = new Pose[BoneCount], current = new Pose[BoneCount];
+        readonly Pose[] knockoutPoses = new Pose[KnockoutSamples * BoneCount];
+        readonly double[] knockoutTimes = new double[KnockoutSamples];
+        int knockoutSamples;
+        double knockoutStart = double.NegativeInfinity;
         readonly Impulse[] impulses = new Impulse[BoneCount];
         readonly Vector3[] ringPoints = new Vector3[Circle.Length];
         readonly TrailRenderer[] trails = new TrailRenderer[2];
@@ -30,6 +36,7 @@ namespace DollFight
         Func<double> clock = () => Time.realtimeSinceStartupAsDouble;
         Transform[] bones;
         Shader lineShader;
+        Color ultimateColor;
         int slot;
         bool poseApplied, wasUltimateReady;
         double recoilEnd, freezeEnd = double.NegativeInfinity, driveStart = double.NegativeInfinity;
@@ -39,7 +46,7 @@ namespace DollFight
         Material material;
         MaterialPropertyBlock properties;
 
-        public void Initialize(HumanoidReplay actor, int slot, Shader lineShader)
+        public void Initialize(HumanoidReplay actor, int slot, Shader lineShader, Color? ultimateColor = null)
         {
             if (actor == null || actor.Bones == null || actor.Bones.Length != BoneCount)
                 throw new ArgumentException("Live hit presentation needs the evaluated 19-bone rig.", nameof(actor));
@@ -48,6 +55,7 @@ namespace DollFight
             bones = actor.Bones;
             this.slot = slot;
             this.lineShader = lineShader;
+            this.ultimateColor = ultimateColor ?? Gold;
         }
 
         /// <summary>Call before reading or retargeting the next sensor pose.</summary>
@@ -65,7 +73,7 @@ namespace DollFight
         public void Impact(string outcome, string zone, int side, Vector3 hitDirection, bool heavy, bool ko)
         {
             if (bones == null) return;
-            bool displacedArm = outcome == "parry" || outcome == "guard_break";
+            bool displacedArm = outcome == "parry" || outcome == "guard_break" || outcome == "clash" || outcome == "deflect";
             double now = clock();
             if (ko || displacedArm || heavy && outcome == "hit")
                 pendingFreeze = Mathf.Max(pendingFreeze, ko ? .18f : outcome == "parry" ? .055f : .065f);
@@ -77,7 +85,8 @@ namespace DollFight
                     int upper = hand == 0 ? 5 : 8;
                     Vector3 outward = (bones[upper].position - bones[hand == 0 ? 8 : 5].position).normalized;
                     Vector3 arm = bones[upper + 2].position - bones[upper].position;
-                    Vector3 axis = Vector3.Cross(arm, outward + hitDirection.normalized * .35f + Vector3.up * .15f);
+                    Vector3 recoil = outcome == "deflect" ? hitDirection : outward + hitDirection.normalized * .35f + Vector3.up * .15f;
+                    Vector3 axis = Vector3.Cross(arm, recoil);
                     ImpulseAt(upper, axis, 17, now);
                     ImpulseAt(upper + 1, axis, 8, now);
                 }
@@ -90,6 +99,13 @@ namespace DollFight
                 float degrees = heavy || ko ? 28 : 18;
                 ImpulseAt(3, tiltAxis, degrees * .55f, now);
                 ImpulseAt(4, tiltAxis, degrees * .45f, now);
+            }
+            else if (zone == "leg")
+            {
+                // Tip the pelvis and buckle the struck thigh back along the sweep.
+                float degrees = heavy || ko ? 24 : 16;
+                ImpulseAt(0, tiltAxis, degrees * .30f, now);
+                if (side == 0 || side == 1) ImpulseAt(side == 0 ? 11 : 15, -tiltAxis, degrees, now);
             }
             else if (zone == "torso" || zone == "body" || outcome == "guard_break")
             {
@@ -107,19 +123,24 @@ namespace DollFight
         }
 
         /// <summary>Call after both fighters have been sampled and all contacts resolved.</summary>
-        public void Present(bool chargeLeft, bool chargeRight, bool palmStartup, bool counterBuff, bool ultimateReady)
+        public void Present(bool chargeLeft, bool chargeRight, bool palmStartup, bool counterBuff, bool ultimateReady,
+            float knockoutSeconds = 0)
         {
             if (bones == null) return;
             double now = clock();
-            if (now < recoilEnd || pendingFreeze > 0 || now < freezeEnd + CatchUpSeconds)
+            if (knockoutSeconds <= 0) knockoutStart = double.NegativeInfinity;
+            else if (double.IsNegativeInfinity(knockoutStart)) { knockoutStart = now; knockoutSamples = 0; }
+            bool slowing = now - knockoutStart < knockoutSeconds;
+            if (slowing || now < recoilEnd || pendingFreeze > 0 || now < freezeEnd + CatchUpSeconds)
             {
                 for (int i = 0; i < BoneCount; i++)
                     sensorLocal[i] = new Pose(bones[i].localPosition, bones[i].localRotation);
                 poseApplied = true;
+                double poseTime = slowing ? SampleKnockoutPose(now, knockoutSeconds) : now;
                 for (int i = 0; i < BoneCount; i++)
                 {
                     Impulse impulse = impulses[i];
-                    float age = (float)(now - impulse.start);
+                    float age = (float)(poseTime - impulse.start);
                     if (impulse.angle == 0 || age < 0 || age >= RecoilSeconds) continue;
                     // Homogeneous underdamped spring, released at full deflection with zero velocity.
                     const float decay = 22f, frequency = 24f;
@@ -135,8 +156,7 @@ namespace DollFight
                 }
                 if (now < freezeEnd + CatchUpSeconds)
                 {
-                    // Read all world targets before writing their parents. The target during
-                    // catch-up is always this frame's newest sensor pose, even after a dropped frame.
+                    // Read all displayed world targets before writing their parents.
                     CaptureWorld(current);
                     float t = Mathf.SmoothStep(0, 1, Mathf.Clamp01((float)(now - freezeEnd) / CatchUpSeconds));
                     for (int i = 0; i < BoneCount; i++)
@@ -145,6 +165,34 @@ namespace DollFight
                 }
             }
             HandCues(chargeLeft, chargeRight, palmStartup, counterBuff, ultimateReady, now);
+        }
+
+        double SampleKnockoutPose(double now, float duration)
+        {
+            if (knockoutSamples == 0 || (knockoutSamples < KnockoutSamples &&
+                now - knockoutTimes[knockoutSamples - 1] >= 1.0 / 60))
+            {
+                knockoutTimes[knockoutSamples] = now;
+                Array.Copy(sensorLocal, 0, knockoutPoses, knockoutSamples * BoneCount, BoneCount);
+                knockoutSamples++;
+            }
+
+            float elapsed = (float)(now - knockoutStart);
+            float catchUp = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(duration * .65f, duration, elapsed));
+            double sampleTime = knockoutStart + elapsed * Mathf.Lerp(DuelCameraDirector.KnockoutRate, 1, catchUp);
+            int left = 0;
+            while (left + 1 < knockoutSamples && knockoutTimes[left + 1] <= sampleTime) left++;
+            // Between stored samples, the live sensor pose is the newest interpolation endpoint.
+            int right = left + 1;
+            double endTime = right < knockoutSamples ? knockoutTimes[right] : now;
+            float t = endTime > knockoutTimes[left] ? (float)((sampleTime - knockoutTimes[left]) / (endTime - knockoutTimes[left])) : 0;
+            for (int i = 0; i < BoneCount; i++)
+            {
+                Pose a = knockoutPoses[left * BoneCount + i];
+                Pose b = right < knockoutSamples ? knockoutPoses[right * BoneCount + i] : sensorLocal[i];
+                bones[i].SetLocalPositionAndRotation(Vector3.Lerp(a.position, b.position, t), Quaternion.Slerp(a.rotation, b.rotation, t));
+            }
+            return sampleTime;
         }
 
         void CaptureWorld(Pose[] destination)
@@ -176,13 +224,14 @@ namespace DollFight
                 var trail = trails[i];
                 trail.transform.position = wrist;
                 bool trailOn = charged || drive;
+                if (trailOn) SetTint(trail, drive ? ultimateColor : player);
                 if (trailOn && !trail.emitting) trail.Clear();
                 trail.emitting = trailOn;
                 var ring = hands[i];
                 ring.enabled = charged || counter || drive;
                 if (ring.enabled)
                 {
-                    SetTint(ring, Color.Lerp(counter ? Gold : player, Color.white, pulse * .32f));
+                    SetTint(ring, Color.Lerp(counter ? Gold : drive ? ultimateColor : player, Color.white, pulse * .32f));
                     SetRing(ring, wrist, across, Vector3.up, .055f + .018f * pulse);
                 }
             }
@@ -193,6 +242,7 @@ namespace DollFight
             driveRing.enabled = wave >= 0 && wave < 1;
             if (driveRing.enabled)
             {
+                SetTint(driveRing, ultimateColor);
                 driveRing.widthMultiplier = (1 - wave) * .035f;
                 SetRing(driveRing, bones[0].position, side, forward, Mathf.Lerp(.14f, .95f, wave));
             }
@@ -272,6 +322,7 @@ namespace DollFight
         {
             RestorePose();
             Array.Clear(impulses, 0, impulses.Length);
+            knockoutStart = double.NegativeInfinity;
             pendingFreeze = 0; wasUltimateReady = false;
             recoilEnd = freezeEnd = driveStart = double.NegativeInfinity;
             if (effects == null) return;

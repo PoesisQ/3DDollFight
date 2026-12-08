@@ -23,6 +23,8 @@
 
 新增角色时，准备有效 Humanoid、19 个映射关节与 T-pose 的 Prefab，或使用兼容的 VRM，然后向目录增加配置。`firstPersonShoulderOffset` 只影响自身视窗，x/y 分别为肩部向后/向下的米制偏移；当前只有 CHALLENGER 的大肩甲使用此修正。布料配置可选，不能把旧角色的裙子控制网格套在新模型上。
 
+实时奥义读取角色条目的 `ultimate`。其中 `style` 可选 `Ember`、`Stone`、`Gale`、`Frost`，`displayName` 是选角和对战中显示的名称，`color` 和 `highlight` 是特效主色和高光色。沿用旧格式的自定义角色默认使用「焰环」。
+
 每个 VRM 使用 UniVRM 提供的 `Vrm10FastSpringboneRuntimeStandalone`，由当前角色逐帧更新并随角色销毁，避免共享弹簧骨服务跨场景延迟移除时留下原生备份数组。场景测试同时检查旧 VRM 对象已销毁，没有残留实例。
 
 ## 新模型导入

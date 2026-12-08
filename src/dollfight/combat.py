@@ -71,9 +71,29 @@ class Strike:
     closest_gap: float = 99.0
     last_tip: np.ndarray = field(default_factory=lambda: np.zeros(3))
 
+    @property
+    def is_punch(self):
+        return self.spec["joint"] in (7, 10)
+
+
+@dataclass
+class FighterMatchStats:
+    max_combo: int = 0
+    parries: int = 0
+    perfect_dodges: int = 0
+    headshots: int = 0
+    guard_breaks: int = 0
+    total_damage: int = 0
+    damage_taken: int = 0
+    punch_attempts: int = 0
+    punch_hits: int = 0
+
 
 class CombatResolver:
-    def __init__(self):
+    def __init__(self, *, match_stats=None):
+        self.match_stats = (
+            match_stats if match_stats is not None else [FighterMatchStats(), FighterMatchStats()]
+        )
         self.health = [100, 100]
         self.guard_energy = [100.0, 100.0]
         self.recovery_until = [0.0, 0.0]
@@ -105,6 +125,7 @@ class CombatResolver:
             self.guard_energy[other] = max(0, self.guard_energy[other] - cost)
             self.recovery_until[p] = max(self.recovery_until[p], time_s + 0.12)
         if outcome == "parry":
+            self.match_stats[other].parries += 1
             self.parry_used[other] = defense["parry_id"]
             self.last_parry_time[other] = time_s
             self.recovery_until[p] = max(self.recovery_until[p], time_s + 0.4)
@@ -115,7 +136,14 @@ class CombatResolver:
             elif window and window[1] <= time_s < window[2]:
                 punish = "后摇惩罚"
             damage = hit_damage(strike.spec, zone, bool(punish))
-            self.health[other] = max(0, self.health[other] - damage)
+            actual_damage = min(self.health[other], damage)
+            self.health[other] -= actual_damage
+            stats = self.match_stats[p]
+            stats.total_damage += actual_damage
+            self.match_stats[other].damage_taken += actual_damage
+            stats.punch_hits += int(strike.is_punch)
+            stats.headshots += int(zone == "头部")
+            stats.guard_breaks += int(outcome == "guard_break")
             self.chains[p] = self.chains[p] + 1 if time_s - self.last_hit_time[p] < 1.1 else 1
             self.last_hit_time[p] = time_s
             self.chains[other] = 0
@@ -123,6 +151,8 @@ class CombatResolver:
             counter = time_s - self.last_parry_time[p] < 1.3
         else:
             self.chains[p] = 0
+            if outcome == "evaded":
+                self.match_stats[other].perfect_dodges += 1
         label = OUTCOMES[outcome]
         if zone and damage:
             label += " · " + zone
@@ -296,6 +326,8 @@ class CombatResolver:
                     self.finish(strike, "recovery", time_s, points[p, spec["joint"]])
                 else:
                     self.strikes.append(strike)
+                    if strike.is_punch:
+                        self.match_stats[p].punch_attempts += 1
                     active_at = time_s + spec["startup"]
                     active_end = active_at + spec["duration"]
                     self.busy_until[p] = active_end + spec["recovery"]
@@ -359,6 +391,8 @@ class CombatResolver:
                         chains_before[p] + 1 if contact_time - last_hits_before[p] < 1.1 else 1
                     )
                     self.chains[p] = event["combo_count"]
+                    stats = self.match_stats[p]
+                    stats.max_combo = max(stats.max_combo, event["combo_count"])
                     interrupted.add(1 - p)
                 elif outcome == "parry":
                     interrupted.add(strike.player)

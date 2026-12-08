@@ -35,7 +35,10 @@ namespace DollFight
         readonly LiveArena arena = new LiveArena();
         DollFightDemo demo;
         LiveCombat combat;
+        LivePalmEffects palmEffects;
         bool suspended;
+
+        public DuelMatchStats LiveMatchStats(int player) => combat?.Fighters[player].MatchStats;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetOptions() { party = false; ringOut = true; }
@@ -72,12 +75,15 @@ namespace DollFight
 
         public void Initialize()
         {
+            arena.WallSplatted -= OnWallSplat;
+            arena.WallSplatted += OnWallSplat;
+            palmEffects = new LivePalmEffects(transform);
             ultimateStage = new DuelUltimateStage(demo.transform);
             for (int i = 0; i < 2; i++)
             {
                 var actor = demo.Actors[i];
                 reactions[i] = actor.gameObject.AddComponent<LiveHitPresentation>();
-                reactions[i].Initialize(actor, i, demo.lineShader);
+                reactions[i].Initialize(actor, i, demo.lineShader, demo.SelectedCharacter(i).ultimate.color);
             }
             Restart();
         }
@@ -104,7 +110,7 @@ namespace DollFight
         {
             if (!demo.Ready) return;
             ReleaseSkill();
-            combat = new LiveCombat(demo.SelectedCharacter(0).combatProfile, demo.SelectedCharacter(1).combatProfile);
+            combat = new LiveCombat(demo.SelectedCharacter(0).combatProfile, demo.SelectedCharacter(1).combatProfile) { Cover = arena.Cover };
             Rounds.Restart(Party);
             Paused = false;
             ResetRound();
@@ -113,6 +119,7 @@ namespace DollFight
 
         void ResetRound()
         {
+            palmEffects?.Hide();
             arena.Reset(RoundOpeningGap);
             combat.ResetRound(Rounds.Elapsed, Party);
             Rounds.Frame.distance = arena.Gap;
@@ -145,6 +152,7 @@ namespace DollFight
         {
             if (suspended || combat == null) return;
             combat.ResetTracking();
+            palmEffects?.Hide();
             lastSkillSample = float.NaN; // Never sweep through motion that occurred while the match was stopped.
             for (int i = 0; i < 2; i++) inputs[i]?.ResetSamples();
             suspended = true;
@@ -159,7 +167,7 @@ namespace DollFight
                 Suspend();
                 return;
             }
-            if (demo.SelectionOpen)
+            if (demo.SelectionOpen || demo.IntroLocked)
             {
                 ultimateStage.SyncAudio(false, demo.Feedback);
                 Suspend();
@@ -212,6 +220,8 @@ namespace DollFight
                 combat.WriteGeometry(frame, poses[0], poses[1], !frame.upperBody,
                     skillAnimation.IsContactWindow(Rounds.Elapsed));
             frame.distance = arena.Gap;
+            float knockoutSeconds = frame.roundState == "finished" && frame.IsRoundKnockout
+                ? (Rounds.Finished ? DuelCameraDirector.MatchKnockoutSeconds : DuelCameraDirector.RoundKnockoutSeconds) : 0;
             for (int i = 0; i < 2; i++)
             {
                 var g = inputs[i]?.Gestures;
@@ -221,8 +231,9 @@ namespace DollFight
                 reactions[i].Present(active && g?.Chambering(0) == true, active && g?.Chambering(1) == true,
                     active && g?.PalmStartup == true, Rounds.Fighting && fighter.buffUntil > Rounds.Elapsed,
                     active && fighter.power == LiveCombat.FullPower && !fighter.ultimateUsed &&
-                    fighter.ultimateReadyAt <= Rounds.Elapsed);
+                    fighter.ultimateReadyAt <= Rounds.Elapsed, knockoutSeconds);
             }
+            DrawPalms(tracking && !Paused && Rounds.Fighting && !Cinematic);
             demo.PresentLiveFrame();
             for (int i = 0; i < 2; i++) inputs[i]?.UpdateCombatView();
         }
@@ -277,13 +288,25 @@ namespace DollFight
             if (input == null) return; // A single camera supplies P1 and a standing target.
             if (preserveInput) return;
             System.Array.Copy(input.SensorPose.visible, pose.visible, pose.visible.Length);
+            // Forward punches often occlude the elbow while shoulder and wrist remain tracked;
+            // AstraBodyRetarget solves the rig's elbow via IK, so keep the forearm axis visible.
+            pose.visible[6] |= pose.visible[5] && pose.visible[7];
+            pose.visible[9] |= pose.visible[8] && pose.visible[10];
             pose.visible[14] = pose.visible[13];
             pose.visible[18] = pose.visible[17];
             var g = input.Gestures;
             float window = .25f + demo.SelectedCharacter(i).combatProfile.parryBonus;
             pose.guardMask = (g.Guard(0) ? 1 : 0) | (g.Guard(1) ? 2 : 0);
             pose.parryMask = (g.Parry(0, now, window) ? 1 : 0) | (g.Parry(1, now, window) ? 2 : 0);
-            pose.windingUp = g.WindingUp || g.PalmStartup || (!Rounds.Frame.upperBody && g.KickStartup);
+            var sensor = input.SensorPose;
+            for (int side = 0; side < 2; side++)
+            {
+                bool valid = sensor.HasPalm(side, now);
+                pose.palmCenter[side] = pose.bones[7 + 3 * side] + (valid ? sensor.stationRotation * sensor.palmOffset[side] : Vector3.zero);
+                pose.shieldNormal[side] = valid && g.Guard(side) && skillAnimation.Attacker != i
+                    ? sensor.stationRotation * sensor.palmNormal[side] : Vector3.zero;
+            }
+            pose.windingUp = g.WindingUp || g.PalmStartup || g.OrbRadius > 0 || (!Rounds.Frame.upperBody && g.KickStartup);
             pose.windupMask = g.WindupMask & (Rounds.Frame.upperBody ? 3 : 15);
             pose.crouching = g.Crouching;
             pose.dodging = g.Dodging;
@@ -296,6 +319,7 @@ namespace DollFight
                 SingleCamera ? "单摄练习 · P2 固定靶" : "";
             float step = Rounds.FightStep(dt);
             float cutoff = now - (dt - step);
+            float end = Rounds.Elapsed + step;
             for (int i = 0; i < 2; i++)
             {
                 var input = inputs[i];
@@ -310,7 +334,8 @@ namespace DollFight
                     {
                         var strike = g.Strikes[j];
                         if (frame.upperBody && strike.move == LiveMove.Kick) continue;
-                        combat.Submit(i, strike.move, strike.side, strike.knee, strike.forceGlancing);
+                        combat.Submit(i, strike.move, strike.side, strike.knee, strike.forceGlancing,
+                            releaseTime: end - (cutoff - input.SampleTime));
                         striking = true;
                     }
                 arena.SetStep(i, input.StationStep, demo.SelectedCharacter(i).combatProfile.stepMultiplier,
@@ -320,11 +345,18 @@ namespace DollFight
             float fraction = dt > step ? step / dt : 1;
             for (int i = 0; i < 2; i++)
                 SetHorizontal(i);
-            float end = Rounds.Elapsed + step;
             int skillAttacker = skillAnimation.Attacker;
             if (skillAttacker >= 0) skillAnimation.PoseLunge(demo.Actors[1 - skillAttacker], end);
             for (int i = 0; i < 2; i++)
                 Capture(i, cutoff, fraction, fresh[i] && inputs[i].SampleTime > cutoff);
+            for (int i = 0; i < 2; i++)
+            {
+                var input = inputs[i];
+                if (!fresh[i] || input.SampleTime > cutoff || input.Gestures.ReleasedOrbRadius <= 0 ||
+                    !input.SensorPose.HasPalm(0, cutoff) || !input.SensorPose.HasPalm(1, cutoff)) continue;
+                combat.SubmitWave(i, (poses[i].palmCenter[0] + poses[i].palmCenter[1]) * .5f,
+                    input.SensorPose.stationRotation * Vector3.forward, input.Gestures.ReleasedOrbRadius, end);
+            }
             bool deadline = !(Party && frame.overtime) && step >= frame.roundRemaining;
             bool suddenDeath = frame.overtime && !Party;
             combat.Step(end, poses[0], poses[1], !frame.upperBody, suddenDeath ? 2f : 1f, frame.round, suddenDeath);
@@ -370,22 +402,83 @@ namespace DollFight
             }
         }
 
+        void DrawPalms(bool fighting)
+        {
+            if (palmEffects == null) return;
+            palmEffects.BeginFrame();
+            if (fighting)
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    if (inputs[i] == null || combat.Fighters[i].Weakened(Rounds.Elapsed) || skillAnimation.Attacker == i) continue;
+                    var pose = poses[i];
+                    for (int side = 0; side < 2; side++)
+                        if (pose.shieldNormal[side] != Vector3.zero)
+                            palmEffects.Show(i, pose.ShieldCenter(side), LiveCombatGeometry.ShieldRadius, pose.shieldNormal[side], true);
+                    float radius = inputs[i].Gestures.OrbRadius;
+                    if (radius > 0)
+                        palmEffects.Show(i, (pose.palmCenter[0] + pose.palmCenter[1]) * .5f, radius, Vector3.zero, true);
+                }
+                foreach (var wave in combat.Waves)
+                    if (wave.launched) palmEffects.Show(wave.Owner, wave.Position, wave.Radius, Vector3.zero, false);
+            }
+            palmEffects.EndFrame();
+        }
+
+        public void SetCover(LiveStageCover cover)
+        {
+            arena.Cover = cover;
+            if (combat != null) combat.Cover = cover;
+        }
+
+        void OnWallSplat(int victim, RaycastHit wall)
+        {
+            float time = Rounds.Elapsed;
+            combat.Stagger(victim, time, .55f);
+            inputs[victim]?.Gestures.InterruptWindup();
+            reactions[victim].Impact("hit", "torso", -1, wall.normal, true, false);
+            demo.Feedback.EmitLive(new DuelContact {
+                action = "wall_splat", outcome = "hit", label = "壁咚弹墙", attacker = 1 - victim, defender = victim,
+                time = time, round = Rounds.Frame.round, position = HumanoidReplay.StageToUnity(wall.point)
+            });
+        }
+
         void Dispatch(LiveCombatEvent result, float now)
         {
             var c = result.contact;
             demo.Feedback.EmitLive(c);
             Rounds.Frame.lastContact = c.outcome;
             Rounds.Frame.lastContactTime = c.time;
-            if (result.knockPlayer >= 0) arena.PushBack(result.knockPlayer, result.knockDistance);
+            if (c.outcome == "clash")
+            {
+                for (int player = 0; player < 2; player++)
+                {
+                    int hand = player == c.attacker ? result.attackSide : result.clashSide;
+                    arena.PushBack(player, result.knockDistance);
+                    inputs[player]?.Gestures.EndStrike(hand, now);
+                    Vector3 away = poses[player].bones[0] - poses[1 - player].bones[0];
+                    reactions[player].Impact(c.outcome, result.zone, hand, away.normalized, false, false);
+                }
+                return;
+            }
+            if (result.knockPlayer >= 0)
+                arena.PushBack(result.knockPlayer, result.knockDistance, result.effectiveHit &&
+                    (result.move == LiveMove.Kick || result.move == LiveMove.Heavy || c.outcome == "guard_break"));
             if (result.interrupted) inputs[c.defender]?.Gestures.InterruptWindup();
-            if (c.outcome == "perfect_dodge") return;
+            if (c.outcome == "perfect_dodge" || c.outcome == "reflect") return;
+            if (c.outcome == "deflect")
+            {
+                inputs[c.attacker]?.Gestures.EndStrike(result.attackSide, now);
+                reactions[c.attacker].Impact("deflect", "shield", result.attackSide, result.slide, true, false);
+                return;
+            }
             var g = inputs[c.attacker]?.Gestures;
             if (result.sourceMove == LiveMove.PalmPush) { g?.EndStrike(0, now); g?.EndStrike(1, now); }
             else if (result.sourceMove != LiveMove.Kick && result.attackSide >= 0) g?.EndStrike(result.attackSide, now);
             int victim = c.outcome == "parry" ? c.attacker : c.defender;
             Vector3 direction = poses[victim].bones[0] - poses[1 - victim].bones[0];
-            reactions[victim].Impact(c.outcome, result.zone, c.outcome == "parry" ? result.attackSide : result.guardSide,
-                direction.normalized, result.move == LiveMove.Heavy, result.knockout);
+            int side = c.outcome == "parry" ? result.attackSide : result.zone == "leg" ? result.legSide : result.guardSide;
+            reactions[victim].Impact(c.outcome, result.zone, side, direction.normalized, result.move == LiveMove.Heavy, result.knockout);
         }
     }
 }

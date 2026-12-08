@@ -97,6 +97,25 @@ namespace DollFight.Tests
         }
 
         [Test]
+        public void ClashEmitsOneImpactForBothHudRailsAndKeepsTheLiveClockRunning()
+        {
+            var clash = Contact("fists", .02f, 0, "clash");
+            clash.action = "clash";
+            clash.damage = 0;
+            int impacts = 0;
+            DuelImpact impact = default;
+            feedback.Impacted += item => { impacts++; impact = item; };
+            feedback.TickLive(true);
+            feedback.EmitLive(clash);
+            Assert.That(impacts, Is.EqualTo(1));
+            Assert.That(impact.kind, Is.EqualTo(DuelImpactKind.Clash));
+            Assert.That(PulseCount, Is.EqualTo(1));
+            Assert.AreSame(clash, feedback.LiveContact(0, out _));
+            Assert.AreSame(clash, feedback.LiveContact(1, out _));
+            Assert.AreEqual(.03f, feedback.PlaybackDelta(.03f));
+        }
+
+        [Test]
         public void HitstopUsesRealTimeAndPreservesTheUnfrozenPartOfALongFrame()
         {
             float originalTimeScale = Time.timeScale;

@@ -15,6 +15,7 @@ namespace AstraUnity
     /// Mirrors AstraSkeletonReceiver's single-slot, main-thread-parsing model so
     /// no Unity API is touched from the socket thread.
     /// </summary>
+    [DefaultExecutionOrder(-110)]
     public sealed class AstraHandReceiver : MonoBehaviour
     {
         public string listenAddress = "127.0.0.1";
@@ -22,6 +23,11 @@ namespace AstraUnity
         [Min(0.1f)] public float timeoutSeconds = 0.6f;
 
         public HandFrame LatestFrame { get; private set; }
+        PoseRayFrame latestRays;
+        long rayArrivalTicks;
+        public PoseRayFrame RecentPoseRays =>
+            LatestFrame != null && (Stopwatch.GetTimestamp() - rayArrivalTicks) / (double)Stopwatch.Frequency <= .1
+                ? latestRays : null;
         public long AcceptedFrames { get; private set; }
         public string LastError { get; private set; }
         public bool IsReceiving { get { return LatestFrame != null && AgeSeconds <= timeoutSeconds; } }
@@ -164,6 +170,17 @@ namespace AstraUnity
                 if (frame == null || !frame.IsValid()) return;
                 if (LatestFrame != null && IsReceiving &&
                     (frame.session != LatestFrame.session || frame.sequence <= LatestFrame.sequence)) return;
+                foreach (var hand in frame.hands)
+                {
+                    hand.receivedTicks = message.ticks;
+                    hand.handSession = frame.session;
+                }
+                if (LatestFrame == null || frame.session != LatestFrame.session) latestRays = null;
+                if (frame.poseRays != null && frame.poseRays.IsValid())
+                {
+                    latestRays = frame.poseRays;
+                    rayArrivalTicks = message.ticks;
+                }
                 LatestFrame = frame; lastAcceptedTicks = message.ticks; ++AcceptedFrames; LastError = null;
             }
             catch (ArgumentException) { return; }

@@ -145,6 +145,21 @@ def astra_uvc_indices() -> list[int]:
     return wanted
 
 
+def open_uvc_capture(index: int, width: int, height: int, fps: int):
+    import cv2
+
+    capture = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+    if capture.isOpened():
+        capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+        capture.set(cv2.CAP_PROP_FPS, fps)
+        # DirectShow renegotiates the format when the size or frame rate changes.
+        # Select MJPG last so two Astra streams do not revert to raw YUY2.
+        capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    return capture
+
+
 class UvcFeed:
     """Colour frames read straight from the camera's UVC interface (MJPG).
 
@@ -184,17 +199,12 @@ class UvcFeed:
     def connect(self) -> None:
         import cv2
 
-        capture = cv2.VideoCapture(self.index, cv2.CAP_DSHOW)
+        capture = open_uvc_capture(self.index, self.width, self.height, self.fps)
         if not capture.isOpened():
             capture.release()
             raise ColorFeedError(
                 f"打不开 UVC 摄像头 {self.index}：确认没有别的程序（预览、Unity）占着它"
             )
-        capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
-        capture.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-        capture.set(cv2.CAP_PROP_FPS, self.fps)
-        capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         self.capture = capture
         self._cv2 = cv2
         self._running = True
@@ -221,14 +231,7 @@ class UvcFeed:
         time.sleep(0.35)
         if not self._running:
             return
-        capture = self._cv2.VideoCapture(self.index, self._cv2.CAP_DSHOW)
-        if capture.isOpened():
-            capture.set(self._cv2.CAP_PROP_FOURCC, self._cv2.VideoWriter_fourcc(*"MJPG"))
-            capture.set(self._cv2.CAP_PROP_FRAME_WIDTH, self.width)
-            capture.set(self._cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-            capture.set(self._cv2.CAP_PROP_FPS, self.fps)
-            capture.set(self._cv2.CAP_PROP_BUFFERSIZE, 1)
-        self.capture = capture
+        self.capture = open_uvc_capture(self.index, self.width, self.height, self.fps)
         self.reopens += 1
         self._last_ok = time.perf_counter()
 
@@ -269,7 +272,7 @@ class UvcFeed:
             with self._changed:
                 self._frame = image
                 self.frames += 1
-                self._stamp = time.perf_counter()
+                self._stamp = self._last_ok
                 self._changed.notify_all()
 
     def read_latest(self, timeout: float = 8.0):
@@ -284,10 +287,10 @@ class UvcFeed:
                         f"已重开 {self.reopens} 次）"
                     )
                 self._changed.wait(remaining)
-            image = self._frame
-            self._seen = self.frames
+            image, index, stamp = self._frame, self.frames, self._stamp
+            self._seen = index
         height, width = image.shape[:2]
-        return width, height, self.frames, int(self._stamp * 1000), image
+        return width, height, index, int(stamp * 1000), image
 
     def close(self) -> None:
         self._running = False

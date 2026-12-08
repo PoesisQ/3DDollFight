@@ -67,6 +67,8 @@ namespace DollFight.Editor
             PlayerSettings.fullScreenMode = FullScreenMode.Windowed;
             PlayerSettings.runInBackground = true;
             PlayerSettings.resizableWindow = true;
+            PlayerSettings.meshDeformation = MeshDeformation.GPUBatched;
+            PlayerSettings.graphicsJobs = true;
             PlayerSettings.SetScriptingBackend(UnityEditor.Build.NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
             AssetDatabase.SaveAssets();
             AssetDatabase.Refresh();
@@ -84,6 +86,8 @@ namespace DollFight.Editor
             EditorBuildSettings.scenes = Array.ConvertAll(MatchScenes, path => new EditorBuildSettingsScene(path, true));
             PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
             PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.Direct3D12 });
+            PlayerSettings.meshDeformation = MeshDeformation.GPUBatched;
+            PlayerSettings.graphicsJobs = true;
             var arguments = Environment.GetCommandLineArgs();
             int outputOption = Array.IndexOf(arguments, "-dollfightBuildOutput");
             if (outputOption >= 0 && (outputOption + 1 >= arguments.Length || arguments[outputOption + 1].StartsWith("-", StringComparison.Ordinal)))

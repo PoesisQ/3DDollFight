@@ -97,6 +97,7 @@ def test_duel_export_preserves_authoritative_results_and_contact_geometry():
     assert frame["lastContact"] == "P1 · 命中 · 躯干 · −13 HP"
     # Legacy snapshots may include a partial event; do not invent combat data.
     assert timeline["contacts"] == []
+    assert "matchStats" not in timeline
     head = next(c for c in frame["hurtCapsules"] if c["player"] == 0 and c["zone"] == "头部")
     assert head["a"] == dict(zip("xyz", world[0, 4], strict=True))
     assert head["radius"] == 0.14

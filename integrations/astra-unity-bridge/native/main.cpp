@@ -23,6 +23,7 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#include "wrist_depth.hpp"
 
 namespace {
 volatile LONG running = 1;
@@ -638,12 +639,13 @@ int main(int argc, char** argv) {
         bool simulated = false, dual = false; int port = 7001, frames = 0, warmup = 2, colorPort = 0, mirrorPort = 0, startDelay = 0;
         std::string host = "127.0.0.1", license, device = "device/default", label, logPath, dumpDepth;
         bool noRegistration = false, showModes = false;
+        int wristDepthPort = 0;
         for (int i = 1; i < argc; ++i) {
             std::string option = argv[i];
             if (option == "--help") {
                 std::cout << "AstraUnityBridge [--device device/sensorN] [--label NAME] [--simulate] [--warmup seconds]"
                              " [--host IPv4] [--port 7001] [--frames N] [--license FILE] [--color-port 7005]"
-                             " [--mirror-port 7012] [--start-delay ms] [--log FILE] [--dump-depth FILE.pgm] [--list-modes] [--project-world] [--color-mode 320x240] [--depth-mode 320x240] [--color-hold ms] [--dual (legacy)]\n"; return 0;
+                             " [--mirror-port 7012] [--wrist-depth-port PORT] [--start-delay ms] [--log FILE] [--dump-depth FILE.pgm] [--list-modes] [--project-world] [--color-mode 320x240] [--depth-mode 320x240] [--color-hold ms] [--dual (legacy)]\n"; return 0;
             }
             if (option == "--simulate") { simulated = true; continue; }
             if (option == "--dual") { dual = true; continue; }
@@ -659,6 +661,7 @@ int main(int argc, char** argv) {
             else if (option == "--license") license = value;
             else if (option == "--color-port") colorPort = number(value);
             else if (option == "--mirror-port") mirrorPort = number(value);
+            else if (option == "--wrist-depth-port") wristDepthPort = number(value);
             else if (option == "--device") device = value;
             else if (option == "--label") label = value;
             else if (option == "--start-delay") startDelay = number(value);
@@ -679,6 +682,8 @@ int main(int argc, char** argv) {
         if (colorPort && dual && colorPort >= 65535) throw std::runtime_error("--color-port must leave room for the second camera");
         if (mirrorPort && (dual || simulated)) throw std::runtime_error("--mirror-port works with a single live camera only");
         if (mirrorPort && mirrorPort == port) throw std::runtime_error("--mirror-port must differ from --port");
+        if (wristDepthPort && (dual || simulated || wristDepthPort < 1 || wristDepthPort == port || wristDepthPort == mirrorPort ||
+            wristDepthPort > 65535)) throw std::runtime_error("Wrist depth needs a separate UDP port on a live single-device bridge");
         // One process per camera is the supported way to run two bodies: the
         // body tracker binds to a single device per process, so "--dual" can
         // open both stream sets and still report an empty body list on both.
@@ -812,6 +817,11 @@ int main(int argc, char** argv) {
         auto lastFrame = start;
         const std::string session = std::to_string(GetCurrentProcessId()) + "-" + std::to_string(
             std::chrono::system_clock::now().time_since_epoch().count());
+        WristDepthSender wristDepth;
+        if (wristDepthPort) {
+            wristDepth.open(wristDepthPort, session);
+            wristDepth.configure(sensor.sensor, sensor.depth);
+        }
         std::cout << prefix() << (simulated ? "SIMULATED" : "LIVE ASTRA") << " -> " << host << ':' << port
                   << " (" << (simulated ? std::string("simulated") : device) << "). Ctrl+C stops.\n";
         if (dual) {
@@ -909,6 +919,7 @@ int main(int argc, char** argv) {
             try {
                 sensor.open(license, device, true, colorPort != 0);
                 if (colorPort) sensor.startColor();
+                if (wristDepthPort) wristDepth.configure(sensor.sensor, sensor.depth);
             } catch (const std::exception& error) {
                 std::cerr << prefix() << "WARNING: reopen failed: " << error.what() << '\n';
                 return true;
@@ -987,9 +998,10 @@ int main(int argc, char** argv) {
                 rc = astra_frame_get_bodyframe(frame, &bodyFrame);
                 if (rc == ASTRA_STATUS_SUCCESS) rc = astra_bodyframe_get_frameindex(bodyFrame, &index);
                 if (rc == ASTRA_STATUS_SUCCESS) rc = astra_bodyframe_body_list(bodyFrame, &bodies);
+                if (rc == ASTRA_STATUS_SUCCESS && wristDepthPort) wristDepth.publish(frame, bodyFrame);
                 astra_reader_close_frame(&frame);
                 // With the colour stream running, a frame may carry colour only.
-                if (rc != ASTRA_STATUS_SUCCESS && !colorPort) check(rc, "read_body_frame");
+                if (rc != ASTRA_STATUS_SUCCESS && !colorPort && !wristDepthPort) check(rc, "read_body_frame");
                 if (rc != ASTRA_STATUS_SUCCESS) {
                     if (now - lastFrame > StallTimeout) {
                         if (!reopen()) throw std::runtime_error("No body frames for 6 seconds, and reopening the camera did not help. Check camera, USB, and SDK license.");

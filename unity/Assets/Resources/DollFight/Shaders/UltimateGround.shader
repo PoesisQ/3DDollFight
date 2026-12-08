@@ -7,6 +7,7 @@ Shader "DollFight/UltimateGround"
         _SurfaceTex ("Occlusion roughness metallic", 2D) = "white" {}
         _Ground ("Ground plane", Float) = 0
         _Theme ("Earth palette", Float) = 0
+        _Accent ("Ultimate light color", Color) = (1,.18,.027,1)
         _Pulse ("Accent", Float) = 0
         _FogTint ("Horizon", Color) = (.012,.005,.009,1)
         _Lamp ("Light position", Vector) = (0,3,0,1)
@@ -28,7 +29,7 @@ Shader "DollFight/UltimateGround"
 
             sampler2D _BaseTex, _DetailTex, _SurfaceTex;
             float _Ground, _Theme, _Pulse;
-            float4 _FogTint, _FighterA, _FighterB, _FootContact, _Lamp;
+            float4 _FogTint, _FighterA, _FighterB, _FootContact, _Lamp, _Accent;
 
             struct Attributes { float4 pos : POSITION; float3 normal : NORMAL; fixed4 color : COLOR; };
             struct Varyings
@@ -78,7 +79,7 @@ Shader "DollFight/UltimateGround"
                 float3 key = localLighting * rsqrt(max(distanceSquared, .001));
                 float3 ambient = lerp(float3(.41,.45,.62), float3(.50,.71,.84), _Theme);
                 float3 tint = lerp(float3(.91,.61,.44), float3(.81,.93,1.0), _Theme);
-                float3 hot = lerp(float3(1.0,.46,.20), float3(.73,.85,1), _Theme);
+                float3 hot = lerp(_Accent.rgb, 1.0, .29);
                 float diffuse = saturate(dot(n,key)) * (1.42 + 1.85*_Pulse) / (1 + distanceSquared * .30);
                 float shade = lerp(.73,1.11,surface.r);
                 float spec = pow(saturate(dot(n,normalize(view+key))),lerp(54,15,surface.g)) *
@@ -92,7 +93,7 @@ Shader "DollFight/UltimateGround"
                 float torchLight = (1-_Theme)*flicker*saturate(dot(n,normalize(byTorch))) /
                     (.55+dot(byTorch,byTorch));
                 float3 lit = stone * shade * baseTint * (ambient + hot * diffuse) + spec * hot;
-                lit += stone * float3(1,.28,.073) * torchLight*.84;
+                lit += stone * _Accent.rgb * torchLight*.84;
                 float radius = length(i.local.xz);
                 if (_Ground > .5)
                 {

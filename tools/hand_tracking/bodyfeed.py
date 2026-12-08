@@ -337,15 +337,15 @@ class BodyFeed:
                 found[kind] = (u, v)
         return found
 
-    def joint(self, joint_type: int):
-        """World position (mm) of a joint on the first tracked body, or None."""
+    def joint(self, joint_type: int, min_status: int = 1):
+        """World position (mm) on the selected body at the requested confidence."""
         body = self._tracked_body()
         if body is None:
             return None
         for joint in body.get("joints") or []:
             if not isinstance(joint, dict) or joint.get("type") != joint_type:
                 continue
-            if int(joint.get("status") or 0) < 1:
+            if int(joint.get("status") or 0) < min_status:
                 return None
             position = joint.get("position") or {}
             try:

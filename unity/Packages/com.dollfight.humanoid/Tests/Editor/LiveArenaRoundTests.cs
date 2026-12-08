@@ -101,6 +101,40 @@ namespace DollFight.Tests
             Assert.That(arena.Gap, Is.EqualTo(LiveArena.MinimumGap).Within(.001f));
         }
 
+        [Test]
+        public void ScannedWallStopsWalkingAndReboundsOneStrongKnock()
+        {
+            var pillar = new GameObject("Stone pillar") { layer = LiveStageCover.Layer };
+            try
+            {
+                pillar.transform.position = new Vector3(-1.4f, 1, 0);
+                pillar.AddComponent<BoxCollider>().size = new Vector3(.30f, 2, .60f);
+                Physics.SyncTransforms();
+                var arena = new LiveArena { Cover = new LiveStageCover(Physics.defaultPhysicsScene) };
+                int impacts = 0;
+                arena.WallSplatted += (player, hit) => {
+                    Assert.That(player, Is.EqualTo(1));
+                    Assert.That(hit.point.x, Is.EqualTo(-1.25f).Within(.01f));
+                    impacts++;
+                };
+                arena.SetStep(1, new Vector2(0, -.5f), 1.4f, false, .5f);
+                arena.Place(.5f, false);
+                Assert.That(arena.Horizontal(1).x, Is.GreaterThan(-1.065f));
+                Assert.That(impacts, Is.Zero);
+
+                arena.Reset();
+                arena.PushBack(1, .7f, wallSplat: true);
+                arena.Place(.25f, false);
+                float atWall = arena.Horizontal(1).x;
+                Assert.That(atWall, Is.EqualTo(-1.056f).Within(.01f));
+                arena.Place(.5f, false);
+                Assert.That(arena.Horizontal(1).x, Is.GreaterThan(atWall + .1f));
+                Assert.That(impacts, Is.EqualTo(1));
+                Assert.That(arena.Outside(1), Is.False);
+            }
+            finally { Object.DestroyImmediate(pillar); }
+        }
+
         static LiveRounds Begin(bool party = false)
         {
             var rounds = new LiveRounds();

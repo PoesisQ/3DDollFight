@@ -33,10 +33,10 @@ v2f vert (uint vtxID : SV_VertexID, uint instID : SV_InstanceID)
     v2f o;
     uint splatIndex = instID;
 
-    SplatData splat = LoadSplatData(splatIndex);
-
-    float3 centerWorldPos = splat.pos;
+    float3 centerWorldPos = LoadSplatPos(splatIndex);
     centerWorldPos = mul(unity_ObjectToWorld, float4(centerWorldPos,1)).xyz;
+    float4 tint;
+    centerWorldPos += SplatImpactOffset(splatIndex, centerWorldPos, tint);
 
     float4 centerClipPos = mul(_SplatMatrixVP, float4(centerWorldPos, 1));
 
@@ -45,7 +45,7 @@ v2f vert (uint vtxID : SV_VertexID, uint instID : SV_InstanceID)
     float2 quadPos = float2(idx&1, (idx>>1)&1) * 2.0 - 1.0;
     o.vertex.xy += (quadPos * _SplatSize / _SplatScreenSize) * o.vertex.w;
 
-    o.color.rgb = saturate(splat.sh.col);
+    o.color.rgb = saturate(LoadSplatBaseColor(splatIndex)) * (1 - .65 * saturate(tint.a)) + tint.rgb;
     FlipProjectionIfBackbuffer(o.vertex);
     return o;
 }

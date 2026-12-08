@@ -19,6 +19,7 @@ namespace DollFight
         public bool upperBody;
         public int[] wins;
         public string intent, roundState, roundReason, roundLabel, matchState, matchLabel, lastContact;
+        public bool IsRoundKnockout => roundReason == "knockout" || roundReason == "ko" || roundReason == "double_ko";
         public DuelCapsule[] hurtCapsules, attackCapsules;
     }
     [Serializable] public class DuelCapsule
@@ -40,6 +41,7 @@ namespace DollFight
         public int roundCount;
         public DuelFrame[] frames;
         public DuelContact[] contacts;
+        public DuelMatchStats[] matchStats;
         public DuelFrame FrameAt(float seconds)
         {
             if (frames == null || frames.Length == 0) return null;
@@ -84,15 +86,19 @@ namespace DollFight
         public bool createDefaultEnvironment = true, useMsaa = true;
         public bool Ready { get; private set; }
         public bool EnvironmentReady { get; private set; }
+        public bool LoadFailed { get; private set; }
         public DuelSelectionScreen SelectionScreen { get; private set; }
         public bool SelectionOpen => SelectionScreen != null && SelectionScreen.IsOpen;
-        public bool CanResumeMatch => !initialMenu;
+        public bool IntroLocked { get; private set; }
+        bool introResumePlaying;
+        public bool CanResumeMatch => !initialMenu && !LoadFailed;
         public string SelectedStageId => sessionStage ?? StageForScene(UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
         static string sessionStage;
         static bool enterMatchOnLoad, commandStageApplied;
         bool initialMenu, resumeAfterSelection;
         int selectionCloseFrame = -1;
         public HumanoidReplay[] Actors { get; private set; }
+        DuelFighterVisuals[] fighterVisuals;
         public Camera MainCamera { get; private set; }
         /// <summary>
         /// The two layered cameras that composite one player's view.
@@ -114,6 +120,7 @@ namespace DollFight
         public bool LivePartyMode => LiveMode && liveDuel.Party;
         public bool LiveRingOut => LiveMode && liveDuel.RingOut;
         public string ActiveUltimate => liveDuel?.ActiveUltimate;
+        internal CharacterUltimate ActiveUltimateArt => liveDuel?.ActiveUltimateArt;
         public bool PlayerViewsVisible => showPlayerViews && liveDuel?.Cinematic != true;
         public bool LiveSingleCamera => LiveMode && liveDuel.SingleCamera;
         public void RegisterLiveInput(int slot, ILiveDuelInput input, bool dual)
@@ -130,10 +137,15 @@ namespace DollFight
         float fps, lastTime;
         bool seekPending;
         bool naturalMatchEnded;
-        bool playbackClockReady, unattendedReview;
+        bool playbackClockReady, unattendedReview, capturingStagePreview;
         double playbackSample;
+        readonly System.Collections.Generic.List<Material> runtimeMaterials = new System.Collections.Generic.List<Material>();
         DuelHud hud = new DuelHud();
         public DuelFeedback Feedback { get; private set; }
+        public int ScanLayerMask { get; set; }
+        public DuelParticleDirector Particles { get; private set; }
+        public DuelSoundscape Soundscape { get; private set; }
+        public DuelScreenEffects ScreenEffects { get; private set; }
         public float Duration => timeline?.duration ?? 0;
         public float DisplaySeconds(float sourceSeconds) => sourceSeconds / PresentationRate;
         public bool KnockoutMode => LiveMode ? LivePartyMode : timeline?.matchMode == "knockout";
@@ -146,6 +158,7 @@ namespace DollFight
         public float Fps => fps;
         public Rect ArenaPixels => DuelPresentationLayout.Arena(Screen.width, Screen.height);
         DuelArtDirection artDirection;
+        DuelCameraDirector cameraDirector;
         public CharacterCatalog Catalog { get; private set; }
         CharacterSelection selection;
         public CharacterDefinition SelectedCharacter(int player) => Catalog.Get(selection.IdAt(player));
@@ -188,6 +201,9 @@ namespace DollFight
                      !string.IsNullOrEmpty(CommandValue("-dollfightStagePreview")));
                 Catalog = CharacterCatalog.Load();
                 selection = CharacterSelection.ForSession(Catalog, Environment.GetCommandLineArgs());
+                var selectionScreen = gameObject.AddComponent<DuelSelectionScreen>();
+                selectionScreen.Initialize(this);
+                SelectionScreen = selectionScreen;
                 BuildStage();
                 string root = Path.Combine(Application.streamingAssetsPath, "DollFight");
                 if (!LiveMode)
@@ -201,8 +217,15 @@ namespace DollFight
                 Feedback = gameObject.AddComponent<DuelFeedback>();
                 Feedback.ignoreApplicationFocus = unattendedReview || LiveMode;
                 Feedback.Initialize(MainCamera, lineShader);
+                artDirection.BindFeedback(Feedback);
+                ScreenEffects.BindFeedback(Feedback);
+                cameraDirector = new DuelCameraDirector(this, Feedback);
                 Feedback.ResetAt(0, timeline?.contacts);
-                Actors = new HumanoidReplay[2]; cloth = new NativeClothCage[2];
+                Particles = gameObject.AddComponent<DuelParticleDirector>();
+                Particles.Initialize(this, ScreenEffects);
+                Soundscape = gameObject.AddComponent<DuelSoundscape>();
+                Soundscape.Initialize(this);
+                Actors = new HumanoidReplay[2]; cloth = new NativeClothCage[2]; fighterVisuals = new DuelFighterVisuals[2];
                 worldCameras = new Camera[2]; bodyCameras = new Camera[2];
                 for (int i = 0; i < 2; i++)
                 {
@@ -227,7 +250,9 @@ namespace DollFight
                     // pose; the loader initializes at t=0, so restore initial
                     // Transform states while building the physics proxy.
                     actor.RestoreBindPose();
-                    if (actor.Instance != null) ApplyLitSurfaces(actor);
+                    if (actor.ModelRoot != null) ApplyLitSurfaces(actor);
+                    fighterVisuals[i] = rootObject.AddComponent<DuelFighterVisuals>();
+                    fighterVisuals[i].Initialize(this, actor, i);
                     if (!string.IsNullOrEmpty(character.clothFile))
                     {
                         cloth[i] = rootObject.AddComponent<NativeClothCage>();
@@ -240,15 +265,17 @@ namespace DollFight
                     bodyCameras[i] = MakeCamera($"Player {i + 1} body", 78, 3 + i * 2);
                     bodyCameras[i].clearFlags = CameraClearFlags.Depth;
                     bodyCameras[i].nearClipPlane = 0.025f;
-                    worldCameras[i].cullingMask = MainMask & ~(1 << (8 + i * 2)) & ~(1 << (12 + i));
+                    worldCameras[i].cullingMask = MainMask & ~(1 << (8 + i * 2)) & ~(1 << (12 + i)) & ~(1 << DuelParticleDirector.ArenaFxLayer);
                     bodyCameras[i].cullingMask = (1 << (9 + i * 2)) | (1 << (12 + i));
+                    worldCameras[i].enabled = PlayerViewsVisible;
+                    bodyCameras[i].enabled = PlayerViewsVisible && showSelf;
                     rootObject.AddComponent<FirstPersonBody>().Initialize(actor, bodyCameras[i], 8 + i * 2, 9 + i * 2, character.firstPersonShoulderOffset);
                 }
                 Ready = true;
                 liveDuel?.Initialize();
+                if (DuelSceneTransition.IsActive) SetIntroLocked(true);
+                if (IntroLocked && LiveMode) liveDuel.SetPaused(true);
                 artDirection.CapturePortraits(); hud.Reset(CurrentFrame); status = $"Unity / Humanoid / P1 {SelectedCharacter(0).displayName} ({selection.IdAt(0)}) / P2 {SelectedCharacter(1).displayName} ({selection.IdAt(1)})";
-                SelectionScreen = gameObject.AddComponent<DuelSelectionScreen>();
-                SelectionScreen.Initialize(this);
                 if (initialMenu && !string.IsNullOrEmpty(menuStage)) SelectionScreen.SelectStage(StageCatalog.Get(menuStage).id);
                 if (initialMenu) OpenCharacterSelection();
                 else SelectionScreen.Hide();
@@ -272,7 +299,7 @@ namespace DollFight
                     if (!string.IsNullOrEmpty(record)) StartCoroutine(RecordReview(record));
                 }
             }
-            catch (Exception e) { status = e.Message; Debug.LogException(e); }
+            catch (Exception e) { MarkLoadFailed(e.Message); Debug.LogException(e); }
         }
 
         const int MainMask = ~(1 << 9 | 1 << 11 | 1 << 31);
@@ -288,20 +315,78 @@ namespace DollFight
 
         void ApplyLitSurfaces(HumanoidReplay actor)
         {
-            var done = new System.Collections.Generic.HashSet<Material>();
-            foreach (var renderer in actor.ModelRoot.GetComponentsInChildren<Renderer>())
-                foreach (var material in renderer.sharedMaterials)
+            var fighterShader = Resources.Load<Shader>("DollFight/Shaders/FighterRim");
+            var targetShader = fighterShader != null && fighterShader.isSupported ? fighterShader : stageShader;
+            if (targetShader == null) return;
+            var clones = new System.Collections.Generic.Dictionary<Material, Material>();
+            foreach (var renderer in actor.ModelRoot.GetComponentsInChildren<Renderer>(true))
+            {
+                var shared = renderer.sharedMaterials;
+                if (shared == null || shared.Length == 0) continue;
+                bool replaced = false;
+                for (int i = 0; i < shared.Length; i++)
                 {
-                    if (!done.Add(material) || material.shader.name != "UniGLTF/UniUnlit") continue;
+                    var material = shared[i];
+                    if (material == null || material.shader == null) continue;
+                    if (clones.TryGetValue(material, out var existing))
+                    {
+                        shared[i] = existing;
+                        replaced = true;
+                        continue;
+                    }
+                    bool unlit = material.shader.name == "UniGLTF/UniUnlit";
+                    bool standard = material.shader.name == "Standard" || material.shader == stageShader;
+                    if (!unlit && !standard) continue;
+                    if (standard && material.HasProperty("_Mode") && material.GetFloat("_Mode") > .5f) continue;
                     string name = material.name;
-                    if (!(name.Contains("SKIN") || name.Contains("cel skin") || name.StartsWith("tripo_material") || name.StartsWith("AuthoredHair"))) continue;
-                    Texture texture = material.mainTexture; Color tint = material.color;
-                    material.shader = stageShader;
-                    material.mainTexture = texture; material.color = tint;
-                    material.SetFloat("_Glossiness", name.Contains("Hair") ? 0.28f : 0.18f);
-                    material.SetFloat("_Metallic", 0);
+                    if (unlit && !(name.Contains("SKIN") || name.Contains("cel skin") ||
+                        name.StartsWith("tripo_material") || name.StartsWith("AuthoredHair"))) continue;
+                    Texture texture = material.mainTexture;
+                    Vector2 texScale = material.mainTextureScale, texOffset = material.mainTextureOffset;
+                    Color tint = material.color;
+                    Texture normal = material.HasProperty("_BumpMap") ? material.GetTexture("_BumpMap") : null;
+                    float normalScale = material.HasProperty("_BumpScale") ? material.GetFloat("_BumpScale") : 1;
+                    Texture metallicMap = standard && material.HasProperty("_MetallicGlossMap") ? material.GetTexture("_MetallicGlossMap") : null;
+                    float glossMapScale = standard && material.HasProperty("_GlossMapScale") ? material.GetFloat("_GlossMapScale") : 1;
+                    Texture emissionMap = material.HasProperty("_EmissionMap") ? material.GetTexture("_EmissionMap") : null;
+                    Color emission = material.HasProperty("_EmissionColor") ? material.GetColor("_EmissionColor") : Color.black;
+                    bool emits = material.IsKeywordEnabled("_EMISSION");
+                    float gloss = standard && material.HasProperty("_Glossiness") ? material.GetFloat("_Glossiness") : name.Contains("Hair") ? .28f : .18f;
+                    float metal = standard && material.HasProperty("_Metallic") ? material.GetFloat("_Metallic") : 0;
+                    // Clone into a runtime-only material so prefab .mat assets on disk are never mutated.
+                    var clone = new Material(targetShader) { name = name + " (FighterRim)", hideFlags = HideFlags.HideAndDontSave };
+                    clone.mainTexture = texture;
+                    clone.mainTextureScale = texScale;
+                    clone.mainTextureOffset = texOffset;
+                    clone.color = tint;
+                    clone.SetFloat("_Glossiness", gloss);
+                    clone.SetFloat("_Metallic", metal);
+                    if (normal != null && clone.HasProperty("_BumpMap"))
+                    {
+                        clone.SetTexture("_BumpMap", normal);
+                        clone.SetFloat("_BumpScale", normalScale);
+                        clone.EnableKeyword("_NORMALMAP");
+                    }
+                    if (metallicMap != null && clone.HasProperty("_MetallicGlossMap"))
+                    {
+                        clone.SetTexture("_MetallicGlossMap", metallicMap);
+                        if (clone.HasProperty("_GlossMapScale")) clone.SetFloat("_GlossMapScale", glossMapScale);
+                        clone.EnableKeyword("_METALLICGLOSSMAP");
+                    }
+                    if (clone.HasProperty("_EmissionMap")) clone.SetTexture("_EmissionMap", emissionMap);
+                    if (clone.HasProperty("_EmissionColor")) clone.SetColor("_EmissionColor", emission);
+                    if (emits) clone.EnableKeyword("_EMISSION");
+                    runtimeMaterials.Add(clone);
+                    clones[material] = clone;
+                    shared[i] = clone;
+                    replaced = true;
+                }
+                if (replaced)
+                {
+                    renderer.sharedMaterials = shared;
                     renderer.receiveShadows = true;
                 }
+            }
         }
 
         void Update()
@@ -312,11 +397,26 @@ namespace DollFight
 
         void LateUpdate()
         {
+            if (LoadFailed)
+            {
+                if (!IntroLocked && !SelectionOpen && Input.GetKeyDown(KeyCode.T)) OpenCharacterSelection();
+                return;
+            }
             if (!Ready) { hud.Tick(null); return; }
+            SyncScreenEffects();
             double now = Time.realtimeSinceStartupAsDouble;
             float playbackDelta = playbackClockReady ? (float)Math.Max(0, now - playbackSample) : 0;
             playbackSample = now;
             Feedback.RestoreCamera(MainCamera);
+            if (IntroLocked)
+            {
+                DuelPresentationLayout.Apply(MainCamera, ArenaPixels, Screen.width, Screen.height);
+                if (LiveMode) Feedback.TickLive(false);
+                else Feedback.Advance(time, time, timeline.contacts, false);
+                collisionOverlay.Show(CurrentFrame, false);
+                hud.Tick(CurrentFrame);
+                return;
+            }
             if (Input.GetKeyDown(KeyCode.T) && !SelectionOpen) OpenCharacterSelection();
             if (SelectionOpen || !EnvironmentReady || selectionCloseFrame == Time.frameCount)
             {
@@ -328,6 +428,9 @@ namespace DollFight
             if (Input.GetKeyDown(KeyCode.Escape)) hud.SettingsOpen = !hud.SettingsOpen;
             if (Input.GetKeyDown(KeyCode.M)) Feedback.soundEnabled = !Feedback.soundEnabled;
             if (Input.GetKeyDown(KeyCode.N)) Feedback.shakeEnabled = !Feedback.shakeEnabled;
+            if (Input.GetKeyDown(KeyCode.P)) DuelParticleDirector.Enabled = !DuelParticleDirector.Enabled;
+            if (Input.GetKeyDown(KeyCode.G)) DuelScreenEffects.Enabled = !DuelScreenEffects.Enabled;
+            SyncScreenEffects();
             if (Input.GetKeyDown(KeyCode.Space)) TogglePlayback();
             if (Input.GetKeyDown(KeyCode.R)) Restart();
             if (Input.GetKeyDown(KeyCode.V)) TogglePlayerViews();
@@ -337,7 +440,7 @@ namespace DollFight
             float previousTime = time;
             if (playing)
             {
-                time = Mathf.Min(time + Feedback.PlaybackDelta(playbackDelta * speed * PresentationRate), PlaybackEnd);
+                time = Mathf.Min(time + Feedback.PlaybackDelta(playbackDelta * speed * PresentationRate * Time.timeScale), PlaybackEnd);
             }
             Feedback.Advance(previousTime, time, timeline.contacts, playing || naturalMatchEnded);
             if (playing && (time >= PlaybackEnd || MatchFinished)) { playing = false; naturalMatchEnded = true; }
@@ -362,8 +465,18 @@ namespace DollFight
 
         public DuelFrame CurrentFrame => !Ready ? null : LiveMode ? liveDuel.Rounds.Frame : timeline.FrameAt(time);
 
+        internal bool ShowingRoundKnockout => cameraDirector?.ShowingRoundKnockout == true;
+
+        public DuelMatchStats MatchStats(int player)
+        {
+            if ((uint)player >= 2) return null;
+            if (LiveMode) return liveDuel.LiveMatchStats(player);
+            return timeline?.matchStats?.Length == 2 ? timeline.matchStats[player] : null;
+        }
+
         internal void PresentLiveFrame()
         {
+            if (IntroLocked) return;
             time = liveDuel.Rounds.Elapsed;
             for (int i = 0; i < Actors.Length; i++)
             {
@@ -385,11 +498,13 @@ namespace DollFight
             naturalMatchEnded = false;
             lastTime = time; seekPending = true;
             Feedback?.ResetAt(time, timeline.contacts);
+            cameraDirector?.ResetTracking();
             hud.Reset(CurrentFrame);
         }
 
         public void Restart()
         {
+            cameraDirector?.ResetTracking();
             if (LiveMode) { liveDuel.Restart(); hud.Reset(CurrentFrame); return; }
             Seek(0); playing = true;
         }
@@ -417,6 +532,10 @@ namespace DollFight
             if (!playing) { naturalMatchEnded = false; Feedback?.ResetAt(time, timeline.contacts); }
         }
 
+        bool ShouldUseSceneTransition() => !unattendedReview &&
+            string.IsNullOrEmpty(CommandValue("-dollfightSelectionReview")) &&
+            !Array.Exists(Environment.GetCommandLineArgs(), a => a == "-runTests");
+
         /// <summary>Atomically select both zero-based player slots and restart the scene. Mirrors are allowed.</summary>
         public void SelectCharacters(string playerOneId, string playerTwoId)
         {
@@ -424,7 +543,11 @@ namespace DollFight
             selection.Apply(playerOneId, playerTwoId);
             enterMatchOnLoad = true;
             Feedback?.ResetAt(time, timeline?.contacts);
-            UnityEngine.SceneManagement.SceneManager.LoadScene(UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
+            if (!ShouldUseSceneTransition())
+                UnityEngine.SceneManagement.SceneManager.LoadScene(UnityEngine.SceneManagement.SceneManager.GetActiveScene().name);
+            else
+                DuelSceneTransition.Begin(this, UnityEngine.SceneManagement.SceneManager.GetActiveScene().name,
+                    SelectedStageId, SelectedCharacter(0).displayName, SelectedCharacter(1).displayName);
         }
 
         /// <summary>Validate every choice before changing the session or loading another stage.</summary>
@@ -438,7 +561,10 @@ namespace DollFight
             selection.Apply(playerOneId, playerTwoId);
             sessionStage = stage.id; enterMatchOnLoad = true;
             Feedback?.ResetAt(time, timeline?.contacts);
-            UnityEngine.SceneManagement.SceneManager.LoadScene(stage.sceneName);
+            if (!ShouldUseSceneTransition())
+                UnityEngine.SceneManagement.SceneManager.LoadScene(stage.sceneName);
+            else
+                DuelSceneTransition.Begin(this, stage.sceneName, stage.id, SelectedCharacter(0).displayName, SelectedCharacter(1).displayName);
         }
 
         public void OpenCharacterSelection()
@@ -456,6 +582,25 @@ namespace DollFight
             SelectionScreen?.ShowStages();
         }
 
+        public void SetIntroLocked(bool locked)
+        {
+            if (IntroLocked == locked) return;
+            IntroLocked = locked;
+            if (locked)
+            {
+                introResumePlaying = playing;
+                playing = false;
+                cameraDirector?.RestoreTimeScale();
+                if (LiveMode) liveDuel.SetPaused(true);
+            }
+            else
+            {
+                if (LiveMode) liveDuel.SetPaused(false);
+                else playing = !LoadFailed && (introResumePlaying || EnvironmentReady);
+                playbackSample = Time.realtimeSinceStartupAsDouble;
+            }
+        }
+
         public void ResumeFromSelection()
         {
             SelectionScreen?.Hide();
@@ -465,14 +610,23 @@ namespace DollFight
             playbackSample = Time.realtimeSinceStartupAsDouble;
         }
 
+        public void MarkLoadFailed(string reason)
+        {
+            status = reason;
+            LoadFailed = true;
+            EnvironmentReady = false;
+            playing = false;
+        }
+
         public void MarkEnvironmentReady()
         {
+            if (LoadFailed) return;
             EnvironmentReady = true;
             bool diagnostic = false;
             foreach (string option in new[] { "-dollfightRecordReview", "-dollfightPresentationReview", "-dollfightCapture",
                 "-dollfightBenchmark", "-dollfightGeometryAudit", "-dollfightSelectionReview", "-dollfightStagePreview", "-runTests" })
                 if (Array.IndexOf(Environment.GetCommandLineArgs(), option) >= 0) diagnostic = true;
-            if (!LiveMode && !SelectionOpen && !initialMenu && !diagnostic) playing = true;
+            if (!LiveMode && !IntroLocked && !SelectionOpen && !initialMenu && !diagnostic) playing = true;
             playbackSample = Time.realtimeSinceStartupAsDouble;
         }
 
@@ -519,6 +673,7 @@ namespace DollFight
                 body.transform.position = new Vector3(ownHip.x, Mathf.Max(head.y + 0.10f, ownHip.y + 0.58f), ownHip.z) + forward * 0.10f;
                 body.transform.rotation = Quaternion.LookRotation(forward, Vector3.up) * Quaternion.Euler(6, 0, 0);
             }
+            if (!capturingStagePreview && (!LiveMode || !liveDuel.Cinematic)) cameraDirector?.Tick();
         }
 
         Camera MakeCamera(string label, float fov, float depth)
@@ -541,6 +696,15 @@ namespace DollFight
             MainCamera.transform.position = createDefaultEnvironment ? new Vector3(.8f, 1.6f, 3.5f) : new Vector3(1.65f, 1.8f, 4.05f);
             MainCamera.transform.LookAt(new Vector3(0, createDefaultEnvironment ? 1.3f : 1.2f, 0));
             MainCamera.gameObject.AddComponent<AudioListener>();
+            ScreenEffects = MainCamera.gameObject.AddComponent<DuelScreenEffects>();
+            ScreenEffects.ApplyStageGrade(SelectedStageId);
+            SyncScreenEffects();
+        }
+
+        void SyncScreenEffects()
+        {
+            if (ScreenEffects != null && ScreenEffects.Supported && ScreenEffects.enabled != DuelScreenEffects.Enabled)
+                ScreenEffects.enabled = DuelScreenEffects.Enabled;
         }
 
         void OnGUI()
@@ -553,6 +717,7 @@ namespace DollFight
             {
                 GUI.matrix = Matrix4x4.identity;
                 GUI.color = GUI.backgroundColor = GUI.contentColor = Color.white;
+                GUI.enabled = enabled && !IntroLocked;
                 Feedback?.DrawOverlay(ArenaPixels);
                 hud.Draw(this, ArenaPixels);
             }
@@ -566,11 +731,13 @@ namespace DollFight
         IEnumerator CaptureStagePreview(string path)
         {
             while (!EnvironmentReady) yield return null;
+            capturingStagePreview = true;
             playing = false; Seek(0); showPlayerViews = false;
+            cameraDirector?.RestoreBaseline();
             foreach (var actor in Actors) actor.gameObject.SetActive(false);
             var contactShadows = new System.Collections.Generic.List<Renderer>();
             foreach (var renderer in artDirection.GetComponentsInChildren<Renderer>(true))
-                if (renderer.name == "Soft sole ground contact" && renderer.enabled)
+                if ((renderer.name == "Soft sole ground contact" || renderer.name == "Primary weight ground contact") && renderer.enabled)
                 { contactShadows.Add(renderer); renderer.enabled = false; }
             for (int i = 0; i < 8; i++) yield return null;
             yield return new WaitForEndOfFrame();
@@ -589,6 +756,7 @@ namespace DollFight
             }
             finally
             {
+                capturingStagePreview = false;
                 MainCamera.targetTexture = previousTarget; MainCamera.rect = previousRect;
                 RenderTexture.active = previousActive; RenderTexture.ReleaseTemporary(target); Destroy(image);
                 foreach (var actor in Actors) actor.gameObject.SetActive(true);
@@ -604,9 +772,26 @@ namespace DollFight
             if (!focused && Ready && !unattendedReview && !LiveMode) { playing = false; naturalMatchEnded = false; Feedback?.ResetAt(time, timeline.contacts); }
         }
 
+        IEnumerator PrepareCaptureWindow()
+        {
+            if (!unattendedReview || Application.platform != RuntimePlatform.WindowsPlayer ||
+                Screen.fullScreenMode != FullScreenMode.Windowed) yield break;
+
+            // A hidden D3D12 player can return an all-black backbuffer until its first resize.
+            // Restore the requested dimensions before sampling pixels or allocating a video encoder.
+            int width = Screen.width, height = Screen.height;
+            Screen.SetResolution(width > 2 ? width - 2 : width + 2, height, false);
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            Screen.SetResolution(width, height, false);
+            yield return null;
+            yield return new WaitForEndOfFrame();
+        }
+
         IEnumerator PresentationReview(string folder)
         {
             Directory.CreateDirectory(folder);
+            yield return PrepareCaptureWindow();
             yield return new WaitForSecondsRealtime(3);
             playing = false; speed = 1; showPlayerViews = false;
             var summary = new System.Text.StringBuilder();
@@ -710,6 +895,7 @@ namespace DollFight
         {
             Directory.CreateDirectory(folder);
             playing = false;
+            yield return PrepareCaptureWindow();
             foreach (float sample in new[] { 1.5f, 4.1f, 8.3f, 8.8f, 13.7f, 43.5f, 83.7f, 84.2f, 86.5f })
             {
                 Seek(sample);
@@ -773,6 +959,7 @@ namespace DollFight
             foreach (string metadata in new[] { "complete.json", "cancelled.json", "cancelled.txt" })
                 File.Delete(Path.Combine(folder, metadata));
             playing = false; Seek(0);
+            yield return PrepareCaptureWindow();
             string ffmpeg = CommandValue("-dollfightFfmpeg");
             NativeReviewRecorder recorder = null;
             float duration = PlaybackEnd;
@@ -854,7 +1041,11 @@ namespace DollFight
 
         void OnDestroy()
         {
+            cameraDirector?.Dispose();
             hud.Dispose();
+            for (int i = 0; i < runtimeMaterials.Count; i++)
+                if (runtimeMaterials[i] != null) Destroy(runtimeMaterials[i]);
+            runtimeMaterials.Clear();
         }
     }
 }

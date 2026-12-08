@@ -12,13 +12,15 @@ namespace DollFight
         readonly Vector2[] steps = new Vector2[2];
         readonly bool[] assisting = new bool[2], outside = new bool[2];
         readonly List<Impulse> impulses = new List<Impulse>(8);
-        struct Impulse { public int player; public float distance, age; }
+        struct Impulse { public int player; public float distance, age; public bool wallSplat; }
+        readonly Vector3[] placed = new Vector3[2];
+        public LiveStageCover Cover { get; set; }
+        public event System.Action<int, RaycastHit> WallSplatted;
 
         public LiveArena() { Reset(); }
         public float Gap => lane[1] - lane[0];
         public bool Outside(int player) => outside[player];
-        public Vector3 Horizontal(int player) =>
-            new Vector3(-lane[player], 0, (player == 0 ? 1 : -1) * steps[player].x);
+        public Vector3 Horizontal(int player) => placed[player];
 
         public void Reset(float openingGap = OpeningGap)
         {
@@ -27,16 +29,17 @@ namespace DollFight
             {
                 anchors[i] = lane[i] = (i == 0 ? -.5f : .5f) * openingGap;
                 steps[i] = Vector2.zero;
+                placed[i] = Vector3.left * lane[i];
                 lunge[i] = 0;
                 advanceEarned[i] = 0;
                 assisting[i] = outside[i] = false;
             }
         }
 
-        public void PushBack(int player, float metres)
+        public void PushBack(int player, float metres, bool wallSplat = false)
         {
             if (metres <= 0) return;
-            impulses.Add(new Impulse { player = player, distance = (player == 0 ? -1 : 1) * metres });
+            impulses.Add(new Impulse { player = player, distance = (player == 0 ? -1 : 1) * metres, wallSplat = wallSplat });
             advanceEarned[1 - player] = Mathf.Min(HalfWidth, advanceEarned[1 - player] + metres * AnchorShare);
         }
 
@@ -45,6 +48,10 @@ namespace DollFight
             float destination = player == 0
                 ? Mathf.Clamp(-worldX, lane[0], lane[1] - MinimumGap)
                 : Mathf.Clamp(-worldX, lane[0] + MinimumGap, lane[1]);
+            Vector3 target = placed[player];
+            target.x = -destination;
+            placed[player] = Cover == null ? target : Cover.Move(placed[player], target, out _);
+            destination = -placed[player].x;
             anchors[player] = Mathf.Clamp(anchors[player] + destination - lane[player], -HalfWidth, HalfWidth);
             lane[player] = destination;
         }
@@ -55,6 +62,7 @@ namespace DollFight
         public void SetStep(int player, Vector2 sensorStep, float gain, bool strikingAndLeaning, float dt)
         {
             Vector2 target = new Vector2(DeadZone(sensorStep.x, .35f), DeadZone(sensorStep.y, .55f) * gain);
+            if (Cover != null) target.x *= 3; // A station sidestep must clear a scan pillar.
             float oldAdvance = Mathf.Max(0, steps[player].y);
             steps[player] = Vector2.Lerp(steps[player], target, 1f - Mathf.Exp(-dt / .065f));
             // After winning ground, the attacker can bring their feet back to the camera
@@ -91,7 +99,7 @@ namespace DollFight
             for (int i = 0; i < 2; i++)
                 lane[i] = anchors[i] + (i == 0 ? 1 : -1) * (steps[i].y + lunge[i]);
 
-            int pushing = 0;
+            int pushing = 0, wallSplats = 0;
             for (int i = impulses.Count - 1; i >= 0; i--)
             {
                 var impulse = impulses[i];
@@ -99,7 +107,11 @@ namespace DollFight
                 impulse.age += dt;
                 float u = Mathf.Clamp01(impulse.age / KnockTime);
                 float offset = impulse.distance * (1 - (1 - u) * (1 - u));
-                if (impulse.age <= KnockTime) pushing |= 1 << slot;
+                if (impulse.age <= KnockTime + .00001f)
+                {
+                    pushing |= 1 << slot;
+                    if (impulse.wallSplat) wallSplats |= 1 << slot;
+                }
                 // Settle the transient part after the full knock distance is reached.
                 float settle = Mathf.Clamp01((impulse.age - KnockTime) / .18f);
                 lane[slot] += offset * Mathf.Lerp(1, AnchorShare, settle);
@@ -115,12 +127,37 @@ namespace DollFight
                 outside[i] = ringOut && (pushing & (1 << i)) != 0 && Mathf.Abs(lane[i]) > HalfWidth;
                 if (!outside[i]) lane[i] = Mathf.Clamp(lane[i], -HalfWidth, HalfWidth);
             }
-            if (Gap >= MinimumGap) return;
-            // At a wall, give the inside player the part of the separation the wall absorbed.
-            float half = MinimumGap * .5f;
-            float center = Mathf.Clamp((lane[0] + lane[1]) * .5f, -HalfWidth + half, HalfWidth - half);
-            lane[0] = center - half;
-            lane[1] = center + half;
+            if (Gap < MinimumGap)
+            {
+                float half = MinimumGap * .5f;
+                float center = Mathf.Clamp((lane[0] + lane[1]) * .5f, -HalfWidth + half, HalfWidth - half);
+                lane[0] = center - half;
+                lane[1] = center + half;
+            }
+            for (int i = 0; i < 2; i++)
+            {
+                int sign = i == 0 ? 1 : -1;
+                Vector3 target = new Vector3(-lane[i], 0, sign * steps[i].x);
+                if (Cover == null) { placed[i] = target; continue; }
+                Vector3 previous = placed[i];
+                placed[i] = Cover.Move(previous, target, out var hit);
+                lane[i] = -placed[i].x;
+                if (hit.collider == null || (wallSplats & (1 << i)) == 0 ||
+                    (target.x - previous.x) * sign <= 0 || hit.normal.x * sign > -.35f) continue;
+                for (int j = impulses.Count - 1; j >= 0; j--)
+                    if (impulses[j].player == i) impulses.RemoveAt(j);
+                anchors[i] = lane[i] - sign * (steps[i].y + lunge[i]);
+                impulses.Add(new Impulse { player = i, distance = sign * .21f });
+                WallSplatted?.Invoke(i, hit);
+            }
+            // If cover absorbed one half of the separation, give the other fighter room.
+            for (int i = 0; Cover != null && i < 2 && Gap < MinimumGap - .00001f; i++)
+            {
+                Vector3 target = placed[i] + Vector3.right * ((i == 0 ? 1 : -1) * (MinimumGap - Gap));
+                target.x = Mathf.Clamp(target.x, -HalfWidth, HalfWidth);
+                placed[i] = Cover.Move(placed[i], target, out _);
+                lane[i] = -placed[i].x;
+            }
         }
     }
 }

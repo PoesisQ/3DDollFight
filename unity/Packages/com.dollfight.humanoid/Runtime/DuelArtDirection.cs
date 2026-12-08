@@ -15,7 +15,22 @@ namespace DollFight
         readonly RenderTexture[] portraits = new RenderTexture[2];
         readonly Transform[,] shadows = new Transform[2, 2];
         readonly Material[,] shadowMaterials = new Material[2, 2];
+        readonly Transform[] primaryShadows = new Transform[2];
+        readonly Material[] primaryShadowMaterials = new Material[2];
+        readonly Material[] teamMaterials = new Material[2];
+        readonly Light[] teamLights = new Light[2];
+        readonly float[] teamBoost = new float[2];
+        readonly List<GroundPulse> groundPulses = new List<GroundPulse>(12);
+        DuelFeedback feedback;
         DollFightDemo demo;
+
+        sealed class GroundPulse
+        {
+            public GameObject gameObject;
+            public Material material;
+            public Color color;
+            public float age = -1, duration, radius;
+        }
         Transform artRoot;
         Shader surfaceShader, unlitShader;
         bool portraitCaptureStarted;
@@ -30,6 +45,15 @@ namespace DollFight
             if (demo.createDefaultEnvironment) BuildUndergroundArena();
             BuildLighting();
             BuildContactShadows();
+            BuildGroundImpacts();
+            if (demo.createDefaultEnvironment) BuildLightCones();
+        }
+
+        public void BindFeedback(DuelFeedback events)
+        {
+            if (feedback != null) { feedback.Impacted -= OnImpact; feedback.Cleared -= OnCleared; }
+            feedback = events;
+            if (feedback != null) { feedback.Impacted += OnImpact; feedback.Cleared += OnCleared; }
         }
 
         T Own<T>(T item) where T : Object { owned.Add(item); return item; }
@@ -91,6 +115,7 @@ namespace DollFight
             var yellow = Surface("Safety ochre paint", new Color(.54f, .39f, .09f), .08f);
             var pink = Flat("P1 magenta light", Pink * .77f);
             var cyan = Flat("P2 cyan light", Cyan * .77f);
+            teamMaterials[0] = pink; teamMaterials[1] = cyan;
             var lamp = Flat("Warm overhead diffuser", new Color(.82f, .68f, .43f));
             Box("Rear concrete wall", new Vector3(0, 2.3f, -3.85f), new Vector3(16, 4.6f, .3f), wall);
             for (int i = -3; i <= 3; i++)
@@ -120,12 +145,32 @@ namespace DollFight
                     stripe.transform.rotation = Quaternion.Euler(0, -35, 0);
                 }
             }
-            GroundRing(2.25f, .025f, paint);
             Box("Floor centre stroke", new Vector3(0, .007f, 0), new Vector3(.028f, .008f, .45f), paint);
             Box("Floor centre stroke", new Vector3(0, .007f, 0), new Vector3(.45f, .008f, .028f), paint);
+            BatchFixedProps();
+            GroundRing(2.25f, .025f, paint);
             var stencil = Flat("Original wall stencil", new Color(.24f, .29f, .33f));
             Lettering("Original DollFight wall identity", "DOLL / FIGHT", new Vector3(0, 2.64f, -3.47f), .052f, stencil);
             Lettering("Arena identifier", "UNDERGROUND    //    01", new Vector3(0, 2.29f, -3.46f), .012f, stencil);
+        }
+
+        void BatchFixedProps()
+        {
+            // Batch before adding text, moving shadows, and impact effects. Unity
+            // keeps per-prop visibility, materials, and real-time light selection.
+            var filters = artRoot.GetComponentsInChildren<MeshFilter>();
+            var meshes = new HashSet<Mesh>();
+            foreach (var filter in filters) meshes.Add(filter.sharedMesh);
+            StaticBatchingUtility.Combine(artRoot.gameObject);
+
+            int batched = 0;
+            foreach (var filter in filters)
+            {
+                if (!filter.GetComponent<MeshRenderer>().isPartOfStaticBatch) continue;
+                batched++;
+                if (meshes.Add(filter.sharedMesh)) Own(filter.sharedMesh);
+            }
+            Debug.Log($"DollFight arena: {batched}/{filters.Length} fixed props in static GPU buffers.");
         }
 
         void Lettering(string label, string text, Vector3 position, float size, Material material)
@@ -161,6 +206,13 @@ namespace DollFight
         void BuildLighting()
         {
             bool studio = demo.createDefaultEnvironment;
+            RenderSettings.fog = studio;
+            if (studio)
+            {
+                RenderSettings.fogMode = FogMode.ExponentialSquared;
+                RenderSettings.fogColor = new Color(.12f, .135f, .18f);
+                RenderSettings.fogDensity = .032f;
+            }
             RenderSettings.ambientMode = AmbientMode.Trilight;
             RenderSettings.ambientSkyColor = studio ? new Color(.5f, .54f, .59f) : new Color(.36f, .4f, .48f);
             RenderSettings.ambientEquatorColor = studio ? new Color(.32f, .35f, .39f) : new Color(.23f, .26f, .32f);
@@ -185,6 +237,7 @@ namespace DollFight
             {
                 var light = NewLight("Team wall wash", LightType.Point, side < 0 ? Pink : Cyan, 1.05f);
                 light.transform.position = new Vector3(side * 3.8f, 1.4f, -2.6f); light.range = 4;
+                teamLights[side < 0 ? 0 : 1] = light;
             }
         }
 
@@ -216,21 +269,197 @@ namespace DollFight
                 go.transform.rotation = Quaternion.Euler(90, 0, 0); go.SetActive(false);
                 shadows[p, f] = go.transform; shadowMaterials[p, f] = material;
             }
+            for (int p = 0; p < 2; p++)
+            {
+                var material = Own(new Material(shader) { name = "Primary weight contact", mainTexture = texture,
+                    color = new Color(.012f, .016f, .029f, .25f) });
+                var go = GameObject.CreatePrimitive(PrimitiveType.Quad); go.name = "Primary weight ground contact";
+                go.transform.SetParent(artRoot, false); Destroy(go.GetComponent<Collider>());
+                var renderer = go.GetComponent<Renderer>();
+                renderer.sharedMaterial = material; renderer.shadowCastingMode = ShadowCastingMode.Off;
+                go.transform.rotation = Quaternion.Euler(90, 0, 0); go.SetActive(false);
+                primaryShadows[p] = go.transform; primaryShadowMaterials[p] = material;
+            }
         }
 
         void LateUpdate()
         {
             if (demo == null || !demo.Ready) return;
-            for (int p = 0; p < 2; p++) for (int f = 0; f < 2; f++)
+            float dt = Mathf.Min(Time.unscaledDeltaTime, .05f);
+            for (int p = 0; p < 2; p++)
             {
-                var shadow = shadows[p, f]; if (shadow == null) continue;
-                var foot = demo.Actors[p].Bones[f == 0 ? 13 : 17];
-                float height = Mathf.Max(0, foot.position.y - .07f);
-                float strength = Mathf.Clamp01(1 - height / .55f);
-                shadow.gameObject.SetActive(strength > .01f);
-                shadow.position = new Vector3(foot.position.x, .012f, foot.position.z);
-                shadow.localScale = new Vector3(.44f + height * .2f, .3f + height * .2f, 1);
-                shadowMaterials[p, f].color = new Color(.018f, .022f, .033f, .34f * strength * strength);
+                Transform left = null, right = null;
+                for (int f = 0; f < 2; f++)
+                {
+                    var shadow = shadows[p, f]; if (shadow == null) continue;
+                    var foot = demo.Actors[p].Bones[f == 0 ? 13 : 17];
+                    if (f == 0) left = foot; else right = foot;
+                    float height = Mathf.Max(0, foot.position.y - .07f);
+                    float strength = Mathf.Clamp01(1 - height / .55f);
+                    shadow.gameObject.SetActive(strength > .01f);
+                    shadow.position = new Vector3(foot.position.x, .012f, foot.position.z);
+                    shadow.localScale = new Vector3(.44f + height * .2f, .3f + height * .2f, 1);
+                    shadowMaterials[p, f].color = new Color(.018f, .022f, .033f, .34f * strength * strength);
+                }
+                UpdatePrimaryShadow(p, left, right);
+            }
+            UpdateTeamLights(dt);
+            UpdateGroundImpulses(dt);
+        }
+
+        void UpdatePrimaryShadow(int player, Transform left, Transform right)
+        {
+            var shadow = primaryShadows[player];
+            if (shadow == null || left == null || right == null) return;
+            float leftHeight = Mathf.Max(0, left.position.y - .07f), rightHeight = Mathf.Max(0, right.position.y - .07f);
+            float leftWeight = 1 / (1 + leftHeight * 5), rightWeight = 1 / (1 + rightHeight * 5);
+            Vector3 centre = (left.position * leftWeight + right.position * rightWeight) / (leftWeight + rightWeight);
+            float strength = Mathf.Clamp01(1 - Mathf.Min(leftHeight, rightHeight) / .72f);
+            float span = Vector2.Distance(new Vector2(left.position.x, left.position.z), new Vector2(right.position.x, right.position.z));
+            shadow.gameObject.SetActive(strength > .01f);
+            shadow.position = new Vector3(centre.x, .010f, centre.z);
+            shadow.localScale = new Vector3(.68f + span * .34f, .43f + span * .12f, 1);
+            primaryShadowMaterials[player].color = new Color(.012f, .016f, .029f, .28f * strength * strength);
+        }
+
+        void UpdateTeamLights(float dt)
+        {
+            var frame = demo.CurrentFrame;
+            for (int p = 0; p < 2; p++)
+            {
+                teamBoost[p] = Mathf.MoveTowards(teamBoost[p], 0, dt * 1.65f);
+                bool full = frame?.power != null && frame.power.Length > p && frame.power[p] >= LiveCombat.FullPower &&
+                    frame.ultimateUsed != null && frame.ultimateUsed.Length > p && !frame.ultimateUsed[p] &&
+                    frame.ultimateCooldown != null && frame.ultimateCooldown.Length > p && frame.ultimateCooldown[p] <= 0 &&
+                    frame.roundState == "fighting";
+                float breath = .76f + .11f * Mathf.Sin(Time.unscaledTime * 2.1f + p * 1.7f);
+                float flare = teamBoost[p] + (full ? .55f + .16f * Mathf.Sin(Time.unscaledTime * 8) : 0);
+                Color team = p == 0 ? Pink : Cyan;
+                if (teamMaterials[p] != null)
+                {
+                    Color strip = team * (breath + flare * 1.65f); strip.a = 1;
+                    teamMaterials[p].color = strip;
+                }
+                if (teamLights[p] != null) teamLights[p].intensity = .85f + breath * .35f + flare * 2.25f;
+            }
+        }
+
+        void OnImpact(DuelImpact impact)
+        {
+            var contact = impact.contact;
+            if (contact == null) return;
+            if (contact.attacker >= 0 && contact.attacker < 2 &&
+                (contact.comboCount > 1 || impact.heavy || impact.kind == DuelImpactKind.GuardBreak))
+                teamBoost[contact.attacker] = Mathf.Max(teamBoost[contact.attacker], contact.comboCount > 1 ? 1.15f : .82f);
+            bool groundHit = impact.kind == DuelImpactKind.GuardBreak || impact.kind == DuelImpactKind.Hit && impact.heavy;
+            if (!groundHit || contact.defender < 0 || contact.defender > 1 || demo.Actors == null ||
+                demo.Actors.Length <= contact.defender || demo.Actors[contact.defender] == null ||
+                demo.Actors[contact.defender].Bones == null) return;
+            Vector3 at = demo.Actors[contact.defender].Bones[0].position;
+            GroundImpact(at, impact.color, impact.kind == DuelImpactKind.GuardBreak ? 1.2f : 1);
+        }
+
+        void OnCleared()
+        {
+            System.Array.Clear(teamBoost, 0, teamBoost.Length);
+            foreach (var pulse in groundPulses) { pulse.age = -1; pulse.gameObject.SetActive(false); }
+        }
+
+        public void GroundImpact(Vector3 at, Color color, float strength = 1)
+        {
+            float gain = feedback != null ? Mathf.Clamp(feedback.intensity, 0, 1.5f) : 1f;
+            if (groundPulses.Count == 0 || !DuelParticleDirector.Enabled || gain <= 0) return;
+            GroundPulse chosen = groundPulses[0];
+            foreach (var pulse in groundPulses)
+            {
+                if (pulse.age < 0) { chosen = pulse; break; }
+                if (chosen.age >= 0 && pulse.age / pulse.duration > chosen.age / chosen.duration) chosen = pulse;
+            }
+            chosen.age = 0;
+            chosen.duration = Mathf.Lerp(.32f, .48f, Mathf.Clamp01(strength));
+            chosen.radius = Mathf.Lerp(.55f, 1.15f, Mathf.Clamp01(strength));
+            chosen.color = new Color(color.r, color.g, color.b, Mathf.Clamp01(.78f * gain));
+            chosen.gameObject.transform.position = new Vector3(at.x, .024f, at.z);
+            chosen.gameObject.SetActive(true);
+        }
+
+        void UpdateGroundImpulses(float dt)
+        {
+            foreach (var pulse in groundPulses)
+            {
+                if (pulse.age < 0) continue;
+                pulse.age += dt;
+                if (pulse.age >= pulse.duration || !DuelParticleDirector.Enabled)
+                { pulse.age = -1; pulse.gameObject.SetActive(false); continue; }
+                float t = pulse.age / pulse.duration;
+                float diameter = Mathf.Lerp(.12f, pulse.radius * 2, Mathf.Sqrt(t));
+                pulse.gameObject.transform.localScale = new Vector3(diameter, diameter, 1);
+                Color color = pulse.color; color.a *= Mathf.Pow(1 - t, 1.7f);
+                pulse.material.color = color;
+            }
+        }
+
+        void BuildGroundImpacts()
+        {
+            var shader = Resources.Load<Shader>("DollFight/Shaders/ContactShadow");
+            if (shader == null) return;
+            var texture = Own(new Texture2D(64, 64, TextureFormat.RGBA32, false) { name = "Ground shock ring", wrapMode = TextureWrapMode.Clamp });
+            var pixels = new Color[64 * 64];
+            for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++)
+            {
+                float r = new Vector2((x + .5f) / 32 - 1, (y + .5f) / 32 - 1).magnitude;
+                // A clear leading edge and softer trailing ripple both fade before the quad boundary.
+                float edge = Mathf.Exp(-Mathf.Pow((r - .78f) / .043f, 2));
+                float wake = .32f * Mathf.Exp(-Mathf.Pow((r - .62f) / .075f, 2));
+                float alpha = edge + wake;
+                pixels[y * 64 + x] = new Color(1, 1, 1, alpha);
+            }
+            texture.SetPixels(pixels); texture.Apply();
+            for (int i = 0; i < 12; i++)
+            {
+                var material = Own(new Material(shader) { name = "Ground shock ring", mainTexture = texture, color = Color.clear });
+                var go = GameObject.CreatePrimitive(PrimitiveType.Quad); go.name = "Expanding ground impact";
+                go.transform.SetParent(artRoot, false); go.transform.rotation = Quaternion.Euler(90, 0, 0);
+                Destroy(go.GetComponent<Collider>());
+                var renderer = go.GetComponent<Renderer>(); renderer.sharedMaterial = material; renderer.shadowCastingMode = ShadowCastingMode.Off;
+                go.SetActive(false);
+                groundPulses.Add(new GroundPulse { gameObject = go, material = material });
+            }
+        }
+
+        void BuildLightCones()
+        {
+            var shader = Resources.Load<Shader>("DollFight/Shaders/LightCone");
+            if (shader == null || !shader.isSupported) return;
+            const int segments = 32;
+            var vertices = new Vector3[(segments + 1) * 2];
+            var uv = new Vector2[vertices.Length];
+            var triangles = new int[segments * 6];
+            for (int i = 0; i <= segments; i++)
+            {
+                float angle = i * Mathf.PI * 2 / segments;
+                Vector3 radial = new Vector3(Mathf.Cos(angle), 0, Mathf.Sin(angle));
+                vertices[i * 2] = radial * .23f;
+                vertices[i * 2 + 1] = radial * 1.28f + Vector3.down * 3.28f;
+                uv[i * 2] = new Vector2(i / (float)segments, 0);
+                uv[i * 2 + 1] = new Vector2(i / (float)segments, 1);
+                if (i == segments) continue;
+                int t = i * 6, v = i * 2;
+                triangles[t] = v; triangles[t + 1] = v + 2; triangles[t + 2] = v + 1;
+                triangles[t + 3] = v + 1; triangles[t + 4] = v + 2; triangles[t + 5] = v + 3;
+            }
+            var mesh = Own(new Mesh { name = "Fake volumetric cone", vertices = vertices, triangles = triangles, uv = uv });
+            mesh.RecalculateNormals(); mesh.RecalculateBounds();
+            foreach (int side in new[] { -1, 1 })
+            {
+                var material = Own(new Material(shader) { name = "Soft overhead volume",
+                    color = side < 0 ? new Color(1f, .77f, .68f, .15f) : new Color(.62f, .82f, 1f, .14f) });
+                var go = new GameObject("Fake volumetric overhead beam");
+                go.transform.SetParent(artRoot, false); go.transform.position = new Vector3(side * 3.5f, 3.38f, -1.8f);
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                var renderer = go.AddComponent<MeshRenderer>(); renderer.sharedMaterial = material;
+                renderer.shadowCastingMode = ShadowCastingMode.Off; renderer.receiveShadows = false;
+                renderer.lightProbeUsage = LightProbeUsage.Off; renderer.reflectionProbeUsage = ReflectionProbeUsage.Off;
             }
         }
 
@@ -281,6 +510,7 @@ namespace DollFight
 
         void OnDestroy()
         {
+            if (feedback != null) { feedback.Impacted -= OnImpact; feedback.Cleared -= OnCleared; }
             StopAllCoroutines();
             foreach (var portrait in portraits) if (portrait != null) { portrait.Release(); Destroy(portrait); }
             foreach (var item in owned) if (item != null) Destroy(item);

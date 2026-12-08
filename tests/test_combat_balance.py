@@ -102,6 +102,37 @@ def test_duplicate_event_id_never_creates_a_second_strike():
     assert len(resolver.events) == 1
 
 
+def test_match_stats_count_only_accepted_punches_and_actual_health_removed():
+    resolver, points = CombatResolver(), arena()
+    # A whiff starts, a second punch during recovery is rejected, and a kick
+    # whiffs. The final head punch connects for more than the remaining HP.
+    resolver.process(points, OPEN, command(), VALID, 0)
+    resolver.process(points, OPEN, command(identifier="busy"), VALID, 0.1)
+    resolver.process(points, OPEN, command(action="right_kick", identifier="kick"), VALID, 1)
+    resolver.health[1] = 3
+    points[0, 10] = points[1, 4]
+    resolver.process(points, OPEN, command(action="right_hook", identifier="ko"), VALID, 2)
+    p1, p2 = resolver.match_stats
+    assert (p1.punch_attempts, p1.punch_hits, p1.max_combo, p1.headshots) == (2, 1, 1, 1)
+    assert p1.total_damage == p2.damage_taken == 3
+    assert p2.punch_attempts == p2.total_damage == 0
+
+
+def test_match_stats_credit_a_geometrically_verified_dodge_to_the_defender():
+    resolver, points = CombatResolver(), arena()
+    points[0, 7] = [0.5, 1.9, 0]
+    resolver.process(points, OPEN, command(), VALID, 0)
+    points[1, 4, 2] = 0.9
+    resolver.process(points, OPEN, [[], []], VALID, 0.05)
+    points[0, 7] = [1, 1.9, 0]
+    resolver.process(points, OPEN, [[], []], VALID, 0.16)
+    resolver.process(points, OPEN, [[], []], VALID, 0.33)
+    assert [e["outcome"] for e in resolver.events] == ["evaded"]
+    attacker, defender = resolver.match_stats
+    assert defender.perfect_dodges == 1 and attacker.perfect_dodges == 0
+    assert attacker.punch_attempts == 1 and attacker.punch_hits == 0
+
+
 def test_target_tracking_recovery_does_not_sweep_a_phantom_body():
     resolver, points = CombatResolver(), arena()
     points[0, 7] = [0, 1.3, 0]

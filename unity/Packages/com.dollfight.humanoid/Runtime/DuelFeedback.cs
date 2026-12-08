@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
+using ImpactKind = DollFight.DuelImpactKind;
 
 namespace DollFight
 {
@@ -14,15 +15,32 @@ namespace DollFight
         public string action, outcome, label;
         public float damage;
         public int comboCount;
-        public bool counter, heavyPunish;
+        public bool counter, heavyPunish, critical;
         // Same canonical stage coordinates as DuelCapsule; convert at presentation.
         public Vector3 position;
+    }
+
+    public enum DuelImpactKind { Hit, Block, Parry, GuardBreak, Glancing, Dodge, Clash }
+
+    /// <summary>Presentation copy of one consumed contact, delivered once to visual listeners.</summary>
+    public struct DuelImpact
+    {
+        public DuelContact contact;
+        public DuelImpactKind kind;
+        public Vector3 world;
+        public Color color;
+        public float power;
+        public bool heavy, live;
     }
 
     // Only this component consumes contacts. Rendering any number of cameras or
     // IMGUI passes never creates another sound, impulse, or gameplay event.
     public sealed class DuelFeedback : MonoBehaviour
     {
+        /// <summary>Raised once per consumed impact, after the existing sound/shake bookkeeping.</summary>
+        public event Action<DuelImpact> Impacted;
+        /// <summary>Raised whenever transient presentation must disappear (seek, pause, focus loss, reset).</summary>
+        public event Action Cleared;
         public bool soundEnabled = true, shakeEnabled = true, hapticsEnabled = true;
         // Explicit diagnostic opt-in; normal gameplay still pauses feedback on focus loss.
         public bool ignoreApplicationFocus;
@@ -48,14 +66,13 @@ namespace DollFight
         Vector3 appliedPosition;
         Quaternion appliedRotation = Quaternion.identity;
         Texture2D ring, glow, slash;
-        Font font;
+        Font font, displayFont;
         GUIStyle impactText;
         AudioClip[] clips, sampledClips;
         AudioSource[] voices;
         double[] voiceUntil;
         int nextVoice;
 
-        enum ImpactKind { Hit, Block, Parry, GuardBreak, Glancing, Dodge }
 
         struct PendingContact
         {
@@ -108,15 +125,21 @@ namespace DollFight
 
         // The live resolver delivers each contact once, including both sides of a trade.
         // It owns the sensor clock. Only the local pose renderer performs live hitstop.
-        public void EmitLive(DuelContact contact)
+        public void EmitLive(DuelContact contact, Color? hitColor = null)
         {
             if (!activePlayback || !focused || applicationPaused || !isActiveAndEnabled ||
                 contact == null || !IsImpact(contact.outcome)) return;
-            Emit(contact, live: true);
-            int player = contact.outcome == "parry" || contact.outcome == "perfect_dodge" ? contact.defender : contact.attacker;
+            Emit(contact, live: true, hitColor: hitColor);
+            int player = contact.outcome == "parry" || contact.outcome == "perfect_dodge" ||
+                contact.outcome == "reflect" || contact.outcome == "deflect" ? contact.defender : contact.attacker;
             if (player < 0 || player > 1) return;
             liveSideContact[player] = contact;
             liveSideTime[player] = Now;
+            if (contact.outcome == "clash")
+            {
+                liveSideContact[1 - player] = contact;
+                liveSideTime[1 - player] = liveSideTime[player];
+            }
         }
 
         public DuelContact LiveContact(int player, out float age)
@@ -239,10 +262,12 @@ namespace DollFight
                     Color color = pulse.color;
                     if (pulse.kind == ImpactKind.Glancing)
                     {
-                        DrawFlecks(pulse, center, age, scale * .54f, strength * .8f, 4);
+                        if (!DuelParticleDirector.Enabled) DrawFlecks(pulse, center, age, scale * .54f, strength * .8f, 4);
                     }
                     else if (pulse.kind == ImpactKind.Dodge)
-                        DrawDodge(pulse, center, age, scale, strength);
+                    {
+                        if (!DuelParticleDirector.Enabled) DrawDodge(pulse, center, age, scale, strength);
+                    }
                     else if (pulse.kind == ImpactKind.Block || pulse.kind == ImpactKind.Parry)
                         DrawGuard(pulse, center, age, scale, strength);
                     else
@@ -256,13 +281,17 @@ namespace DollFight
                     float pop = 1 + 0.2f * Mathf.Clamp01(1 - age / 0.09f);
                     Rect labelRect = new Rect(center.x + side * (35 + age * 16) * scale - 36 * scale,
                         center.y + (lane - age * 38) * scale, 72 * scale, 30 * scale);
-                    float textSize = pulse.kind == ImpactKind.Glancing ? 14 : pulse.kind == ImpactKind.GuardBreak ? 23 : 19;
+                    float textSize = pulse.kind == ImpactKind.Glancing ? 16 : pulse.kind == ImpactKind.GuardBreak ? 30 : 25;
                     impactText.fontSize = Mathf.Max(9, Mathf.RoundToInt(textSize * scale * pop));
-                    GUI.color = new Color(0.025f, 0.035f, 0.055f, fade * strength);
-                    GUI.Label(new Rect(labelRect.x + scale, labelRect.y + 2 * scale, labelRect.width, labelRect.height), pulse.damageText, impactText);
-                    GUI.color = Color.Lerp(color, new Color(1, 0.97f, 0.86f), 0.8f);
-                    GUI.color = new Color(GUI.color.r, GUI.color.g, GUI.color.b, fade * strength);
-                    GUI.Label(labelRect, pulse.damageText, impactText);
+                    impactText.font = HasWideGlyph(pulse.damageText) || displayFont == null ? font : displayFont;
+                    impactText.fontStyle = impactText.font == displayFont ? FontStyle.Normal : FontStyle.Bold;
+                    labelRect = new Rect(labelRect.x - 20 * scale, labelRect.y - 6 * scale, labelRect.width + 40 * scale, labelRect.height + 12 * scale);
+                    GUI.color = new Color(1, 1, 1, Mathf.Clamp01(fade * strength * 1.3f));
+                    Color fillTop = Color.Lerp(color, new Color(1, 0.97f, 0.86f), 0.85f);
+                    Color fillLow = Color.Lerp(color, new Color(1, 0.97f, 0.86f), 0.25f);
+                    DuelUiArt.Lettering(labelRect, pulse.damageText, impactText, fillTop, new Color(0.03f, 0.02f, 0.06f, 1),
+                        Mathf.Max(1.2f, 2.4f * scale), fillLow, new Color(color.r * .6f, color.g * .6f, color.b * .6f, .9f),
+                        new Vector2(2.5f * scale, 3 * scale));
                 }
             }
             finally
@@ -294,6 +323,9 @@ namespace DollFight
             DrawSlash(center, length * 0.38f, width * 0.31f, angle + 72);
 
             float flash = Mathf.Clamp01(1 - age / (pulse.live ? .08f : .12f));
+            // The world particle director owns glow, sparks and rings when it is active;
+            // the overlay keeps only the crisp painted cuts so the two never double up.
+            if (DuelParticleDirector.Enabled) return;
             float size = (pulse.kind == ImpactKind.GuardBreak ? 86 : 62) * scale;
             GUI.color = WithAlpha(pulse.color, flash * 0.7f * strength);
             GUI.DrawTexture(new Rect(center.x - size, center.y - size, size * 2, size * 2), glow);
@@ -313,6 +345,18 @@ namespace DollFight
             bool parry = pulse.kind == ImpactKind.Parry;
             float progress = Mathf.Clamp01(age / (parry ? 0.32f : 0.25f));
             float fade = (1 - progress) * (1 - progress);
+            // Crisp 2D painted anime deflect cuts complement the 3D guard ring & sparks.
+            GUI.color = WithAlpha(pulse.color, fade * 0.88f * strength);
+            DrawSlash(center, (parry ? 88 : 58) * scale, (parry ? 9 : 6) * scale, -44);
+            if (parry)
+            {
+                GUI.color = new Color(1f, 0.98f, 0.88f, fade * 0.95f * strength);
+                DrawSlash(center, 74 * scale, 4.5f * scale, 46);
+                float star = (26 + progress * 14) * scale;
+                DuelUiArt.Draw(new Rect(center.x - star, center.y - star, star * 2, star * 2), DuelUiArt.Sparkle,
+                    new Color(0.88f, 1f, 0.96f, fade * strength));
+            }
+            if (DuelParticleDirector.Enabled) return;
             float radius = (18 + Mathf.Sqrt(progress) * (parry ? 62 : 45)) * scale;
             GUI.color = WithAlpha(pulse.color, fade * 0.95f * strength);
             GUI.DrawTexture(new Rect(center.x - radius, center.y - radius, radius * 2, radius * 2), ring);
@@ -374,9 +418,16 @@ namespace DollFight
         static Vector2 Direction(float radians) => new Vector2(Mathf.Cos(radians), Mathf.Sin(radians));
         static Color WithAlpha(Color color, float alpha) => new Color(color.r, color.g, color.b, Mathf.Clamp01(alpha));
 
-        void Emit(DuelContact contact, bool live = false)
+        void Emit(DuelContact contact, bool live = false, Color? hitColor = null)
         {
-            bool heavy = contact.damage >= 12 || string.Equals(contact.action, "heavy", StringComparison.OrdinalIgnoreCase) ||
+            EmitCore(contact, live, hitColor, out var impact);
+            try { Impacted?.Invoke(impact); }
+            catch (Exception e) { Debug.LogException(e); }
+        }
+
+        void EmitCore(DuelContact contact, bool live, Color? hitColor, out DuelImpact impact)
+        {
+            bool heavy = contact.damage >= 12 || contact.action == "wall_splat" || string.Equals(contact.action, "heavy", StringComparison.OrdinalIgnoreCase) ||
                 (contact.action != null && contact.action.IndexOf("kick", StringComparison.OrdinalIgnoreCase) >= 0);
             ImpactKind kind;
             float power, pause, gain = .88f;
@@ -388,8 +439,13 @@ namespace DollFight
                     kind = ImpactKind.Block; power = .3f; pause = .04f; sound = 2; gain = .58f;
                     color = new Color(.35f, .69f, 1); break;
                 case "parry":
+                case "reflect":
+                case "deflect":
                     kind = ImpactKind.Parry; power = .52f; pause = .05f; sound = 3; gain = .62f;
                     color = new Color(.46f, 1, .77f); break;
+                case "clash":
+                    kind = ImpactKind.Clash; power = .80f; pause = .065f; sound = 2;
+                    color = new Color(1, .87f, .52f); break;
                 case "guard_break":
                     kind = ImpactKind.GuardBreak; power = 1.2f; pause = .075f; sound = 4;
                     color = new Color(1, .76f, .22f); break;
@@ -403,14 +459,17 @@ namespace DollFight
                     kind = ImpactKind.Hit; power = heavy ? .95f : .65f; pause = heavy ? .065f : .045f;
                     if (contact.heavyPunish) power = 1.35f;
                     sound = heavy ? 1 : 0;
-                    color = contact.attacker == 0 ? new Color(.953f, .22f, .616f) : new Color(.251f, .812f, 1); break;
+                    color = hitColor ?? (contact.attacker == 0 ? new Color(.953f, .22f, .616f) : new Color(.251f, .812f, 1)); break;
             }
+            impact = new DuelImpact { contact = contact, kind = kind, color = color, power = power, heavy = heavy || contact.heavyPunish,
+                live = live, world = HumanoidReplay.StageToUnity(contact.position) };
             double now = Now;
             LastContact = contact;
             lastContactAt = now;
+            string damagePrefix = contact.critical ? "暴击 −" : kind == ImpactKind.Glancing ? "虚招 −" : "−";
             pulses.Add(new Pulse { contact = contact, started = now, power = power, kind = kind, live = live,
                 lifetime = kind == ImpactKind.GuardBreak ? 0.7f : 0.54f, color = color, seed = StableSeed(contact.id),
-                damageText = contact.damage > 0 ? (kind == ImpactKind.Glancing ? "虚招 −" : "−") + contact.damage.ToString("0.#") : null });
+                damageText = contact.damage > 0 ? damagePrefix + contact.damage.ToString("0.#") : null });
             float strength = Mathf.Clamp(intensity, 0, 1.5f);
             if (strength > 0)
             {
@@ -510,6 +569,8 @@ namespace DollFight
             if (voiceUntil != null) Array.Clear(voiceUntil, 0, voiceUntil.Length);
             nextVoice = 0;
             StopVibration();
+            try { Cleared?.Invoke(); }
+            catch (Exception e) { Debug.LogException(e); }
         }
 
         void StopVibration()
@@ -540,7 +601,8 @@ namespace DollFight
         }
 
         static bool IsImpact(string outcome) => outcome == "hit" || outcome == "guard_break" || outcome == "block" ||
-            outcome == "parry" || outcome == "glancing" || outcome == "perfect_dodge";
+            outcome == "parry" || outcome == "glancing" || outcome == "perfect_dodge" || outcome == "clash" ||
+            outcome == "reflect" || outcome == "deflect";
         static string ContactKey(DuelContact contact, int index) => !string.IsNullOrEmpty(contact.id) ? contact.id : "legacy:" + index;
         static float StableSeed(string id)
         {
@@ -553,7 +615,15 @@ namespace DollFight
         {
             if (impactText != null) return;
             font = Font.CreateDynamicFontFromOSFont(new[] { "Microsoft YaHei", "Arial" }, 22);
-            impactText = new GUIStyle(GUI.skin.label) { font = font, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
+            displayFont = Resources.Load<Font>("DollFight/Fonts/BarlowCondensed-ExtraBoldItalic");
+            impactText = new GUIStyle(GUI.skin.label) { font = font, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter, clipping = TextClipping.Overflow };
+        }
+
+        static bool HasWideGlyph(string text)
+        {
+            if (text == null) return false;
+            foreach (char c in text) if (c > 0x2FFF) return true;
+            return false;
         }
 
         static void DrawLine(Vector2 from, Vector2 to, float width)

@@ -120,18 +120,27 @@ void CSCalcViewData (uint3 id : SV_DispatchThreadID)
     if (idx >= _SplatCount)
         return;
 
-    SplatData splat = LoadSplatGeometry(idx);
+    SplatData splat = (SplatData)0;
+    splat.pos = LoadSplatPos(idx);
     SplatViewData view = (SplatViewData)0;
     
     float3 centerWorldPos = mul(_MatrixObjectToWorld, float4(splat.pos,1)).xyz;
+    float4 tint = 0;
+    if (_ImpactCount > 0)
+    {
+        float3 offset = SplatImpactOffset(idx, centerWorldPos, tint);
+        centerWorldPos += offset;
+        splat.pos += mul((float3x3)_MatrixWorldToObject, offset);
+    }
     float4 centerClipPos = mul(_MatrixVP, float4(centerWorldPos, 1));
     half opacityScale = _SplatOpacityScale;
-    float splatScale = _SplatScale;
+    float splatScale = _SplatScale * (1 - .78 * saturate(tint.a));
 
     view.pos.x = asfloat(0x7f800000u); // culled unless a visible center is written below
     bool behindCam = centerClipPos.w <= 0;
     if (!behindCam)
     {
+        LoadSplatGeometry(idx, splat);
         float4 boxRot = splat.rot;
         float3 boxSize = splat.scale;
 
@@ -158,13 +167,14 @@ void CSCalcViewData (uint3 id : SV_DispatchThreadID)
             view.axis1 = f32tof16(axis1.x) | (f32tof16(axis1.y) << 16);
             view.axis2 = f32tof16(axis2.x) | (f32tof16(axis2.y) << 16);
             // load color / SH only for splats that passed frustum culling
-            LoadSplatColor(idx, splat);
+            LoadSplatColor(idx, _SHOrder, splat);
             float3 worldViewDir = _VecWorldSpaceCameraPos.xyz - centerWorldPos;
             float3 objViewDir = mul((float3x3)_MatrixWorldToObject, worldViewDir);
             objViewDir = normalize(objViewDir);
 
             half4 col;
             col.rgb = ShadeSH(splat.sh, objViewDir, _SHOrder, _SHOnly != 0);
+            col.rgb = col.rgb * (1 - .65 * saturate(tint.a)) + tint.rgb;
             col.a = min(splat.opacity * opacityScale, 65000);
             view.color.x = (f32tof16(col.r) << 16) | f32tof16(col.g);
             view.color.y = (f32tof16(col.b) << 16) | f32tof16(col.a);

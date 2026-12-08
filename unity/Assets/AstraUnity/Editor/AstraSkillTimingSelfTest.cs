@@ -44,18 +44,20 @@ namespace AstraUnity.Editor
                 var controller = game.GetComponent<LiveDuelController>();
                 // Drive the production controller one frame at a time, independently of editor render speed.
                 controller.enabled = false;
-                CheckSweep(controller, .49f, .40f, .515f, .35f, DuelSkillContact.Hit);
-                CheckSweep(controller, .49f, .40f, .55f, .28f, DuelSkillContact.Hit);
-                CheckSweep(controller, .17f, .40f, .23f, -.80f, DuelSkillContact.Hit);
+                CheckSweep(controller, .49f, .59f, .515f, .54f, DuelSkillContact.Hit);
+                CheckSweep(controller, .49f, .59f, .55f, .47f, DuelSkillContact.Hit);
+                CheckSweep(controller, .17f, .59f, .23f, -.80f, DuelSkillContact.Hit);
                 CheckSweep(controller, 0, .90f, .65f, -.70f, DuelSkillContact.Hit);
                 CheckSweep(controller, .10f, .10f, .20f, -1f, DuelSkillContact.None);
-                CheckSweep(controller, .49f, .60f, .55f, .30f, DuelSkillContact.None);
-                CheckSweep(controller, .49f, .40f, .55f, .28f, DuelSkillContact.Block);
+                CheckSweep(controller, .49f, .79f, .55f, .49f, DuelSkillContact.None);
+                CheckSweep(controller, .49f, .59f, .55f, .47f, DuelSkillContact.Block);
                 CheckSweep(controller, .25f, .80f, .35f, -.80f, DuelSkillContact.None, pause: true);
                 CheckSweep(controller, .25f, .80f, .35f, .10f, DuelSkillContact.Hit, pause: true);
                 CheckBuzzer(controller, .85f);
                 CheckBuzzer(controller, .05f);
-                Debug.Log("ASTRA_SKILL_TIMING_TEST_PASS window entry, tail, whole window, both exclusions, guard and buzzer");
+                CheckUltimatePresentation(controller, game, 0);
+                CheckUltimatePresentation(controller, game, 1);
+                Debug.Log("ASTRA_SKILL_TIMING_TEST_PASS contact windows, guard, buzzer, both ultimate meshes and camera handoffs");
                 EditorApplication.Exit(0);
             }
             catch (Exception error) { Debug.LogException(error); EditorApplication.Exit(1); }
@@ -72,7 +74,7 @@ namespace AstraUnity.Editor
                 Array.Clear(pose.visible, 0, pose.visible.Length);
                 pose.guardMask = pose.parryMask = 0;
             }
-            // A right fist at x=0, pointing +X, intersects the head when its centre reaches x=.36.
+            // A right fist at x=0, pointing +X, intersects the head when its centre reaches x=.55.
             poses[0].visible[9] = poses[0].visible[10] = poses[1].visible[4] = true;
             poses[0].bones[9] = new Vector3(-.25f, 1.56f, 0);
             poses[0].bones[10] = new Vector3(0, 1.56f, 0);
@@ -124,6 +126,54 @@ namespace AstraUnity.Editor
                 Invoke(controller, "PresentSkill", finalStep);
             Check(!controller.Cinematic && combat.Fighters[1].hp == 32 && frame.health[1] == 32 &&
                 frame.roundWinner == 0 && frame.roundReason == "time", $"Wrong buzzer result at dt={finalStep}");
+        }
+
+        static void CheckUltimatePresentation(LiveDuelController controller, DollFightDemo game, int attacker)
+        {
+            var camera = game.MainCamera;
+            var character = game.SelectedCharacter(attacker);
+            controller.Restart();
+            var combat = Field<LiveCombat>(controller, "combat");
+            int hp = combat.Fighters[1 - attacker].hp;
+            SetStat(combat.Fighters[attacker], "power", LiveCombat.FullPower);
+            Invoke(controller, "StartSkill", attacker, DuelSkill.Super);
+            Check(combat.ResolveSkillContact(false, 0) == DuelSkillContact.Hit, "Ultimate fixture missed");
+            var position = camera.transform.position;
+            var rotation = camera.transform.rotation;
+            float fov = camera.fieldOfView;
+            Invoke(controller, "BeginPerformance", 0f);
+            Check(controller.ActiveUltimate == character.ultimate.displayName,
+                $"P{attacker + 1} selected {character.displayName} and activated {controller.ActiveUltimate}");
+            Invoke(controller, "PresentSkill", .9f);
+            Check(Vector3.Distance(camera.transform.position, position) > .1f, "Ultimate never moved the camera");
+            if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
+            {
+                var stage = controller.transform.Find("Duel ultimate set");
+                Check(stage != null && stage.gameObject.activeInHierarchy, "Ultimate set was not active");
+                Check(stage.GetComponentInChildren<Light>().color == character.ultimate.color,
+                    $"P{attacker + 1} ultimate light did not use {character.displayName}'s palette");
+                foreach (var filter in stage.GetComponentsInChildren<MeshFilter>())
+                {
+                    var vertices = filter.sharedMesh.vertices;
+                    for (int i = 0; i < vertices.Length; i++)
+                    {
+                        var v = vertices[i];
+                        if (!float.IsFinite(v.x) || !float.IsFinite(v.y) || !float.IsFinite(v.z))
+                            throw new InvalidOperationException($"P{attacker + 1} ultimate mesh '{filter.name}' has a non-finite vertex at {i}");
+                    }
+                }
+            }
+
+            Invoke(controller, "PresentSkill", 1.49f); // MIZORE's second jab
+            Invoke(controller, "PresentSkill", .37f); // arc finisher
+            Invoke(controller, "PresentSkill", .27f); // also covers the stone throw
+            Check(combat.Fighters[1 - attacker].hp == hp - LiveCombat.SuperDamage, "Incorrect ultimate damage");
+
+            // Observe the handoff itself, before the arena camera tracks the next live frame.
+            Invoke(controller, "ReleaseSkill", new object[] { null });
+            Check(!controller.Cinematic && Vector3.Distance(camera.transform.position, position) < .001f &&
+                Quaternion.Angle(camera.transform.rotation, rotation) < .05f && Mathf.Abs(camera.fieldOfView - fov) < .001f,
+                $"P{attacker + 1} ultimate did not restore the camera pose and lens at handoff");
         }
 
         static void SetStat(LiveFighterState state, string name, int value) =>

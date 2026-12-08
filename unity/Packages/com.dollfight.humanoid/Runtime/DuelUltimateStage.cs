@@ -17,8 +17,7 @@ namespace DollFight
         static readonly int FootContact = Shader.PropertyToID("_FootContact");
         static readonly int DstBlend = Shader.PropertyToID("_DstBlend");
         static readonly int Age = Shader.PropertyToID("_Age");
-        static readonly Color Fire = new Color(1.0f, .18f, .027f);
-        static readonly Color Gold = new Color(1.0f, .72f, .23f);
+        static readonly int Accent = Shader.PropertyToID("_Accent");
         static readonly Color Slate = new Color(.14f, .23f, .30f);
         static readonly Color Dust = new Color(.48f, .39f, .30f);
 
@@ -33,7 +32,8 @@ namespace DollFight
         int oldMask, attacker;
         Color oldBackground;
         CameraClearFlags oldClear;
-        DuelUltimateStyle style;
+        CharacterUltimate art;
+        bool StoneCourt => art.Style == DuelUltimateStyle.Stone;
         Vector3 origin, facing, impact, stomp;
         float hitAt;
         bool hit, stepped, audioPaused;
@@ -86,12 +86,12 @@ namespace DollFight
             root.SetActive(false);
         }
 
-        public void Begin(Camera view, HumanoidReplay[] actors, DuelUltimateStyle theme,
+        public void Begin(Camera view, HumanoidReplay[] actors, CharacterUltimate ultimate,
             int player, Vector3 center, Vector3 direction, float impactAt, DuelFeedback settings)
         {
             if (root == null) return;
             End();
-            style = theme;
+            art = ultimate;
             attacker = player;
             facing = direction;
             hitAt = impactAt;
@@ -101,24 +101,28 @@ namespace DollFight
             root.transform.SetPositionAndRotation(origin, Quaternion.identity);
             camera = view;
             oldMask = view.cullingMask;
+            floor.Visible = set.Visible = skyBox.Visible = true;
             oldBackground = view.backgroundColor;
             oldClear = view.clearFlags;
             view.clearFlags = CameraClearFlags.SolidColor;
-            bool ember = style == DuelUltimateStyle.Ember;
+            bool ember = !StoneCourt;
             var fog = ember ? new Color(.022f, .033f, .056f) : new Color(.036f, .062f, .086f);
             view.backgroundColor = fog;
-            view.cullingMask = FighterLayers | (1 << Layer);
+            view.cullingMask = FighterLayers | (1 << Layer) | (1 << DuelParticleDirector.ArenaFxLayer);
             ground.SetColor(FogTint, fog);
+            ground.SetColor(Accent, art.color);
+            sky.SetColor(Accent, art.color);
+            rock.SetColor(Accent, art.color);
             ground.SetFloat(Theme, ember ? 0 : 1);
             sky.SetFloat(Theme, ember ? 0 : 1);
             rock.SetColor(FogTint, fog);
             rock.SetFloat(Theme, ember ? 0 : 1);
-            rim.color = ember ? new Color(1, .32f, .13f) : new Color(.49f, .79f, 1);
+            rim.color = art.color;
             BuildBackdrop(ember);
             fragments.Begin();
             fragments.Upload();
             root.SetActive(true);
-            audio.clip = tracks[(int)style];
+            audio.clip = tracks[StoneCourt ? 1 : 0];
             SyncAudio(true, settings);
             if (audio.clip != null) audio.Play();
         }
@@ -127,6 +131,13 @@ namespace DollFight
         {
             impact = point - origin;
             hit = true;
+        }
+
+        public void RevealScan(int layers)
+        {
+            if (!Active || (layers & oldMask) == 0) return;
+            camera.cullingMask |= layers & oldMask;
+            floor.Visible = set.Visible = skyBox.Visible = false;
         }
 
         public void SyncAudio(bool playing, DuelFeedback settings)
@@ -142,7 +153,7 @@ namespace DollFight
         public void Draw(float age, HumanoidReplay[] actors)
         {
             if (!Active) return;
-            bool ember = style == DuelUltimateStyle.Ember;
+            bool ember = !StoneCourt;
             var actor = actors[attacker].Bones;
             var other = actors[1 - attacker].Bones;
             Vector3 source = actor[0].position - origin;
@@ -198,20 +209,20 @@ namespace DollFight
                     Vector3.up * height;
                 float fade = Mathf.Sin(Mathf.PI * height / 4.2f);
                 Billboard(lightStreaks, position, .017f + p * .027f, .027f + p * .11f,
-                    Tint(Color.Lerp(Fire, Gold, p), fade * (.19f + .70f * p)));
+                    Tint(Color.Lerp(art.color, art.highlight, p), fade * (.19f + .70f * p)));
             }
             for (int i = 0; i < 6; i++)
             {
                 Vector3 point = Polar(i * Mathf.PI / 3 + time * .03f) * 4.0f + Vector3.up * .88f;
-                Billboard(lightStreaks, point, 2.3f, 1.34f, Tint(Fire, .032f));
+                Billboard(lightStreaks, point, 2.3f, 1.34f, Tint(art.color, .032f));
             }
             for (int i = 0; i < forgeLamps.Length; i++)
             {
                 Vector3 center = forgeLamps[i];
                 float flicker = .73f + Mathf.Sin(time * 10 + i * 4.02f) * .17f;
-                Billboard(lightStreaks, center + Vector3.up * .27f, .43f, .69f, Tint(Fire, flicker), 4);
-                Billboard(lightStreaks, center + Vector3.up * .18f, .31f, .44f, Tint(Gold, flicker * .75f), 4);
-                Billboard(lightStreaks, center + Vector3.up * .19f, 1.85f, 1.17f, Tint(Fire, flicker * .14f));
+                Billboard(lightStreaks, center + Vector3.up * .27f, .43f, .69f, Tint(art.color, flicker), 4);
+                Billboard(lightStreaks, center + Vector3.up * .18f, .31f, .44f, Tint(art.highlight, flicker * .75f), 4);
+                Billboard(lightStreaks, center + Vector3.up * .19f, 1.85f, 1.17f, Tint(art.color, flicker * .14f));
             }
         }
 
@@ -232,13 +243,14 @@ namespace DollFight
                     point = Vector3.Lerp(point, hand, Mathf.Pow(u, 3) * (strand < 2 ? .83f : .49f));
                     Vector3 side = Vector3.Cross(Polar(a + Mathf.PI * .5f) + .37f * Vector3.up,
                         (camera.transform.position - origin - point).normalized).normalized;
-                    float envelope = Mathf.Pow(Mathf.Sin(u * Mathf.PI), .70f);
+                    // Sin(PI) can round just below zero at the last vertex.
+                    float envelope = Mathf.Pow(Mathf.Max(0f, Mathf.Sin(u * Mathf.PI)), .70f);
                     side *= (.065f + .085f * u) * envelope;
                     if (i > 0)
                     {
-                        Color color = Tint(Color.Lerp(Fire, Gold, u * .82f), glow * (.26f + .57f * envelope));
+                        Color color = Tint(Color.Lerp(art.color, art.highlight, u * .82f), glow * (.26f + .57f * envelope));
                         lightStreaks.Quad(from - oldSide * 2.3f, from + oldSide * 2.3f, point + side * 2.3f, point - side * 2.3f,
-                            Tint(Fire, glow * envelope * .22f), 2);
+                            Tint(art.color, glow * envelope * .22f), 2);
                         lightStreaks.Quad(from - oldSide, from + oldSide, point + side, point - side, color, 2);
                     }
                     from = point;
@@ -259,7 +271,7 @@ namespace DollFight
                 float spread = Noise(i + 4), height = (1.47f + 1.24f * spread) * Mathf.Lerp(.56f, 1, Ramp(0, .15f, age));
                 Vector3 flame = columnBase + Polar(i * 2.40f + age * 1.6f) *
                     (.08f + spread * .39f + .18f * age) + Vector3.up * (height * .51f);
-                Color hue = Color.Lerp(Fire, Gold, i / 12f);
+                Color hue = Color.Lerp(art.color, art.highlight, i / 12f);
                 Billboard(lightStreaks, flame, .55f + spread * .73f, height, Tint(hue, column * (.22f + .22f * spread)), 4);
             }
             float flare = Ramp(.025f, .12f, age) * (1 - Ramp(.29f, .79f, age));
@@ -268,10 +280,10 @@ namespace DollFight
                 Vector3 flame = columnBase + facing * (.12f + age * .58f) +
                     Polar(i * 2.399f + age * 2.8f) * (.34f + .60f * age) +
                     Vector3.up * (1.06f + i * .22f + age * 1.22f);
-                Billboard(lightStreaks, flame, .76f + .39f * age, 1.85f, Tint(i % 2 == 0 ? Fire : Gold, .44f * flare), 4);
+                Billboard(lightStreaks, flame, .76f + .39f * age, 1.85f, Tint(i % 2 == 0 ? art.color : art.highlight, .44f * flare), 4);
             }
             Billboard(lightStreaks, basePoint + Vector3.up * .68f, 1.28f, 1.65f,
-                Tint(new Color(1, .88f, .52f), .79f * Mathf.Exp(-18 * age)));
+                Tint(Color.Lerp(art.highlight, Color.white, .35f), .79f * Mathf.Exp(-18 * age)));
             for (int i = 0; i < 82; i++)
             {
                 float p = Noise(i + 67), q = Noise(i + 109);
@@ -280,7 +292,7 @@ namespace DollFight
                 float h = .14f + q * .47f + age * (.91f + 3.65f * q);
                 Vector3 position = basePoint + Polar(a) * radius + Vector3.up * h + facing * (.39f * age);
                 float fade = (1 - Ramp(.58f + p * .20f, 1.18f, age)) * (1 - q * .4f);
-                Color hue = Color.Lerp(Fire, Gold, .23f + q * .71f);
+                Color hue = Color.Lerp(art.color, art.highlight, .23f + q * .71f);
                 float width = .023f + .102f * p * glow;
                 Billboard(lightStreaks, position, width, width * (1.9f + q * 3.1f), Tint(hue, fade * .90f));
             }
@@ -324,7 +336,7 @@ namespace DollFight
             }
             if (strength > 1)
             {
-                Billboard(lightStreaks, site + Vector3.up * .28f, .92f, .65f, Tint(Gold, .6f * Mathf.Exp(-age * 21)));
+                Billboard(lightStreaks, site + Vector3.up * .28f, .92f, .65f, Tint(art.highlight, .6f * Mathf.Exp(-age * 21)));
             }
         }
 
@@ -397,6 +409,8 @@ namespace DollFight
 
         sealed class Batch : IDisposable
         {
+            readonly MeshRenderer renderer;
+            public bool Visible { set => renderer.enabled = value; }
             readonly Mesh mesh;
             readonly Vector3[] positions;
             readonly Vector3[] normals;
@@ -417,7 +431,7 @@ namespace DollFight
                 var item = new GameObject(name) { layer = Layer };
                 item.transform.SetParent(parent, false);
                 item.AddComponent<MeshFilter>().sharedMesh = mesh;
-                var renderer = item.AddComponent<MeshRenderer>();
+                renderer = item.AddComponent<MeshRenderer>();
                 renderer.sharedMaterial = material;
                 renderer.shadowCastingMode = ShadowCastingMode.Off;
                 renderer.receiveShadows = false;
