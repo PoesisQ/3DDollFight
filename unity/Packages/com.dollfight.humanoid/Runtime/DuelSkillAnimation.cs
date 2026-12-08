@@ -28,8 +28,9 @@ namespace DollFight
         public bool Ultimate => Cinematic && skill == DuelSkill.Super;
         public CharacterUltimate UltimateArt { get; private set; }
         bool StoneThrow => UltimateArt.Style == DuelUltimateStyle.Stone;
-        public float Duration => Ultimate ? (StoneThrow ? 4.80f : 4.62f) : ComboDuration;
-        public float ImpactAt => StoneThrow ? StoneImpact : EmberImpact;
+        public bool AlternateCut { get; private set; }
+        public float Duration => Ultimate ? (AlternateCut ? (StoneThrow ? SwingEnd : QuakeEnd) : (StoneThrow ? 4.80f : 4.62f)) : ComboDuration;
+        public float ImpactAt => AlternateCut ? (StoneThrow ? SwingImpact : QuakeImpact) : (StoneThrow ? StoneImpact : EmberImpact);
         public Vector3 Center => pairCenter;
         public Vector3 Direction => direction;
         public float Age(float clock) => clock - startAt;
@@ -52,6 +53,8 @@ namespace DollFight
         {
             Attacker = attacker;
             UltimateArt = art;
+            AlternateCut = move == DuelSkill.Super && art != null &&
+                (art.Style == DuelUltimateStyle.Quake || art.Style == DuelUltimateStyle.Stone);
             skill = move;
             startAt = clock;
             Cinematic = false;
@@ -112,6 +115,7 @@ namespace DollFight
             cameraFov = camera.fieldOfView;
             cameraSide = Vector3.Cross(direction, Vector3.up);
             if (Vector3.Dot(cameraSide, cameraPosition - pairCenter) < 0) cameraSide = -cameraSide;
+            if (AlternateCut) PreparePerformance(actors);
         }
 
         public void PoseCinematic(float clock)
@@ -119,7 +123,8 @@ namespace DollFight
             float age = Age(clock);
             if (Ultimate)
             {
-                if (StoneThrow) PoseStone(age);
+                if (AlternateCut) PoseAlternate(age);
+                else if (StoneThrow) PoseStone(age);
                 else PoseArc(age);
                 return;
             }
@@ -176,7 +181,12 @@ namespace DollFight
         public void PositionCamera(Camera camera, float clock)
         {
             float age = Age(clock);
-            if (Ultimate) { PositionUltimateCamera(camera, age); return; }
+            if (Ultimate)
+            {
+                if (AlternateCut) PositionAlternateCamera(camera, age);
+                else PositionUltimateCamera(camera, age);
+                return;
+            }
             float zoom = Ease(0, .16f, age) * (1 - Ease(1.85f, ComboDuration, age));
             float slide = Ease(.98f, 1.79f, age);
             Vector3 center = pairCenter + Vector3.up * .11f + direction * (.22f * slide);
@@ -233,6 +243,41 @@ namespace DollFight
                 (side * x + Vector3.up * y + facing * z) * Scale;
             public Vector3 Joint(int index) => bones[index].position;
             public Vector3 Ankle(bool left) => bones[left ? 13 : 17].position;
+
+            public void StageFoot(bool left, Vector3 local, float pitch)
+            {
+                int i = left ? 11 : 15;
+                Bend(i, At(local.x, local.y, local.z), facing + side * (left ? -.26f : .26f));
+                bones[i + 2].rotation = Quaternion.AngleAxis(pitch, side) * yaw * rotations[i + 2];
+            }
+
+            public void RotatePelvis(Quaternion rotation) => bones[0].rotation = rotation * bones[0].rotation;
+            public void Translate(Vector3 move) => bones[0].position += move;
+            public float Floor => actor.transform.position.y;
+
+            public void Settle(float weight)
+            {
+                if (weight <= .001f) return;
+                float sole=actor.SoleContact?.LowestSole() ?? Mathf.Min(Ankle(true).y,Ankle(false).y)-.08f*Scale;
+                float upper=Mathf.Min(bones[4].position.y-.115f*Scale,bones[2].position.y-.12f*Scale);
+                float knees=Mathf.Min(bones[12].position.y,bones[16].position.y)-.06f*Scale;
+                float support=Mathf.Min(Mathf.Min(sole,knees), Mathf.Min(upper,bones[0].position.y-.14f*Scale));
+                if(float.IsFinite(support)) Translate(Vector3.up*((Floor-support)*weight));
+            }
+
+            public void PlantLanding(float weight)
+            {
+                if(weight<=.001f) return;
+                Translate(Vector3.up*((Floor+.32f*Scale-bones[0].position.y)*weight));
+                Vector3 left=At(-.45f,0,.36f),right=At(.29f,0,-.27f);
+                left.y=right.y=Floor+.095f*Scale;
+                Bend(11,Vector3.Lerp(Ankle(true),left,weight),facing-side*.45f);
+                Bend(15,Vector3.Lerp(Ankle(false),right,weight),facing+side*.54f);
+                bones[13].rotation=Quaternion.Slerp(bones[13].rotation,yaw*rotations[13],weight);
+                bones[17].rotation=Quaternion.Slerp(bones[17].rotation,yaw*rotations[17],weight);
+                Vector3 palm=At(-.27f,0,.35f);palm.y=Floor+.045f*Scale;
+                Hand(true,palm,weight);
+            }
 
             public void TurnTorso(Vector3 angles)
             {

@@ -6,6 +6,8 @@ using ImpactKind = DollFight.DuelImpactKind;
 
 namespace DollFight
 {
+    internal enum MeleeImpactSound { None, Punch, Kick }
+
     [Serializable]
     public sealed class DuelContact
     {
@@ -14,6 +16,7 @@ namespace DollFight
         public int round, attacker, defender;
         public string action, outcome, label;
         public float damage;
+        [NonSerialized] internal MeleeImpactSound meleeImpact;
         public int comboCount;
         public bool counter, heavyPunish, critical;
         // Same canonical stage coordinates as DuelCapsule; convert at presentation.
@@ -485,12 +488,19 @@ namespace DollFight
                     DuelGamepad.Set(vibrationPower * 0.7f, vibrationPower);
                 }
             }
-            if (soundEnabled && volume > 0 && clips != null && voices != null && contact.action != "ultimate")
+            bool silentContact = live && (kind == ImpactKind.Hit || kind == ImpactKind.Glancing) &&
+                contact.damage <= 0 && contact.action != "wall_splat";
+            if (soundEnabled && volume > 0 && clips != null && voices != null && !silentContact && contact.action != "ultimate")
             {
                 float pitch = 0.96f + StableSeed(contact.id + "audio") / (Mathf.PI * 2) * 0.08f;
                 float pan = targetCamera == null ? 0 : Mathf.Clamp((targetCamera.WorldToViewportPoint(
                     HumanoidReplay.StageToUnity(contact.position)).x - 0.5f) * 1.2f, -0.6f, 0.6f);
-                AudioClip sample = sampledClips != null && sound < sampledClips.Length ? sampledClips[sound] : null;
+                bool meleeCue = contact.meleeImpact != MeleeImpactSound.None;
+                if (meleeCue) sound = contact.meleeImpact == MeleeImpactSound.Kick ? 1 : 0;
+                // Live punch and kick samples require a confirmed, damaging body contact.
+                // Recorded contacts already contain their resolved hit and damage.
+                bool sampledHit = kind != ImpactKind.Hit || (live ? meleeCue : contact.damage > 0);
+                AudioClip sample = sampledHit && sampledClips != null && sound < sampledClips.Length ? sampledClips[sound] : null;
                 if (sample != null)
                 {
                     PlayVoice(sample, pitch, gain, pan, now);

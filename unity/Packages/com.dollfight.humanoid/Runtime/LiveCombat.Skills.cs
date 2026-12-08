@@ -24,10 +24,12 @@ namespace DollFight
             var fighter = Fighters[player];
             if (fighter.hp <= 0 || Fighters[1 - player].hp <= 0 || fighter.Weakened(now)) return false;
             int cost = skill == DuelSkill.Combo ? ComboCost : SuperCost;
-            if (fighter.power < cost || (skill == DuelSkill.Combo
-                ? now < fighter.comboReadyAt
-                : fighter.ultimateUsed || now < fighter.ultimateReadyAt)) return false;
-            fighter.power -= cost;
+            if (skill == DuelSkill.Combo ? now < fighter.comboReadyAt : now < fighter.ultimateReadyAt) return false;
+            if (!SkillTestMode)
+            {
+                if (fighter.power < cost || skill == DuelSkill.Super && fighter.ultimateUsed) return false;
+                fighter.power -= cost;
+            }
             SkillAttacker = player;
             ActiveSkill = skill;
             strikes.RemoveAll(strike => strike.command.player == player);
@@ -86,7 +88,7 @@ namespace DollFight
             if (guarded)
             {
                 Fighters[SkillAttacker].MatchStats.guardBreaks++;
-                Burnout(1 - SkillAttacker, now);
+                Stagger(1 - SkillAttacker, now, 2);
             }
             return guarded ? DuelSkillContact.GuardBreak : DuelSkillContact.Hit;
         }
@@ -100,7 +102,7 @@ namespace DollFight
             if (damage > 0)
             {
                 Stagger(defender, now, .42f);
-                if (ActiveSkill == DuelSkill.Super) Fighters[SkillAttacker].ultimateUsed = true;
+                if (ActiveSkill == DuelSkill.Super && !SkillTestMode) Fighters[SkillAttacker].ultimateUsed = true;
             }
             return damage;
         }

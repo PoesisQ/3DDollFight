@@ -5,6 +5,41 @@ namespace DollFight.Tests
 {
     public sealed class LiveArenaRoundTests
     {
+        [TestCase(0)]
+        [TestCase(1)]
+        public void TeleportKeepsSideAndAlignsWithOpponentAtSkillRange(int player)
+        {
+            var arena = new LiveArena();
+            arena.SetStep(1 - player, new Vector2(.26f, 0), 1, false, 1);
+            arena.Place(.1f, false);
+            Vector3 opponent = arena.Horizontal(1 - player);
+            Assert.That(arena.TeleportNearOpponent(player), Is.True);
+            Assert.That(arena.Horizontal(player).z, Is.EqualTo(opponent.z).Within(.0001f));
+            Assert.That(arena.Gap, Is.EqualTo(.8f).Within(.0001f));
+            arena.Place(.1f, false);
+            Assert.That(arena.Horizontal(1 - player), Is.EqualTo(opponent));
+            Assert.That(arena.Horizontal(player).z, Is.EqualTo(opponent.z).Within(.0001f));
+            Assert.That(arena.Gap, Is.EqualTo(LiveArena.TeleportGap).Within(.0001f));
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        public void TeleportStaysInPlaceWhenExactLandingWouldBeOutsideArena(int player)
+        {
+            var arena = new LiveArena();
+            int opponent = 1 - player;
+            arena.PushBack(player, 2f);
+            arena.SetStep(opponent, new Vector2(0, .55f), 4.25f, false, 1f);
+            arena.Place(.5f, false);
+            Assert.That(arena.Gap, Is.InRange(LiveArena.MinimumGap, .79f));
+            Vector3 before = arena.Horizontal(player);
+            Vector3 opponentBefore = arena.Horizontal(opponent);
+
+            Assert.That(arena.TeleportNearOpponent(player), Is.False);
+            Assert.That(arena.Horizontal(player), Is.EqualTo(before));
+            Assert.That(arena.Horizontal(opponent), Is.EqualTo(opponentBefore));
+        }
+
         [Test]
         public void IndependentStationStepsStayOrderedAtTheWall()
         {

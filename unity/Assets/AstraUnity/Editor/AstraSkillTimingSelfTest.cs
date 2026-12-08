@@ -41,6 +41,7 @@ namespace AstraUnity.Editor
                 }
                 Check(game != null && game.Ready && game.EnvironmentReady && game.LiveSingleCamera, "Missing practice rigs");
                 if (game.SelectionOpen) game.SelectionScreen.Hide();
+                game.SetLiveSkillTestMode(false);
                 var controller = game.GetComponent<LiveDuelController>();
                 // Drive the production controller one frame at a time, independently of editor render speed.
                 controller.enabled = false;
@@ -164,9 +165,12 @@ namespace AstraUnity.Editor
                 }
             }
 
-            Invoke(controller, "PresentSkill", 1.49f); // MIZORE's second jab
-            Invoke(controller, "PresentSkill", .37f); // arc finisher
-            Invoke(controller, "PresentSkill", .27f); // also covers the stone throw
+            var performance = Field<object>(controller, "skillAnimation");
+            float hitAt = (float)performance.GetType().GetProperty("ImpactAt").GetValue(performance);
+            Invoke(controller, "PresentSkill", hitAt - .92f);
+            Check(combat.Fighters[1 - attacker].hp == hp, "Ultimate damage preceded the score cue");
+            Invoke(controller, "PresentSkill", .04f);
+            Invoke(controller, "PresentSkill", .12f);
             Check(combat.Fighters[1 - attacker].hp == hp - LiveCombat.SuperDamage, "Incorrect ultimate damage");
 
             // Observe the handoff itself, before the arena camera tracks the next live frame.

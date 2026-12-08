@@ -79,7 +79,7 @@ namespace DollFight
             foreach (var reaction in reactions) reaction.Clear();
             if (skillAnimation.Ultimate)
                 ultimateStage.Begin(demo.MainCamera, demo.Actors, skillAnimation.UltimateArt, skillAnimation.Attacker,
-                    skillAnimation.Center, skillAnimation.Direction, skillAnimation.ImpactAt, demo.Feedback);
+                    skillAnimation.Center, skillAnimation.Direction, skillAnimation.ImpactAt, demo.Feedback, skillAnimation.AlternateCut);
         }
 
         void PresentSkill(float delta)
@@ -88,7 +88,11 @@ namespace DollFight
             if (!Paused) skillClock += delta;
             skillAnimation.PoseCinematic(skillClock);
             float age = skillAnimation.Age(skillClock);
-            if (!Paused) ProcessSkillImpacts(age);
+            if (!Paused)
+            {
+                if (skillAnimation.AlternateCut) ultimateStage.FollowScore(age);
+                ProcessSkillImpacts(age);
+            }
             int attacker = skillAnimation.Attacker;
             bool finished = age >= skillAnimation.Duration;
             if (finished)
@@ -100,7 +104,7 @@ namespace DollFight
             else
             {
                 skillAnimation.PositionCamera(demo.MainCamera, skillClock);
-                if (skillAnimation.Ultimate) ultimateStage.Draw(age, demo.Actors);
+                if (skillAnimation.Ultimate) ultimateStage.Draw(age, demo.Actors, skillAnimation);
             }
             CopyVitals(Rounds.Elapsed);
             if (finished)

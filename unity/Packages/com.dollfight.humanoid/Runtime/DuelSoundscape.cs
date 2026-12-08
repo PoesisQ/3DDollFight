@@ -4,7 +4,7 @@ using UnityEngine;
 
 namespace DollFight
 {
-    /// <summary>Local loops, movement air and arcade cues layered around the existing impact mixer.</summary>
+    /// <summary>Local loops and arcade cues layered around the impact mixer.</summary>
     public sealed class DuelSoundscape : MonoBehaviour
     {
         const int VoiceCount = 10;
@@ -12,7 +12,6 @@ namespace DollFight
         readonly AudioSource[] voices = new AudioSource[VoiceCount];
         readonly double[] voiceUntil = new double[VoiceCount];
         readonly bool[] voiceUi = new bool[VoiceCount];
-        readonly bool[,] swinging = new bool[2, 4];
         readonly bool[] fullPower = new bool[2];
         DollFightDemo demo;
         DuelFeedback feedback;
@@ -98,6 +97,18 @@ namespace DollFight
                 pendingCall = ContactCall.None;
                 perfectAfterKo = false;
                 foreach (var voice in voices) if (voice != null && voice.isPlaying) voice.Stop();
+            }
+            var art = demo.ActiveUltimateArt;
+            if (art != null && (art.Style == DuelUltimateStyle.Quake || art.Style == DuelUltimateStyle.Stone))
+            {
+                // The recorded cue already contains the stage bed, calls and impacts.
+                bedGain = stemGain = 0;
+                ApplyMusicGain();
+                if (announcer.isPlaying) announcer.Stop();
+                for (int i=0;i<voices.Length;i++)
+                    if (!voiceUi[i] && voices[i].isPlaying) voices[i].Stop();
+                pendingCall = ContactCall.None;
+                return;
             }
             var frame = demo.CurrentFrame;
             UpdateMusic(frame, Mathf.Min(Time.unscaledDeltaTime, .12f));
@@ -259,20 +270,6 @@ namespace DollFight
             }
         }
 
-        public void Swing(int player, int limb, bool aboveThreshold, float intensity)
-        {
-            if (player < 0 || player > 1 || limb < 0 || limb > 3) return;
-            if (!aboveThreshold || !Audible || demo.SelectionOpen || demo.IntroLocked) { swinging[player, limb] = false; return; }
-            if (swinging[player, limb]) return;
-            swinging[player, limb] = true;
-            bool heavy = limb >= 2 && intensity > .2f || intensity > .62f;
-            float pan = 0;
-            if (demo.MainCamera != null && demo.Actors != null && demo.Actors[player] != null)
-                pan = Mathf.Clamp((demo.MainCamera.WorldToViewportPoint(demo.Actors[player].Bones[0].position).x - .5f) * 1.1f, -.55f, .55f);
-            Play(heavy ? "whoosh-heavy" : "whoosh-light", Mathf.Lerp(.18f, .42f, intensity), Mathf.Lerp(1.06f, .91f, intensity), pan);
-        }
-
-        public void ResetSwings() { System.Array.Clear(swinging, 0, swinging.Length); }
         public void UiMove() { Play("ui-move", .42f, 1, 0, true); }
         public void UiConfirm() { Play("ui-confirm", .55f, 1, 0, true); }
 
@@ -302,7 +299,6 @@ namespace DollFight
 
         void OnCleared()
         {
-            ResetSwings();
             combatMomentum = impactDuck = 0;
             pendingCall = ContactCall.None;
             perfectAfterKo = false;

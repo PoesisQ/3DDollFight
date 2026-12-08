@@ -9,6 +9,7 @@ namespace DollFight
             get
             {
                 FighterPose target = poses[1 - Attacker];
+                if (AlternateCut) return target.Joint(StoneThrow ? 1 : 2);
                 return target.At(0, StoneThrow ? -.39f : .20f, .10f);
             }
         }
@@ -226,6 +227,7 @@ namespace DollFight
         void PlaceShot(Camera camera, Vector3 focus, float distance, float pan, float height, float lens, float roll, float exit)
         {
             Vector3 position = focus + cameraSide * distance + direction * pan + Vector3.up * height;
+            if (AlternateCut) position.y = Mathf.Max(position.y,poses[Attacker].Floor+.13f);
             Quaternion rotation = Quaternion.LookRotation(focus - position, Vector3.up) * Quaternion.Euler(0, 0, roll);
             camera.transform.SetPositionAndRotation(Vector3.Lerp(position, cameraPosition, exit),
                 Quaternion.Slerp(rotation, cameraRotation, exit));

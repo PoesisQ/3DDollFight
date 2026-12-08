@@ -3,6 +3,7 @@ Shader "DollFight/UltimateGround"
     Properties
     {
         _BaseTex ("Stone albedo", 2D) = "white" {}
+        [HideInInspector] _Vista ("Cinematic panorama", 2D) = "black" {}
         _DetailTex ("Stone tangent-space normal", 2D) = "bump" {}
         _SurfaceTex ("Occlusion roughness metallic", 2D) = "white" {}
         _Ground ("Ground plane", Float) = 0
@@ -27,8 +28,9 @@ Shader "DollFight/UltimateGround"
             #pragma fragment frag
             #include "UnityCG.cginc"
 
-            sampler2D _BaseTex, _DetailTex, _SurfaceTex;
-            float _Ground, _Theme, _Pulse;
+            sampler2D _BaseTex, _DetailTex, _SurfaceTex, _Vista;
+            float _VistaReady;
+            float _Ground, _Theme, _Pulse, _CutB;
             float4 _FogTint, _FighterA, _FighterB, _FootContact, _Lamp, _Accent;
 
             struct Attributes { float4 pos : POSITION; float3 normal : NORMAL; fixed4 color : COLOR; };
@@ -107,6 +109,47 @@ Shader "DollFight/UltimateGround"
                     lit *= 1 - .76*saturate(contact);
                 }
                 float fog = smoothstep(_Ground > .5 ? 5.0 : 6.7, 18.5, length(i.local.xz));
+                if (_CutB>.5)
+                {
+                    if (_Ground>.5)
+                    {
+                        float contact=footShadow(i.local.xz,_FighterA.xy,_FootContact.x)+footShadow(i.local.xz,_FighterA.zw,_FootContact.y)
+                            +footShadow(i.local.xz,_FighterB.xy,_FootContact.z)+footShadow(i.local.xz,_FighterB.zw,_FootContact.w);
+                        if (_CutB<1.5)
+                        {
+                            float drift=.5+.5*sin(i.local.x*1.7+i.local.z*.54+detail.x*1.9);
+                            lit=(float3(.25,.40,.57)+float3(.11,.14,.13)*drift+stone*.14)*(1-.58*saturate(contact));
+                            lit+=hot*diffuse*.15;
+                        }
+                        else if (_CutB>2.5)
+                        {
+                            float2 brick=float2(i.local.x*1.66+floor(i.local.z*2.5)*.5,i.local.z*2.5);
+                            float2 seam=smoothstep(float2(.022,.022),float2(.054,.054),min(frac(brick),1-frac(brick)));
+                            float mortar=seam.x*seam.y;
+                            float amber=.88+.12*sin(floor(brick.x)*17.1+floor(brick.y)*4.04);
+                            lit=(float3(.46,.19,.096)+stone*float3(.56,.42,.30))*amber*(.67+.33*mortar)*(1-.67*saturate(contact));
+                            lit+=hot*diffuse*.105+float3(.67,.34,.15)*spec;
+                        }
+                        else
+                        {
+                            float grout=step(.955,frac(tex.x*.87+floor(tex.y*.87)*.5))+step(.955,frac(tex.y*.87));
+                            lit=(stone*float3(.73,.26,.66)+float3(.095,.035,.13))*(1-.26*saturate(grout))*(1-.66*saturate(contact));
+                            lit+=float3(.37,.14,.48)*spec+hot*diffuse*.11;
+                        }
+                    }
+                    else lit=lerp(lit,i.color.rgb*(.52+.59*saturate(dot(n,normalize(float3(-.3,.8,.4))))),.63);
+                    if (_Ground>.5 && _VistaReady>.5)
+                    {
+                        float3 sight=normalize(i.local-eye);
+                        float2 uv=float2(.5+atan2(sight.z,sight.x)/6.2831853,.5+asin(clamp(sight.y,-1,1))/3.1415926);
+                        float3 distanceColor=tex2D(_Vista,uv).rgb;
+                        if (_CutB>2.5)
+                            distanceColor=lerp(dot(distanceColor,float3(.21,.72,.07)).xxx,distanceColor,.79)*float3(.91,.87,.95)+float3(.008,.006,.033);
+                        float3 light=(_CutB<1.5)?float3(.49,.63,.80):(_CutB>2.5?float3(.90,.77,.74):float3(.59,.52,.52));
+                        return float4(lerp(lit*light,distanceColor,smoothstep(2.4,9.0,length(i.local.xz))),1);
+                    }
+                    return float4(lerp(lit,_CutB<1.5 ? float3(.091,.16,.225) : float3(.061,.026,.10),fog*.55),1);
+                }
                 return float4(lerp(lit,_FogTint.rgb,fog),1);
             }
             ENDCG

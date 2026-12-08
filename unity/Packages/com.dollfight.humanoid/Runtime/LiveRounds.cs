@@ -6,9 +6,9 @@ namespace DollFight
     public sealed class LiveRounds
     {
         public readonly DuelFrame Frame = new DuelFrame {
-            health = new float[2], maxHealth = new float[2], guardEnergy = new float[2],
+            health = new float[2], maxHealth = new float[2],
             power = new int[2], ultimateUsed = new bool[2], comboCooldown = new float[2],
-            ultimateCooldown = new float[2], burnout = new bool[2], wins = new int[2]
+            ultimateCooldown = new float[2], wins = new int[2]
         };
         public bool Party { get; private set; }
         public float Regulation => 55f;

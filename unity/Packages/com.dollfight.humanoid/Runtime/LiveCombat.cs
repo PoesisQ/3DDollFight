@@ -13,19 +13,19 @@ namespace DollFight
         public string archetype, passive;
         public int hp = 100;
         public float stepMultiplier = 1.4f, parryBonus, counterBonus;
-        public float heavyGuardMultiplier = 1, pushKickKnockMultiplier = 1, openRegenBonus;
-        public float jabCostMultiplier = 1, lateComboMultiplier;
+        public float pushKickKnockMultiplier = 1;
+        public float lateComboMultiplier;
         public bool heavyArmor;
     }
 
     public readonly struct LiveMoveStats
     {
-        public readonly int damage, cost, guardCost;
+        public readonly int damage;
         public readonly float window, knock;
         public readonly string action;
-        internal LiveMoveStats(string action, int damage, int cost, int guardCost, float window, float knock)
+        internal LiveMoveStats(string action, int damage, float window, float knock)
         {
-            this.action = action; this.damage = damage; this.cost = cost; this.guardCost = guardCost;
+            this.action = action; this.damage = damage;
             this.window = window; this.knock = knock;
         }
     }
@@ -33,14 +33,14 @@ namespace DollFight
     public static class LiveCombatMoves
     {
         static readonly LiveMoveStats[] Moves = {
-            new LiveMoveStats("glancing", 2, 5, 4, .18f, .03f),
-            new LiveMoveStats("jab", 5, 10, 14, .24f, .10f),
-            new LiveMoveStats("hook", 7, 15, 22, .28f, .16f),
-            new LiveMoveStats("uppercut", 8, 16, 24, .28f, .16f),
-            new LiveMoveStats("heavy", 11, 22, 38, .30f, .32f),
-            new LiveMoveStats("palm_push", 4, 20, 55, .26f, .45f),
-            new LiveMoveStats("kick", 9, 20, 28, .32f, .38f),
-            new LiveMoveStats("energy_wave", 9, 16, 0, 0, .18f)
+            new LiveMoveStats("glancing", 2, .18f, .03f),
+            new LiveMoveStats("jab", 5, .24f, .10f),
+            new LiveMoveStats("hook", 7, .28f, .16f),
+            new LiveMoveStats("uppercut", 8, .28f, .16f),
+            new LiveMoveStats("heavy", 11, .30f, .32f),
+            new LiveMoveStats("palm_push", 4, .26f, .45f),
+            new LiveMoveStats("kick", 9, .32f, .38f),
+            new LiveMoveStats("energy_wave", 9, 0, .18f)
         };
         public static LiveMoveStats Get(LiveMove move) => Moves[(int)move];
     }
@@ -51,17 +51,15 @@ namespace DollFight
         public int hp { get; internal set; }
         public int maxHp { get; internal set; }
         public int combo { get; internal set; }
-        public float stance { get; internal set; }
         public int power { get; internal set; }
         // The fighter objects survive every round of the match.
         public bool ultimateUsed { get; internal set; }
         public float comboReadyAt { get; internal set; }
         public float ultimateReadyAt { get; internal set; }
         public float staggerUntil { get; internal set; }
-        public float burnoutUntil { get; internal set; }
         public float buffUntil { get; internal set; }
         public float buffMultiplier { get; internal set; }
-        internal float lastAttack, lastHit, lastParry, armorUntil, parryBuffUntil, dodgeBuffUntil;
+        internal float lastHit, lastParry, armorUntil, parryBuffUntil, dodgeBuffUntil;
         internal readonly LiveCombatProfile profile;
 
         internal LiveFighterState(LiveCombatProfile profile)
@@ -72,14 +70,14 @@ namespace DollFight
         internal void Reset(bool party)
         {
             hp = maxHp = party || profile.hp <= 0 ? 100 : profile.hp;
-            stance = 100; power = 0; combo = 0;
+            power = 0; combo = 0;
             comboReadyAt = ultimateReadyAt = 0;
-            staggerUntil = burnoutUntil = armorUntil = 0;
+            staggerUntil = armorUntil = 0;
             parryBuffUntil = dodgeBuffUntil = buffUntil = 0; buffMultiplier = 1;
-            lastAttack = lastHit = lastParry = float.NegativeInfinity;
+            lastHit = lastParry = float.NegativeInfinity;
         }
 
-        public bool Weakened(float now) => now < staggerUntil || now < burnoutUntil;
+        public bool Weakened(float now) => now < staggerUntil;
 
         internal void RefreshBuff(float now)
         {
@@ -88,20 +86,10 @@ namespace DollFight
             buffMultiplier = now < parryBuffUntil ? 1.5f + bonus : now < dodgeBuffUntil ? 1.4f + bonus : 1;
         }
 
-        internal void Advance(float from, float to, bool guarding, float regen)
+        internal void Advance(float now)
         {
-            RefreshBuff(to);
-            if (to - lastHit > 1.2f) combo = 0;
-            if (from < burnoutUntil)
-            {
-                if (to < burnoutUntil) return;
-                stance = 50;
-                from = burnoutUntil;
-            }
-            float start = Mathf.Max(from, Mathf.Max(lastAttack + .45f, staggerUntil));
-            if (to <= start) return;
-            float rate = guarding ? 4 : 14 + Mathf.Max(0, profile.openRegenBonus);
-            stance = Mathf.Min(100, stance + (to - start) * rate * regen);
+            RefreshBuff(now);
+            if (now - lastHit > 1.2f) combo = 0;
         }
     }
 
@@ -180,17 +168,20 @@ namespace DollFight
         readonly int[] touching = new int[2];
         readonly bool[,] kneeContact = new bool[2, 2];
         bool hasPose, suddenDeath;
-        float lastPoseTime, stateTime, regenMultiplier;
+        float lastPoseTime, stateTime;
         int round, eventSequence;
 
-        public LiveCombat(LiveCombatProfile p0, LiveCombatProfile p1)
-            : this(p0, p1, RollCriticalChance) { }
+        public bool SkillTestMode { get; }
+
+        public LiveCombat(LiveCombatProfile p0, LiveCombatProfile p1, bool skillTestMode = false)
+            : this(p0, p1, RollCriticalChance, skillTestMode) { }
 
         // GetInt32 uses the OS random source and samples each of the 100 outcomes uniformly.
         static float RollCriticalChance() => RandomNumberGenerator.GetInt32(100) / 100f;
 
-        public LiveCombat(LiveCombatProfile p0, LiveCombatProfile p1, Func<float> criticalRoll)
+        public LiveCombat(LiveCombatProfile p0, LiveCombatProfile p1, Func<float> criticalRoll, bool skillTestMode = false)
         {
+            SkillTestMode = skillTestMode;
             this.criticalRoll = criticalRoll ?? throw new ArgumentNullException(nameof(criticalRoll));
             Fighters = new[] { new LiveFighterState(p0), new LiveFighterState(p1) };
             for (int p = 0; p < 2; p++)
@@ -203,7 +194,12 @@ namespace DollFight
             ResetTracking();
             pending.Clear(); events.Clear();
             ClearSkill();
-            foreach (var fighter in Fighters) fighter.Reset(party);
+            nextContinuousWave[0] = nextContinuousWave[1] = now;
+            foreach (var fighter in Fighters)
+            {
+                fighter.Reset(party);
+                if (SkillTestMode) fighter.power = FullPower;
+            }
             stateTime = lastPoseTime = now;
         }
 
@@ -223,6 +219,16 @@ namespace DollFight
             return false;
         }
 
+        internal void RebaseAfterTeleport(int player, LiveCombatFrame pose)
+        {
+            previous[player].CopyPose(pose);
+            winding[player] = touching[player] = 0;
+            int other = 1 - player;
+            for (int limb = 0; limb < 4; limb++)
+                if ((winding[other] & (1 << limb)) != 0) windupTargets[other, limb].CopyPose(pose);
+            strikes.RemoveAll(strike => strike.command.player == player);
+        }
+
         /// <summary>Queue one newly recognized outward stroke. Repeated pose samples are not new commands.</summary>
         public void Submit(int player, LiveMove move, int side, bool knee = false, bool forceGlancing = false,
             float releaseTime = float.NaN)
@@ -235,7 +241,7 @@ namespace DollFight
         }
 
         public void Step(float now, LiveCombatFrame p0, LiveCombatFrame p1, bool legsEnabled = true,
-            float regenMultiplier = 1, int round = 1, bool suddenDeath = false)
+            int round = 1, bool suddenDeath = false)
         {
             if (p0 == null || p1 == null) throw new ArgumentNullException(nameof(p0));
             if (!float.IsFinite(now) || now < stateTime || (hasPose && now < lastPoseTime))
@@ -243,7 +249,7 @@ namespace DollFight
             events.Clear();
             if (Fighters[0].hp == 0 || Fighters[1].hp == 0) { commands.Clear(); return; }
             current[0] = p0; current[1] = p1;
-            this.regenMultiplier = regenMultiplier; this.round = round; this.suddenDeath = suddenDeath;
+            this.round = round; this.suddenDeath = suddenDeath;
             float start = hasPose ? lastPoseTime : now;
             if (!hasPose)
             {
@@ -290,14 +296,6 @@ namespace DollFight
             var fighter = Fighters[command.player];
             if (IsPunch(command.move)) fighter.MatchStats.punchAttempts++;
             var move = command.forceGlancing || fighter.Weakened(start) ? LiveMove.Glancing : command.move;
-            var spec = LiveCombatMoves.Get(move);
-            float cost = spec.cost * (move == LiveMove.Jab ? Positive(fighter.profile.jabCostMultiplier) : 1);
-            fighter.lastAttack = start;
-            if (start >= fighter.burnoutUntil)
-            {
-                fighter.stance = Mathf.Max(0, fighter.stance - cost);
-                if (fighter.stance == 0) { Burnout(command.player, start); move = LiveMove.Glancing; }
-            }
             var strike = new Strike { command = command, move = move, end = start + LiveCombatMoves.Get(move).window };
             int windups = strike.LimbMask & winding[command.player];
             int first = -1;
@@ -481,7 +479,7 @@ namespace DollFight
         {
             if (time <= stateTime) return;
             for (int p = 0; p < 2; p++)
-                Fighters[p].Advance(stateTime, time, (current[p].guardMask | current[p].parryMask) != 0, regenMultiplier);
+                Fighters[p].Advance(time);
             stateTime = time;
         }
 
@@ -545,7 +543,7 @@ namespace DollFight
             {
                 target.MatchStats.parries++;
                 contact.outcome = "parry"; contact.label = "精准拨挡 · 反击强化";
-                target.lastParry = time; target.stance = Mathf.Min(100, target.stance + 25);
+                target.lastParry = time;
                 target.parryBuffUntil = time + 1.5f; target.RefreshBuff(time);
                 Stagger(p, time, .65f);
                 if (move != LiveMove.Glancing) Charge(other);
@@ -556,18 +554,14 @@ namespace DollFight
             {
                 target.MatchStats.perfectDodges++;
                 contact.outcome = "perfect_dodge"; contact.label = "完美闪避 · 反击强化";
-                target.stance = Mathf.Min(100, target.stance + 20);
                 target.dodgeBuffUntil = time + 1.2f; target.RefreshBuff(time);
                 attacker.combo = 0; return e;
             }
             bool blocked = hit.result == Result.Block || hit.result == Result.Parry;
-            float guardCost = stats.guardCost * (move == LiveMove.Heavy ? Positive(attacker.profile.heavyGuardMultiplier) : 1);
-            bool broken = blocked && target.stance < guardCost;
-            if (blocked) target.stance = Mathf.Max(0, target.stance - guardCost);
             e.knockPlayer = other;
             float knock = stats.knock;
             if (move == LiveMove.PalmPush || move == LiveMove.Kick) knock *= Positive(attacker.profile.pushKickKnockMultiplier);
-            if (blocked && !broken)
+            if (blocked)
             {
                 contact.outcome = "block"; contact.label = "护架格挡";
                 contact.damage = move == LiveMove.Heavy ? 2 : 0;
@@ -577,15 +571,10 @@ namespace DollFight
             }
             else
             {
-                if (broken)
-                {
-                    attacker.MatchStats.guardBreaks++;
-                    Burnout(other, time); Stagger(other, time, .8f);
-                }
                 e.effectiveHit = move != LiveMove.Glancing;
                 contact.heavyPunish = hit.heavyPunish;
-                contact.outcome = broken ? "guard_break" : e.effectiveHit ? "hit" : "glancing";
-                contact.label = broken ? "破防" : !e.effectiveHit ? "虚招 −2" : hit.buffed ? "强化反击" :
+                contact.outcome = e.effectiveHit ? "hit" : "glancing";
+                contact.label = !e.effectiveHit ? "虚招 −2" : hit.buffed ? "强化反击" :
                     hit.intercept ? "截击" : "命中";
                 if (e.effectiveHit)
                 {
@@ -604,7 +593,7 @@ namespace DollFight
                     contact.damage = Mathf.RoundToInt(stats.damage * zone * hit.stateMultiplier * combo * critical);
                     if (hit.zone == "head") contact.label += " · 头部";
                     else if (hit.zone == "leg") contact.label += " · 腿部";
-                    if (!broken && !(hit.armored && move == LiveMove.Jab))
+                    if (!(hit.armored && move == LiveMove.Jab))
                     {
                         Stagger(other, time, move == LiveMove.Jab ? .28f : .42f);
                         e.interrupted = hit.intercept;
@@ -614,12 +603,14 @@ namespace DollFight
                 e.knockDistance = knock * (contact.comboCount >= 3 ? 1.6f : 1);
             }
             int damage = DealDamage(p, (int)contact.damage, leaveOneHp: hit.suddenDeath && !e.effectiveHit);
-            if (e.effectiveHit && damage > 0) Charge(p);
-            if (hit.suddenDeath)
+            contact.damage = damage;
+            if (!blocked && damage > 0)
             {
-                contact.damage = damage;
-                if (contact.outcome == "glancing") contact.label = contact.damage > 0 ? "虚招 −" + (int)contact.damage : "虚招";
+                if (IsPunch(e.sourceMove)) contact.meleeImpact = MeleeImpactSound.Punch;
+                else if (e.sourceMove == LiveMove.Kick && !hit.source.knee) contact.meleeImpact = MeleeImpactSound.Kick;
             }
+            if (e.effectiveHit && damage > 0) Charge(p);
+            if (contact.outcome == "glancing") contact.label = damage > 0 ? "虚招 −" + damage : "虚招";
             e.knockout = damage > 0 && target.hp == 0;
             return e;
         }
@@ -639,14 +630,6 @@ namespace DollFight
         }
 
         static float Positive(float multiplier) => multiplier > 0 ? multiplier : 1;
-
-        void Burnout(int player, float time)
-        {
-            var f = Fighters[player];
-            if (time < f.burnoutUntil) return;
-            f.stance = 0; f.burnoutUntil = time + 2;
-            WeakenStrikes(player, time);
-        }
 
         internal void Stagger(int player, float time, float duration)
         {

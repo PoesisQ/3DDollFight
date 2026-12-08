@@ -15,7 +15,6 @@ namespace DollFight
         public float[] maxHealth, comboCooldown, ultimateCooldown;
         public int[] power;
         public bool[] ultimateUsed;
-        public bool[] burnout;
         public bool upperBody;
         public int[] wins;
         public string intent, roundState, roundReason, roundLabel, matchState, matchLabel, lastContact;
@@ -118,6 +117,7 @@ namespace DollFight
         public bool LiveMode => liveDuel != null;
         public bool LivePaused => LiveMode && liveDuel.Paused;
         public bool LivePartyMode => LiveMode && liveDuel.Party;
+        public bool LiveSkillTestMode => LiveMode && liveDuel.SkillTestMode;
         public bool LiveRingOut => LiveMode && liveDuel.RingOut;
         public string ActiveUltimate => liveDuel?.ActiveUltimate;
         internal CharacterUltimate ActiveUltimateArt => liveDuel?.ActiveUltimateArt;
@@ -131,6 +131,7 @@ namespace DollFight
         }
 
         public void SetLiveOptions(bool party, bool ringOut) => liveDuel?.SetOptions(party, ringOut);
+        public void SetLiveSkillTestMode(bool enabled) => liveDuel?.SetSkillTestMode(enabled);
         DuelCollisionOverlay collisionOverlay;
         NativeClothCage[] cloth;
         Camera[] worldCameras, bodyCameras;
@@ -272,6 +273,15 @@ namespace DollFight
                     rootObject.AddComponent<FirstPersonBody>().Initialize(actor, bodyCameras[i], 8 + i * 2, 9 + i * 2, character.firstPersonShoulderOffset);
                 }
                 Ready = true;
+                string ultimateFrames = CommandValue("-dollfightUltimateFrames");
+                if (!LiveMode && !string.IsNullOrEmpty(ultimateFrames))
+                {
+                    SelectionScreen.Hide();
+                    playing = false;
+                    enabled = false;
+                    gameObject.AddComponent<DuelAlternateCapture>().Begin(this, ultimateFrames);
+                    return;
+                }
                 liveDuel?.Initialize();
                 if (DuelSceneTransition.IsActive) SetIntroLocked(true);
                 if (IntroLocked && LiveMode) liveDuel.SetPaused(true);

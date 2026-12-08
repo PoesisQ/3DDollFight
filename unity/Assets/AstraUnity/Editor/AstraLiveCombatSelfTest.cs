@@ -90,11 +90,11 @@ namespace AstraUnity.Editor
             readonly Stopwatch clock = Stopwatch.StartNew();
             readonly UdpClient udp = new UdpClient(AddressFamily.InterNetwork);
             readonly SkeletonFrame[] bodies = { MakeBody(0), MakeBody(1) };
-            readonly HandEntry openHand = MakeHand(false), closedHand = MakeHand(true), closedLeft = MakeHand(true, "Left");
+            readonly HandEntry openHand = MakeHand(false), closedHand = MakeHand(true);
             readonly HandFrame handFrame = new HandFrame { version = 4, session = "live-check-hand" };
             readonly HandEntry[] cup = { MakeHand(false, "Left"), MakeHand(false) };
             readonly HandFrame shieldFrame = new HandFrame { version = 4, session = "live-shield", hands = new[] { MakeHand(false) } };
-            readonly HandEntry[] oneHand = new HandEntry[1], bothHands = new HandEntry[2];
+            readonly HandEntry[] oneHand = new HandEntry[1];
             readonly AstraLivePlayer[] rigs = new AstraLivePlayer[2];
             readonly float[] stepMm = new float[2];
             readonly HashSet<string> moves = new HashSet<string>(), hits = new HashSet<string>();
@@ -106,8 +106,9 @@ namespace AstraUnity.Editor
             readonly int attacker, defender;
             DollFightDemo game;
             string phase = "loading", lastImpact = "none", undergroundSummary;
-            bool feeding, tPose = true, fist, hideLegs, attacking, chestFists;
-            float extension, openingGap, hitHp = float.NaN, minimumStance = 100, closestTorso = float.PositiveInfinity;
+            bool feeding, tPose = true, fist, hideLegs, attacking, armsW;
+            float armRise;
+            float extension, openingGap, hitHp = float.NaN, closestTorso = float.PositiveInfinity;
             long sequence;
             double nextPacket;
 
@@ -138,6 +139,7 @@ namespace AstraUnity.Editor
                 int p0Receiver = rigs[0].receiver.GetInstanceID(), p1Receiver = rigs[1].receiver.GetInstanceID();
                 game.StartMatch(Character, Character, "underground");
                 await Pump("loading selected underground match", 50, _ => FindGame("DollFight") && game != oldDemo);
+                game.SetLiveSkillTestMode(false);
                 Check(game.LiveMode && !game.LiveSingleCamera && !game.SelectionOpen && game.SelectedStageId == "underground" &&
                     game.SelectedCharacter(0).id == Character && game.SelectedCharacter(1).id == Character,
                     "Stage selection did not start the requested live match.");
@@ -174,7 +176,7 @@ namespace AstraUnity.Editor
                 await Pump($"P{attacker + 1} jabs against stationary P{defender + 1}", 8, age => {
                     float beat = Mathf.Repeat(age, 1.0f);
                     extension = beat < .17f ? beat / .17f : beat < .40f ? 1f : Mathf.Clamp01(1f - (beat - .40f) / .25f);
-                    return hits.Count >= 2 && minimumStance < 100 && frame.health[defender] < initialHp;
+                    return hits.Count >= 2 && frame.health[defender] < initialHp;
                 });
                 attacking = false;
                 extension = 0;
@@ -194,7 +196,7 @@ namespace AstraUnity.Editor
                 game.Restart();
                 Check(frame.roundState == "waiting" && frame.time == 0 && frame.round == 1 &&
                     frame.health[attacker] == frame.maxHealth[attacker] && frame.health[defender] == initialHp &&
-                    frame.guardEnergy[0] == 100 && frame.guardEnergy[1] == 100 && game.Feedback.LastContact == null &&
+                    game.Feedback.LastContact == null &&
                     !frame.ultimateUsed[attacker] && frame.power[attacker] == 0,
                     "Rematch did not reset live clock, HP, stance and contact feedback.");
                 phase = "rematch verified";
@@ -230,7 +232,14 @@ namespace AstraUnity.Editor
                 });
                 attacking = false;
                 extension = 0;
-                chestFists = true;
+                fist = false;
+                await Pump("return to an open-hand neutral pose", 3, age => age >= .60f);
+                armsW = true;
+                await Pump("raise both forearms into W", 3, age =>
+                {
+                    armRise = Mathf.Clamp01(age / .85f);
+                    return armRise >= 1;
+                });
                 var camera = game.MainCamera;
                 game.Feedback.RestoreCamera(camera);
                 int mask = camera.cullingMask;
@@ -238,10 +247,10 @@ namespace AstraUnity.Editor
                 var background = camera.backgroundColor;
                 var arenaDirection = camera.transform.forward;
                 float hp = frame.health[defender];
-                await Pump("chest fists spend five gauges on the opening lunge", 5, _ => frame.power[attacker] == 0);
+                await Pump("W pose spends five gauges on the opening lunge", 5, _ => frame.power[attacker] == 0);
                 Check(game.ActiveUltimate == null && !frame.ultimateUsed[attacker] && frame.health[defender] == hp,
                     "Expected the paid lunge before contact and damage.");
-                chestFists = false;
+                armsW = false;
                 game.TogglePlayback();
                 float frozen = frame.roundRemaining;
                 await Pump("pause the paid lunge past its normal duration", 3, age => age >= .70f);
@@ -356,7 +365,6 @@ namespace AstraUnity.Editor
             void ObserveFight()
             {
                 var frame = game.CurrentFrame;
-                minimumStance = Mathf.Min(minimumStance, frame.guardEnergy[attacker]);
                 foreach (var strike in rigs[attacker].Gestures.Strikes) moves.Add(strike.move.ToString());
                 var contact = game.Feedback.LastContact;
                 if (contact != null)
@@ -387,7 +395,7 @@ namespace AstraUnity.Editor
                 return $"phase={phase} scene={SceneManager.GetActiveScene().name} elapsed={clock.Elapsed.TotalSeconds:F1} " +
                     $"round={frame?.roundState} openingGap={openingGap:F3} gap={frame?.distance:F3} minWristTorso={closestTorso:F3} " +
                     $"jabHits={hits.Count} moves={string.Join(",", moves)} lastImpact={lastImpact} hitHP={(float.IsNaN(hitHp) ? "none" : hitHp.ToString("F0"))} " +
-                    $"attacker=P{attacker + 1} defenderHP={frame?.health?[defender]} minStance={minimumStance:F1} upperBody={frame?.upperBody}{portsText}" +
+                    $"attacker=P{attacker + 1} defenderHP={frame?.health?[defender]} upperBody={frame?.upperBody}{portsText}" +
                     (undergroundSummary == null ? "" : " underground=[" + undergroundSummary + "]");
             }
 
@@ -418,12 +426,12 @@ namespace AstraUnity.Editor
                         }
                         if (i == attacker)
                         {
-                            if (chestFists)
+                            if (armsW)
                             {
-                                joints[3].position = new Vector3(-254, 225, 1940) + depth;
-                                joints[6].position = new Vector3(254, 225, 1940) + depth;
-                                joints[16].position = new Vector3(-40, 397, 1800) + depth;
-                                joints[17].position = new Vector3(40, 397, 1800) + depth;
+                                joints[3].position = Vector3.Lerp(new Vector3(-280, 220, 2010), new Vector3(-510, 380, 1970), armRise) + depth;
+                                joints[6].position = Vector3.Lerp(new Vector3(340, 255, 2030), new Vector3(510, 380, 1970), armRise) + depth;
+                                joints[16].position = Vector3.Lerp(new Vector3(-270, -35, 2000), new Vector3(-505, 696, 1940), armRise) + depth;
+                                joints[17].position = Vector3.Lerp(new Vector3(150, 365, 1870), new Vector3(505, 696, 1940), armRise) + depth;
                                 joints[4].position = joints[16].position + (joints[16].position - joints[3].position).normalized * 70;
                             }
                             else
@@ -460,15 +468,11 @@ namespace AstraUnity.Editor
                     Transmit(shieldFrame, shieldPort);
                     return;
                 }
+                if (armsW) return;
                 var hand = fist ? closedHand : openHand;
                 UpdateWrist(hand, 17);
-                handFrame.hands = chestFists ? bothHands : oneHand;
+                handFrame.hands = oneHand;
                 handFrame.hands[0] = hand;
-                if (chestFists)
-                {
-                    UpdateWrist(closedLeft, 16);
-                    handFrame.hands[1] = closedLeft;
-                }
                 Transmit(handFrame, handPort);
             }
 

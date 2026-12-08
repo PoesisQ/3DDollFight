@@ -241,6 +241,29 @@ namespace DollFight.Tests
         }
 
         [Test]
+        public void LiveHitWithoutDamageDoesNotReserveAnAudioVoice()
+        {
+            typeof(DuelFeedback).GetMethod("CreateAudio", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(feedback, null);
+            try
+            {
+                feedback.soundEnabled = true;
+                feedback.TickLive(true);
+                var hit = Contact("empty-impact", 0.2f);
+                hit.damage = 0;
+                feedback.EmitLive(hit);
+                Assert.That(PulseCount, Is.EqualTo(1));
+                Assert.That((int)GetField("nextVoice"), Is.Zero);
+
+                feedback.EmitLive(Contact("blocked-impact", 0.3f, outcome: "block"));
+                Assert.That((int)GetField("nextVoice"), Is.GreaterThan(0));
+            }
+            finally
+            {
+                typeof(DuelFeedback).GetMethod("OnDestroy", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(feedback, null);
+            }
+        }
+
+        [Test]
         public void DestroyReleasesSynthesizedClipsButPreservesBorrowedSamples()
         {
             typeof(DuelFeedback).GetMethod("CreateAudio", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(feedback, null);

@@ -408,6 +408,7 @@ namespace DollFight
 
             string venue = StageCatalog.Get(demo.SelectedStageId).displayName;
             string rule = live ? (demo.LivePartyMode ? "派对快打" : "三局两胜") : (demo.KnockoutMode ? "KNOCKOUT DUEL" : "THREE ROUND DUEL");
+            if (demo.LiveSkillTestMode) rule = "技能测试 · " + rule;
             Text(new Rect(940, 6, 468, 22), $"✦  {venue}   //   {rule}", live ? 12 : 11, White, TextAnchor.MiddleRight);
 
             var art = ArtDirection(demo);
@@ -558,7 +559,6 @@ namespace DollFight
             float hp = Value(frame?.health, player), guard = Mathf.Clamp01(Value(frame?.guardEnergy, player) / 100);
             float maxHealth = live ? Mathf.Max(1, Value(frame?.maxHealth, player)) : 100;
             bool critical = hp > 0 && hp <= maxHealth * .25f;
-            bool burned = live && frame?.burnout != null && frame.burnout.Length > player && frame.burnout[player];
             float x = right ? 824 : 116, px = right ? 1340 : 34;
             float cut = right ? -15f : 15f;
             Matrix4x4 matrix = GUI.matrix;
@@ -635,35 +635,30 @@ namespace DollFight
             Color lifeHighlight = critical ? Gold : light;
             Meter(bar, hpRatio, lifeMain, lifeHighlight, right);
 
-            // Six slanted crystal guard segments
-            const float gap = 5f, segment = (500f - gap * 5f) / 6f;
-            for (int j = 0; j < 6; j++)
+            if (!live)
             {
-                float sx = right ? x + 500 - segment - j * (segment + gap) : x + j * (segment + gap);
-                var slot = new Rect(sx, 110, segment, 7);
-                float segCut = right ? -4f : 4f;
-                if (burned)
+                // Six slanted crystal guard segments
+                const float gap = 5f, segment = (500f - gap * 5f) / 6f;
+                for (int j = 0; j < 6; j++)
                 {
-                    Color red = Color.Lerp(new Color(.34f, .04f, .08f), DangerCoral, .5f + .5f * Mathf.Sin(Time.unscaledTime * 17 - j));
-                    Slash(slot, red, segCut);
-                    Slash(new Rect(sx + segment * .44f, 109, 3.5f, 9), Ink, 5);
-                    continue;
+                    float sx = right ? x + 500 - segment - j * (segment + gap) : x + j * (segment + gap);
+                    var slot = new Rect(sx, 110, segment, 7);
+                    float segCut = right ? -4f : 4f;
+                    Slash(slot, new Color(.16f, .15f, .26f, .95f), segCut);
+                    float charge = Mathf.Clamp01(guard * 6 - j);
+                    if (charge > 0)
+                    {
+                        Rect fillSlot = new Rect(right ? slot.xMax - segment * charge : sx, 110, segment * charge, 7);
+                        Slash(fillSlot, charge >= .99f ? Color.Lerp(accent, light, .35f) : Alpha(accent, .82f), segCut);
+                        Slash(new Rect(fillSlot.x, fillSlot.y, fillSlot.width, 2f), Alpha(White, .48f), segCut);
+                    }
                 }
-                Slash(slot, new Color(.16f, .15f, .26f, .95f), segCut);
-                float charge = Mathf.Clamp01(guard * 6 - j);
-                if (charge > 0)
-                {
-                    Rect fillSlot = new Rect(right ? slot.xMax - segment * charge : sx, 110, segment * charge, 7);
-                    Slash(fillSlot, charge >= .99f ? Color.Lerp(accent, light, .35f) : Alpha(accent, .82f), segCut);
-                    Slash(new Rect(fillSlot.x, fillSlot.y, fillSlot.width, 2f), Alpha(White, .48f), segCut);
-                }
+                Rect tagRect = new Rect(right ? x - 2 : x + 428, 122, 74, 19);
+                DuelUiArt.SkewPanel(tagRect, Alpha(Ink, .88f), critical ? DangerCoral : accent,
+                    right ? -5f : 5f, 1.2f, Vector2.zero, 0f);
+                Text(tagRect, critical ? "DANGER" : "GUARD", 10, critical ? Gold : light,
+                    TextAnchor.MiddleCenter, true);
             }
-
-            // Guard / Danger badge
-            Rect tagRect = new Rect(right ? x - 2 : x + 428, 122, 74, 19);
-            DuelUiArt.SkewPanel(tagRect, Alpha(Ink, .88f), burned || critical ? DangerCoral : accent, right ? -5f : 5f, 1.2f, Vector2.zero, 0f);
-            string meter = live ? (burned ? "力竭破防" : "体势护架") : critical ? "DANGER" : "GUARD";
-            Text(tagRect, meter, live ? 11 : 10, burned || critical ? Gold : light, TextAnchor.MiddleCenter, true);
 
             // Round win star gems
             int wins = frame?.wins != null && frame.wins.Length > player ? frame.wins[player] : 0;
@@ -717,10 +712,10 @@ namespace DollFight
                     }
                 }
 
-                string hint = ready ? "★ 满气 · 胸前碰拳释放大招" : used ? "大招本场已用" :
+                string hint = ready ? "★ 满气 · 双臂摆 W 释放大招" : used ? "大招本场已用" :
                     ultimateCooldown > 0 ? $"大招冷却 {ultimateCooldown:0.0}s" : $"{power}/{LiveCombat.FullPower} 斗气";
                 if (comboCooldown > 0) hint += $"  ·  连击 {comboCooldown:0.0}s";
-                else if (power >= LiveCombat.ComboCost && !ready) hint += "  ·  双臂交叉连击";
+                else if (power >= LiveCombat.ComboCost && !ready) hint += "  ·  双手叉腰连击";
 
                 Rect hintBox = new Rect(right ? rail - 294 : rail + 124, 138, 288, 22);
                 Slash(hintBox, Alpha(Ink, .76f), right ? -6f : 6f);
@@ -790,7 +785,7 @@ namespace DollFight
             DuelUiArt.Draw(new Rect(right ? card.x + 8 : card.xMax - 32, card.y + 8, 22, 22), DuelUiArt.Sparkle, Gold);
 
             string moveTitle = contact.outcome == "perfect_dodge" ? "完美闪避 · 反击强化" : contact.label;
-            string detail = contact.outcome == "perfect_dodge" ? "★ STANCE +20"
+            string detail = contact.outcome == "perfect_dodge" ? "★ COUNTER READY"
                 : contact.outcome == "clash" ? "CLASH"
                 : contact.outcome == "reflect" ? "REFLECT"
                 : contact.outcome == "deflect" ? "DEFLECT"
@@ -1176,6 +1171,9 @@ namespace DollFight
                 if (Button(new Rect(26, 514, 196, 38), cloud ? "推落出界    " + (demo.LiveRingOut ? "开" : "关") : "推落出界 · 云台专用", cloud && demo.LiveRingOut))
                     demo.SetLiveOptions(demo.LivePartyMode, !demo.LiveRingOut);
                 GUI.enabled = canEdit;
+                if (Button(new Rect(234, 514, 196, 38),
+                    demo.LiveSkillTestMode ? "技能测试 · 开" : "技能测试 · 关", demo.LiveSkillTestMode))
+                    demo.SetLiveSkillTestMode(!demo.LiveSkillTestMode);
 
                 if (Button(new Rect(26, 574, 196, 38), "判定体  B", demo.showHitboxes)) demo.showHitboxes = !demo.showHitboxes;
                 if (Button(new Rect(234, 574, 196, 38), "自身手脚  H", demo.showSelf)) demo.showSelf = !demo.showSelf;

@@ -510,24 +510,169 @@ namespace DollFight.Tests
             Assert.That(input.OrbRadius, Is.Zero);
         }
 
-        [Test]
-        public void ChestFistsEmitOneUltimateGesturePerHold()
+        void MakeW()
         {
-            input.ObserveHand(0, .8f, 0);
-            input.ObserveHand(1, .8f, 0);
-            Reach(0, .20f, .14f);
-            Reach(1, .20f, -.14f);
+            pose.visible[6] = pose.visible[9] = true;
+            pose.joints[6] = new Vector3(-.39f, .42f, .04f);
+            pose.joints[9] = new Vector3(.39f, .42f, .04f);
+            Reach(0, .06f, -.20f, .18f);
+            Reach(1, .06f, .20f, .18f);
+        }
+
+        [Test]
+        public void OverheadTeleportFiresOnceAndDoesNotTriggerUltimate()
+        {
+            MakeW();
+            pose.joints[6].y = pose.joints[9].y = .80f;
+            pose.joints[7].y = pose.joints[10].y = 1.05f;
             input.Sample(pose, 0);
-            input.Sample(pose, .20f);
+            input.Sample(pose, .24f);
+            input.Sample(pose, .39f);
+            Assert.That(input.TeleportGesture, Is.False);
+            input.Sample(pose, .41f);
+            Assert.That(input.TeleportGesture, Is.True);
+            Assert.That(input.ContinuousWave, Is.False);
+            input.Sample(pose, .59f);
+            Assert.That(input.TeleportGesture, Is.False);
             Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
-            input.Sample(pose, .31f);
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        public void OneRaisedHandFiresWithoutFingerTrackingAndStopsWhenLowered(int raised)
+        {
+            Reach(raised, .06f, y: .50f);
+            Reach(1 - raised, .02f, y: -.48f);
+            foreach (float time in new[] { 0f, .16f, .31f })
+            {
+                input.Sample(pose, time);
+                Assert.That(input.ContinuousWave, Is.EqualTo(time >= .30f));
+                Assert.That(input.Guard(0) || input.Guard(1), Is.False);
+            }
+            Assert.That(input.OrbRadius, Is.Zero);
+            Reach(raised, .06f, y: .05f);
+            input.Sample(pose, .38f);
+            Assert.That(input.ContinuousWave, Is.False);
+        }
+
+        [Test]
+        public void LosingTheLoweredWristRestartsTheWaveHold()
+        {
+            Reach(0, .06f, y: .50f);
+            Reach(1, .02f, y: -.48f);
+            input.Sample(pose, 0);
+            input.Sample(pose, .2f);
+            pose.visible[10] = false;
+            input.Sample(pose, .25f);
+            pose.visible[10] = true;
+            input.Sample(pose, .3f);
+            input.Sample(pose, .5f);
+            Assert.That(input.ContinuousWave, Is.False);
+            input.Sample(pose, .61f);
+            Assert.That(input.ContinuousWave, Is.True);
+        }
+
+        [TestCase(.21f)]
+        [TestCase(.51f)]
+        public void GuardAndTwoForwardPalmsDoNotFireContinuousWaves(float reach)
+        {
+            Reach(0, reach);
+            Reach(1, reach);
+            pose.palmNormal[0] = pose.palmNormal[1] = Vector3.forward;
+            foreach (float time in new[] { 0f, .16f, .31f })
+            {
+                pose.palmTime[0] = pose.palmTime[1] = time;
+                input.ObserveHand(0, .2f, time);
+                input.ObserveHand(1, .2f, time);
+                input.Sample(pose, time);
+                Assert.That(input.ContinuousWave, Is.False);
+                Assert.That(input.Guard(0) && input.Guard(1), Is.True);
+            }
+        }
+
+        [Test]
+        public void WHoldEmitsOneUltimateWithoutHandObservations()
+        {
+            MakeW();
+            input.Sample(pose, 0);
+            input.Sample(pose, .25f);
+            input.Sample(pose, .49f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
+            input.Sample(pose, .51f);
             Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.Super));
-            input.Sample(pose, .50f);
+            Assert.That(input.ContinuousWave, Is.False);
+            input.Sample(pose, .65f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void GuardAndFullyRaisedArmsDoNotTriggerW(bool overhead)
+        {
+            MakeW();
+            if (overhead)
+            {
+                pose.joints[6].y = pose.joints[9].y = .81f;
+                pose.joints[7].y = pose.joints[10].y = 1.08f;
+            }
+            else
+            {
+                pose.joints[6].x = -.21f;
+                pose.joints[9].x = .21f;
+                Reach(0, .22f, -.04f, .09f);
+                Reach(1, .22f, .04f, .09f);
+                input.ObserveHand(0, .2f, 0);
+                input.ObserveHand(1, .2f, 0);
+            }
+            input.Sample(pose, 0);
+            input.Sample(pose, .28f);
+            input.Sample(pose, .52f);
             Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
         }
 
         [Test]
-        public void CrossedArmsTriggerTheComboAfterTheHold()
+        public void LosingOneElbowRestartsTheWHold()
+        {
+            MakeW();
+            input.Sample(pose, 0);
+            input.Sample(pose, .27f);
+            pose.visible[6] = false;
+            input.Sample(pose, .32f);
+            pose.visible[6] = true;
+            input.Sample(pose, .40f);
+            input.Sample(pose, .52f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
+            input.Sample(pose, .72f);
+            input.Sample(pose, .91f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.Super));
+        }
+
+        [Test]
+        public void HandsOnHipsTriggerComboOnceUntilReleased()
+        {
+            pose.visible[6] = pose.visible[9] = true;
+            pose.joints[6] = new Vector3(-.37f, .27f, 0);
+            pose.joints[9] = new Vector3(.37f, .27f, 0);
+            Reach(0, .04f, -.02f, -.40f);
+            Reach(1, .04f, .02f, -.40f);
+            input.Sample(pose, 0);
+            input.Sample(pose, .21f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
+            input.Sample(pose, .23f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.Combo));
+            input.Sample(pose, .32f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
+
+            Reach(0, .04f, -.02f, -.55f);
+            input.Sample(pose, .38f);
+            Reach(0, .04f, -.02f, -.40f);
+            input.Sample(pose, .43f);
+            input.Sample(pose, .67f);
+            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.Combo));
+        }
+
+        [Test]
+        public void CrossedArmsNoLongerTriggerCombo()
         {
             pose.visible[6] = pose.visible[9] = true;
             pose.joints[6] = new Vector3(-.27f, .34f, .12f);
@@ -538,8 +683,6 @@ namespace DollFight.Tests
             input.Sample(pose, .21f);
             Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
             input.Sample(pose, .23f);
-            Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.Combo));
-            input.Sample(pose, .32f);
             Assert.That(input.SkillGesture, Is.EqualTo(DuelSkill.None));
         }
 

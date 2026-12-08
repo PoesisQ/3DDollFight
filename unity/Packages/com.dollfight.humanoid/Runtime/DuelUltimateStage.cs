@@ -36,7 +36,7 @@ namespace DollFight
         bool StoneCourt => art.Style == DuelUltimateStyle.Stone;
         Vector3 origin, facing, impact, stomp;
         float hitAt;
-        bool hit, stepped, audioPaused;
+        bool hit, stepped, audioPaused, alternateCut;
         public bool Active => camera != null;
 
         public DuelUltimateStage(Transform parent)
@@ -62,7 +62,7 @@ namespace DollFight
             set = new Batch(root.transform, "Architectural set", rock, 14400, 21600);
             fragments = new Batch(root.transform, "Thrown rock fragments", rock, 2400, 2400);
             lightStreaks = new Batch(root.transform, "Embers and light ribbons", ion, 1800, 2700);
-            haze = new Batch(root.transform, "Fog and dust", mist, 320, 480);
+            haze = new Batch(root.transform, "Fog and dust", mist, 384, 720);
             skyBox = new Batch(root.transform, "Distant sky", sky, 24, 36);
             BuildSky();
             floor.Quad(new Vector3(-19, 0, -19), new Vector3(19, 0, -19),
@@ -87,11 +87,12 @@ namespace DollFight
         }
 
         public void Begin(Camera view, HumanoidReplay[] actors, CharacterUltimate ultimate,
-            int player, Vector3 center, Vector3 direction, float impactAt, DuelFeedback settings)
+            int player, Vector3 center, Vector3 direction, float impactAt, DuelFeedback settings, bool alternate = false)
         {
             if (root == null) return;
             End();
             art = ultimate;
+            alternateCut = alternate;
             attacker = player;
             facing = direction;
             hitAt = impactAt;
@@ -118,11 +119,21 @@ namespace DollFight
             rock.SetColor(FogTint, fog);
             rock.SetFloat(Theme, ember ? 0 : 1);
             rim.color = art.color;
-            BuildBackdrop(ember);
+            float alternateTheme = alternate ? (ember ? 3 : 2) : 0;
+            ground.SetFloat("_CutB", alternateTheme);
+            rock.SetFloat("_CutB", alternateTheme);
+            sky.SetFloat("_CutB", alternateTheme);
+            if (alternate) BuildAlternateSet(ember);
+            else BuildBackdrop(ember);
+            ResetTrails();
             fragments.Begin();
             fragments.Upload();
             root.SetActive(true);
-            audio.clip = tracks[StoneCourt ? 1 : 0];
+            audio.clip = alternate ? Resources.Load<AudioClip>("DollFight/Audio/performance-" +
+                (StoneCourt ? "swing" : "quake")) : tracks[StoneCourt ? 1 : 0];
+            audio.priority = 24;
+            audio.dopplerLevel = 0;
+            if (audio.clip != null) audio.clip.LoadAudioData();
             SyncAudio(true, settings);
             if (audio.clip != null) audio.Play();
         }
@@ -135,7 +146,7 @@ namespace DollFight
 
         public void RevealScan(int layers)
         {
-            if (!Active || (layers & oldMask) == 0) return;
+            if (!Active || alternateCut || (layers & oldMask) == 0) return;
             camera.cullingMask |= layers & oldMask;
             floor.Visible = set.Visible = skyBox.Visible = false;
         }
@@ -150,7 +161,14 @@ namespace DollFight
             if (audioPaused) audio.Pause(); else audio.UnPause();
         }
 
-        public void Draw(float age, HumanoidReplay[] actors)
+        public void FollowScore(float age)
+        {
+            if (!Active || !alternateCut || audioPaused || !audio.isPlaying || audio.clip == null) return;
+            int wanted = Mathf.Clamp(Mathf.RoundToInt(age * audio.clip.frequency),0,audio.clip.samples - 1);
+            if (Mathf.Abs(audio.timeSamples - wanted) > audio.clip.frequency * .10f) audio.timeSamples = wanted;
+        }
+
+        public void Draw(float age, HumanoidReplay[] actors, DuelSkillAnimation motion)
         {
             if (!Active) return;
             bool ember = !StoneCourt;
@@ -176,7 +194,12 @@ namespace DollFight
             lightStreaks.Begin();
             fragments.Begin();
             haze.Begin();
-            if (ember)
+            if (alternateCut)
+            {
+                sky.SetFloat(Age, age);
+                DrawAlternateSet(ember, age, actor, other, motion);
+            }
+            else if (ember)
             {
                 DrawEmberBackdrop(age);
                 DrawEmberArcs(source, actor[7].position - origin, actor[10].position - origin, age);
@@ -321,6 +344,12 @@ namespace DollFight
                 float size = (.047f + q * .079f) * strength * (1 - Ramp(.48f, 1.10f, age));
                 if (size <= .004f) continue;
                 Vector3 center = site + axis * travel + Vector3.up * Mathf.Max(size * .45f, lift);
+                if (alternateCut)
+                {
+                    float depth = Vector3.Dot(origin+center-camera.transform.position,camera.transform.forward);
+                    size *= Mathf.SmoothStep(0,1,Mathf.InverseLerp(.50f,1.33f,depth));
+                    if(size<.004f) continue;
+                }
                 Stone(fragments, center, new Vector3(size * 1.18f, size, size * .63f),
                     Quaternion.Euler(130 * age + p * 120, i * 29 + age * 299, age * 490 * q),
                     Color.Lerp(Slate, Dust, .28f + .47f * q), i + seed);
@@ -409,6 +438,7 @@ namespace DollFight
 
         sealed class Batch : IDisposable
         {
+            static readonly Vector2[] puffRim = MakePuffRim();
             readonly MeshRenderer renderer;
             public bool Visible { set => renderer.enabled = value; }
             readonly Mesh mesh;
@@ -439,6 +469,17 @@ namespace DollFight
 
             public void Begin() { vertices = faces = 0; }
 
+            static Vector2[] MakePuffRim()
+            {
+                var rim = new Vector2[9];
+                for (int i = 0; i < rim.Length; i++)
+                {
+                    float angle = i * (2 * Mathf.PI / rim.Length);
+                    rim[i] = new Vector2(Mathf.Cos(angle), Mathf.Sin(angle));
+                }
+                return rim;
+            }
+
             public void Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, Color tint, float u = 0)
             {
                 if (vertices + 4 > positions.Length || faces + 6 > indices.Length) return;
@@ -450,6 +491,22 @@ namespace DollFight
                 Add(d, normal, tint, u, 1);
                 Indices(first, first + 1, first + 2);
                 Indices(first, first + 2, first + 3);
+            }
+
+            public void SoftPuff(Vector3 center, Vector3 horizontal, Vector3 vertical, Color tint)
+            {
+                int lobes = puffRim.Length;
+                if (vertices + lobes + 1 > positions.Length || faces + lobes * 3 > indices.Length) return;
+                int first = vertices;
+                Vector3 normal = Vector3.Cross(horizontal, vertical).normalized;
+                Add(center, normal, tint, 16.5f, .5f);
+                tint.a = 0;
+                for (int i = 0; i < lobes; i++)
+                {
+                    float x = puffRim[i].x, y = puffRim[i].y;
+                    Add(center + x * horizontal + y * vertical, normal, tint, 16.5f + .5f * x, .5f + .5f * y);
+                    Indices(first, first + 1 + i, first + 1 + (i + 1) % lobes);
+                }
             }
 
             public void Triangle(Vector3 a, Vector3 b, Vector3 c, Color tint)

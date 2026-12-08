@@ -6,10 +6,12 @@ namespace DollFight
     public sealed class LiveArena
     {
         public const float HalfWidth = 2.2f, MinimumGap = .55f, OpeningGap = 1.45f, SingleCameraOpeningGap = 1.20f;
+        public const float TeleportGap = .8f;
         const float KnockTime = .25f, AnchorShare = .8f;
         readonly float[] anchors = new float[2], lane = new float[2], lunge = new float[2];
         readonly float[] advanceEarned = new float[2];
         readonly Vector2[] steps = new Vector2[2];
+        readonly float[] lateralOrigin = new float[2];
         readonly bool[] assisting = new bool[2], outside = new bool[2];
         readonly List<Impulse> impulses = new List<Impulse>(8);
         struct Impulse { public int player; public float distance, age; public bool wallSplat; }
@@ -29,6 +31,7 @@ namespace DollFight
             {
                 anchors[i] = lane[i] = (i == 0 ? -.5f : .5f) * openingGap;
                 steps[i] = Vector2.zero;
+                lateralOrigin[i] = 0;
                 placed[i] = Vector3.left * lane[i];
                 lunge[i] = 0;
                 advanceEarned[i] = 0;
@@ -41,6 +44,25 @@ namespace DollFight
             if (metres <= 0) return;
             impulses.Add(new Impulse { player = player, distance = (player == 0 ? -1 : 1) * metres, wallSplat = wallSplat });
             advanceEarned[1 - player] = Mathf.Min(HalfWidth, advanceEarned[1 - player] + metres * AnchorShare);
+        }
+
+        public bool TeleportNearOpponent(int player)
+        {
+            int other = 1 - player, side = player == 0 ? 1 : -1;
+            Vector3 opponent = placed[other];
+            var target = new Vector3(opponent.x + side * TeleportGap, 0, opponent.z);
+            if (Mathf.Abs(target.x) > HalfWidth) return false;
+            if (Cover != null &&
+                ((Cover.Move(placed[player], target, out _) - target).sqrMagnitude > .00001f ||
+                 Cover.Trace(target + Vector3.up, opponent + Vector3.up, out _))) return false;
+            placed[player] = target;
+            anchors[player] = lane[player] = -target.x;
+            lateralOrigin[player] = target.z;
+            steps[player] = Vector2.zero;
+            lunge[player] = advanceEarned[player] = 0;
+            assisting[player] = outside[player] = false;
+            impulses.RemoveAll(impulse => impulse.player == player);
+            return true;
         }
 
         internal void LandLunge(int player, float worldX)
@@ -137,7 +159,9 @@ namespace DollFight
             for (int i = 0; i < 2; i++)
             {
                 int sign = i == 0 ? 1 : -1;
-                Vector3 target = new Vector3(-lane[i], 0, sign * steps[i].x);
+                float lateralLimit = Cover != null ? 1.05f : .35f;
+                float z = Mathf.Clamp(lateralOrigin[i] + sign * steps[i].x, -lateralLimit, lateralLimit);
+                Vector3 target = new Vector3(-lane[i], 0, z);
                 if (Cover == null) { placed[i] = target; continue; }
                 Vector3 previous = placed[i];
                 placed[i] = Cover.Move(previous, target, out var hit);

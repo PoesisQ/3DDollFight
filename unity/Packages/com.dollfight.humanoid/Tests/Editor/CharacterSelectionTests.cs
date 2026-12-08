@@ -26,7 +26,7 @@ namespace DollFight.Tests
             Assert.That(catalog.Get("tripo-b9e9ce29").firstPersonShoulderOffset, Is.EqualTo(Vector2.zero));
         }
 
-        [TestCase("tripo-b9e9ce29", DuelUltimateStyle.Ember, "焰环")]
+        [TestCase("tripo-b9e9ce29", DuelUltimateStyle.Quake, "震地投")]
         [TestCase("team", DuelUltimateStyle.Stone, "落岳")]
         [TestCase("nozomi", DuelUltimateStyle.Gale, "岚掌")]
         [TestCase("mizore", DuelUltimateStyle.Frost, "霜连")]
@@ -57,8 +57,8 @@ namespace DollFight.Tests
             var catalogWithLegacy = (CharacterCatalog)Activator.CreateInstance(typeof(CharacterCatalog),
                 BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { new[] { legacy } }, null);
             var art = catalogWithLegacy.Get("legacy").ultimate;
-            Assert.That(art.Style, Is.EqualTo(DuelUltimateStyle.Ember));
-            Assert.That(art.displayName, Is.EqualTo("焰环"));
+            Assert.That(art.Style, Is.EqualTo(DuelUltimateStyle.Quake));
+            Assert.That(art.displayName, Is.EqualTo("震地投"));
         }
 
         [Test] public void SlotsAreIndependentAndMirrorSelectionIsAllowed()

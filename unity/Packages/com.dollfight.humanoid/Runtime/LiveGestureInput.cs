@@ -303,7 +303,7 @@ namespace DollFight
                 {
                     // A distinct fast sweep can graze even while the previous full
                     // attack is recovering. A stationary overlap or its follow-through
-                    // cannot repeatedly spend stance and register new contacts.
+                    // cannot repeatedly register new contacts.
                     bool outwardSweep = velocity.z > 0 || horizontal > Mathf.Abs(velocity.z) || velocity.y > Mathf.Abs(velocity.z);
                     if (!fastConsumed && speed >= 1.35f && outwardSweep)
                     {
@@ -373,8 +373,8 @@ namespace DollFight
         readonly Arm[] arms = { new Arm(), new Arm() };
         readonly Leg[] legs = { new Leg(), new Leg() };
         readonly List<LiveGestureStrike> strikes = new List<LiveGestureStrike>(4);
-        float sampledAt, nextParry, superHeldAt, comboHeldAt;
-        bool superConsumed, comboConsumed;
+        float sampledAt, nextParry, superHeldAt, comboHeldAt, teleportHeldAt, waveHeldAt;
+        bool superConsumed, comboConsumed, teleportConsumed;
         float smallestPalmGap, lastCuppedAt, spreadAt;
         bool spread;
         public float OrbRadius { get; private set; }
@@ -395,6 +395,8 @@ namespace DollFight
         public bool Dodging { get; private set; }
         public bool ForwardLean { get; private set; }
         public DuelSkill SkillGesture { get; private set; }
+        public bool TeleportGesture { get; private set; }
+        public bool ContinuousWave { get; private set; }
 
         public LiveGestureInput() { Reset(); }
 
@@ -407,8 +409,9 @@ namespace DollFight
                 legs[side].Reset();
             }
             strikes.Clear();
-            sampledAt = nextParry = superHeldAt = comboHeldAt = Never;
-            superConsumed = comboConsumed = PalmStartup = Crouching = Dodging = ForwardLean = false;
+            sampledAt = nextParry = superHeldAt = comboHeldAt = teleportHeldAt = waveHeldAt = Never;
+            superConsumed = comboConsumed = teleportConsumed = PalmStartup = Crouching = Dodging = ForwardLean = false;
+            TeleportGesture = ContinuousWave = false;
             SkillGesture = DuelSkill.None;
             CancelOrb();
         }
@@ -421,6 +424,8 @@ namespace DollFight
         {
             for (int side = 0; side < 2; side++) { arms[side].Interrupt(); legs[side].Interrupt(); }
             PalmStartup = false;
+            waveHeldAt = Never;
+            ContinuousWave = false;
             CancelOrb();
         }
 
@@ -461,6 +466,7 @@ namespace DollFight
         {
             strikes.Clear();
             SkillGesture = DuelSkill.None;
+            TeleportGesture = ContinuousWave = false;
             ReleasedOrbRadius = 0;
             if (!float.IsFinite(now) || now <= sampledAt) return;
             float dt = now - sampledAt;
@@ -483,8 +489,18 @@ namespace DollFight
                 legs[side].Sample(pose, side, dt, strikes);
             }
             bool pushPossible = bothOpen && arms[0].tracked && arms[1].tracked;
-            if (dt > MaxSampleGap) CancelOrb();
+            if (dt > MaxSampleGap)
+            {
+                CancelOrb();
+                waveHeldAt = Never;
+            }
             SampleOrb(pose, now, armLength, pushPossible && !weakened);
+            bool holdingWave = arms[0].tracked && arms[1].tracked && !weakened && OrbRadius == 0 &&
+                OneHandRaised(pose, armLength);
+            if (!holdingWave) waveHeldAt = Never;
+            else if (waveHeldAt == Never) waveHeldAt = now;
+            ContinuousWave = holdingWave && now - waveHeldAt >= .30f;
+
             PalmStartup = pushPossible && now - Mathf.Min(arms[0].pushingAt, arms[1].pushingAt) < PalmSync;
             if (PalmStartup || OrbRadius > 0)
             {
@@ -509,7 +525,7 @@ namespace DollFight
                 }
                 PalmStartup = false;
             }
-            else if (!PalmStartup && OrbRadius == 0 && now >= nextParry)
+            else if (!holdingWave && !PalmStartup && OrbRadius == 0 && now >= nextParry)
             {
                 for (int side = 0; side < 2; side++)
                     if (arms[side].parryGesture)
@@ -518,19 +534,44 @@ namespace DollFight
                         nextParry = now + .55f;
                     }
             }
+            if (holdingWave)
+                foreach (var arm in arms) { arm.guard = false; arm.parriedAt = Never; }
 
             if (dt > MaxSampleGap)
             {
-                superHeldAt = comboHeldAt = Never;
-                superConsumed = comboConsumed = false;
+                superHeldAt = comboHeldAt = teleportHeldAt = Never;
+                superConsumed = comboConsumed = teleportConsumed = false;
             }
-            bool chestFists = bothWrists && wristGap < .16f &&
-                hands[0].At(now) == LiveHandShape.Fist && hands[1].At(now) == LiveHandShape.Fist &&
-                Mathf.Abs((pose.joints[7].x + pose.joints[10].x - pose.joints[5].x - pose.joints[8].x) * .5f) < .38f * armLength &&
-                AtChest(arms[0], armLength) && AtChest(arms[1], armLength);
-            bool crossed = !chestFists && ArmsCrossed(pose);
-            if (Held(chestFists, now, .30f, ref superHeldAt, ref superConsumed)) SkillGesture = DuelSkill.Super;
-            if (Held(crossed, now, .22f, ref comboHeldAt, ref comboConsumed)) SkillGesture = DuelSkill.Combo;
+            bool armsTracked = pose.visible[5] && pose.visible[6] && pose.visible[7] &&
+                pose.visible[8] && pose.visible[9] && pose.visible[10];
+            bool armsW = armsTracked && ArmsW(pose);
+            bool handsOnHips = armsTracked && HandsOnHips(pose, armLength);
+            TeleportGesture = Held(armsTracked && ArmsOverhead(pose), now, .40f, ref teleportHeldAt, ref teleportConsumed);
+            if (Held(armsW, now, .50f, ref superHeldAt, ref superConsumed)) SkillGesture = DuelSkill.Super;
+            if (Held(handsOnHips, now, .22f, ref comboHeldAt, ref comboConsumed)) SkillGesture = DuelSkill.Combo;
+        }
+
+        static bool OneHandRaised(LiveSensorPose pose, float length)
+        {
+            if (!pose.visible[4]) return false;
+            float overhead = pose.joints[4].y + .12f * length;
+            float lowered = .50f * length;
+            float left = pose.joints[7].y, right = pose.joints[10].y;
+            return (left >= overhead && right <= pose.joints[8].y - lowered) ||
+                (right >= overhead && left <= pose.joints[5].y - lowered);
+        }
+
+        static bool ArmsOverhead(LiveSensorPose pose)
+        {
+            if (!pose.visible[4]) return false;
+            Vector3 across = Vector3.ProjectOnPlane(pose.joints[8] - pose.joints[5], Vector3.up);
+            float width = across.magnitude;
+            if (width < .12f) return false;
+            float head = pose.joints[4].y;
+            return pose.joints[7].y > head + .10f * width && pose.joints[10].y > head + .10f * width &&
+                pose.joints[6].y > pose.joints[5].y + .30f * width &&
+                pose.joints[9].y > pose.joints[8].y + .30f * width &&
+                Vector3.Dot(pose.joints[10] - pose.joints[7], across / width) > .62f * width;
         }
 
         static bool Held(bool matching, float now, float duration, ref float since, ref bool consumed)
@@ -547,27 +588,47 @@ namespace DollFight
             return true;
         }
 
-        static bool ArmsCrossed(LiveSensorPose pose)
+        static bool ArmsW(LiveSensorPose pose)
         {
-            for (int joint = 5; joint <= 10; joint++)
-                if (!pose.visible[joint]) return false;
+            Vector3 shoulderLine = Vector3.ProjectOnPlane(pose.joints[8] - pose.joints[5], Vector3.up);
+            float width = shoulderLine.magnitude;
+            if (width < .12f) return false;
+            Vector3 across = shoulderLine / width;
+            return RaisedForearm(5, -1) && RaisedForearm(8, 1);
+
+            bool RaisedForearm(int shoulder, int side)
+            {
+                Vector3 upper = pose.joints[shoulder + 1] - pose.joints[shoulder];
+                Vector3 hand = pose.joints[shoulder + 2] - pose.joints[shoulder];
+                Vector3 forearm = hand - upper;
+                Vector3 horizontal = Vector3.ProjectOnPlane(forearm, Vector3.up);
+                return side * Vector3.Dot(upper, across) > .28f * width &&
+                    side * Vector3.Dot(hand, across) > .12f * width &&
+                    upper.y >= -.60f * width && upper.y <= .28f * width &&
+                    hand.y > .15f * width && forearm.y > .35f * width &&
+                    horizontal.sqrMagnitude <= forearm.y * forearm.y &&
+                    Mathf.Abs(hand.z) < .90f * width;
+            }
+        }
+
+        static bool HandsOnHips(LiveSensorPose pose, float armLength)
+        {
             Vector3 left = pose.joints[5], right = pose.joints[8];
             Vector3 across = Vector3.ProjectOnPlane(right - left, Vector3.up);
             float width = across.magnitude;
             if (width < .12f) return false;
             across /= width;
-            Vector3 chest = (left + right) * .5f;
-            return Crossed(5, 1) && Crossed(8, -1);
+            Vector3 center = (left + right) * .5f;
+            return AtWaist(5, -1) && AtWaist(8, 1);
 
-            bool Crossed(int shoulder, int sign)
+            bool AtWaist(int shoulder, int side)
             {
-                Vector3 hand = pose.joints[shoulder + 2], elbow = pose.joints[shoulder + 1];
-                Vector3 baseJoint = pose.joints[shoulder], relative = hand - chest;
-                float reach = Vector3.Distance(baseJoint, elbow) + Vector3.Distance(elbow, hand);
-                return sign * Vector3.Dot(relative, across) > .14f * width &&
-                    relative.y > -.55f * width && relative.y < .65f * width &&
-                    relative.z > .12f * width && relative.z < 1.15f * width &&
-                    Vector3.Distance(baseJoint, hand) < .9f * reach;
+                Vector3 wrist = pose.joints[shoulder + 2], elbow = pose.joints[shoulder + 1];
+                float drop = pose.joints[shoulder].y - wrist.y;
+                float handSide = side * Vector3.Dot(wrist - center, across);
+                float elbowSpread = side * Vector3.Dot(elbow - wrist, across);
+                return drop >= .45f * armLength && drop <= .95f * armLength &&
+                    handSide >= .24f * width && handSide <= .86f * width && elbowSpread >= .24f * width;
             }
         }
 

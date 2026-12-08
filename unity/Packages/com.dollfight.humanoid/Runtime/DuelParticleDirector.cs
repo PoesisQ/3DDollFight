@@ -389,7 +389,6 @@ namespace DollFight
             if (!active || dt <= 1e-4f)
             {
                 Array.Clear(limbKnown, 0, limbKnown.Length);
-                demo.Soundscape?.ResetSwings();
                 return;
             }
             float trailGain = feedback != null ? Mathf.Clamp(feedback.intensity, 0f, 1.5f) : 1f;
@@ -420,12 +419,10 @@ namespace DollFight
                     {
                         swingClock[p, l] = 0;
                         ribbonTangent[p, l] = Vector3.zero;
-                        demo.Soundscape?.Swing(p, l, false, 0);
                         continue;
                     }
 
                     float intensity = Mathf.InverseLerp(threshold, 7.2f, speed);
-                    demo.Soundscape?.Swing(p, l, true, intensity);
                     if (!visuals || trailGain <= 0)
                     {
                         swingClock[p, l] = 0;

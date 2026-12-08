@@ -25,7 +25,8 @@ namespace DollFight
         public bool Paused { get; private set; }
         public bool Party => party;
         public bool RingOut => ringOut;
-        static bool party, ringOut = true;
+        public bool SkillTestMode => skillTestMode;
+        static bool party, ringOut = true, skillTestMode = true;
         readonly ILiveDuelInput[] inputs = new ILiveDuelInput[2];
         readonly LiveCombatFrame[] poses = { new LiveCombatFrame(), new LiveCombatFrame() };
         readonly LiveHitPresentation[] reactions = new LiveHitPresentation[2];
@@ -41,7 +42,7 @@ namespace DollFight
         public DuelMatchStats LiveMatchStats(int player) => combat?.Fighters[player].MatchStats;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        static void ResetOptions() { party = false; ringOut = true; }
+        static void ResetOptions() { party = false; ringOut = true; skillTestMode = true; }
 
         float RoundOpeningGap => SingleCamera ? LiveArena.SingleCameraOpeningGap : LiveArena.OpeningGap;
 
@@ -77,7 +78,7 @@ namespace DollFight
         {
             arena.WallSplatted -= OnWallSplat;
             arena.WallSplatted += OnWallSplat;
-            palmEffects = new LivePalmEffects(transform);
+            palmEffects = new LivePalmEffects(transform, demo.lineShader);
             ultimateStage = new DuelUltimateStage(demo.transform);
             for (int i = 0; i < 2; i++)
             {
@@ -110,11 +111,19 @@ namespace DollFight
         {
             if (!demo.Ready) return;
             ReleaseSkill();
-            combat = new LiveCombat(demo.SelectedCharacter(0).combatProfile, demo.SelectedCharacter(1).combatProfile) { Cover = arena.Cover };
+            combat = new LiveCombat(demo.SelectedCharacter(0).combatProfile,
+                demo.SelectedCharacter(1).combatProfile, SkillTestMode) { Cover = arena.Cover };
             Rounds.Restart(Party);
             Paused = false;
             ResetRound();
             Rounds.Frame.intent = WaitingHint();
+        }
+
+        public void SetSkillTestMode(bool enabled)
+        {
+            if (skillTestMode == enabled) return;
+            skillTestMode = enabled;
+            demo.Restart();
         }
 
         void ResetRound()
@@ -212,7 +221,7 @@ namespace DollFight
                         arena.Reset(RoundOpeningGap);
                     }
                     for (int i = 0; i < 2; i++) { SetHorizontal(i); Capture(i, now); }
-                    if (Rounds.Fighting) combat.Step(Rounds.Elapsed, poses[0], poses[1], !frame.upperBody, 1f, frame.round);
+                    if (Rounds.Fighting) combat.Step(Rounds.Elapsed, poses[0], poses[1], !frame.upperBody, frame.round);
                 }
                 else Fight(dt, now);
             }
@@ -226,8 +235,7 @@ namespace DollFight
             {
                 var g = inputs[i]?.Gestures;
                 var fighter = combat.Fighters[i];
-                bool active = tracking && !Paused && Rounds.Fighting && fighter.staggerUntil <= Rounds.Elapsed &&
-                    fighter.burnoutUntil <= Rounds.Elapsed;
+                bool active = tracking && !Paused && Rounds.Fighting && !fighter.Weakened(Rounds.Elapsed);
                 reactions[i].Present(active && g?.Chambering(0) == true, active && g?.Chambering(1) == true,
                     active && g?.PalmStartup == true, Rounds.Fighting && fighter.buffUntil > Rounds.Elapsed,
                     active && fighter.power == LiveCombat.FullPower && !fighter.ultimateUsed &&
@@ -262,7 +270,7 @@ namespace DollFight
                     lastSkillSample = float.NaN;
                 }
                 var f = combat.Fighters[i];
-                fresh[i] = input.ReadSample(now, f.staggerUntil > Rounds.Elapsed || f.burnoutUntil > Rounds.Elapsed);
+                fresh[i] = input.ReadSample(now, f.Weakened(Rounds.Elapsed));
                 var visible = input.SensorPose.visible;
                 if (fresh[i] && (visible[12] || visible[13] || visible[16] || visible[17])) lastLegSeen[i] = now;
                 upper |= now - lastLegSeen[i] >= 3;
@@ -352,14 +360,20 @@ namespace DollFight
             for (int i = 0; i < 2; i++)
             {
                 var input = inputs[i];
-                if (!fresh[i] || input.SampleTime > cutoff || input.Gestures.ReleasedOrbRadius <= 0 ||
-                    !input.SensorPose.HasPalm(0, cutoff) || !input.SensorPose.HasPalm(1, cutoff)) continue;
-                combat.SubmitWave(i, (poses[i].palmCenter[0] + poses[i].palmCenter[1]) * .5f,
-                    input.SensorPose.stationRotation * Vector3.forward, input.Gestures.ReleasedOrbRadius, end);
+                if (!fresh[i] || input.SampleTime > cutoff) continue;
+                var direction = input.SensorPose.stationRotation * Vector3.forward;
+                if (input.Gestures.ReleasedOrbRadius > 0 && input.SensorPose.HasPalm(0, cutoff) &&
+                    input.SensorPose.HasPalm(1, cutoff))
+                {
+                    var origin = (poses[i].palmCenter[0] + poses[i].palmCenter[1]) * .5f;
+                    combat.SubmitWave(i, origin, direction, input.Gestures.ReleasedOrbRadius, end);
+                }
+                else if (input.Gestures.ContinuousWave)
+                    combat.TrySubmitContinuousWave(i, poses[i].bones[2], direction, end);
             }
             bool deadline = !(Party && frame.overtime) && step >= frame.roundRemaining;
             bool suddenDeath = frame.overtime && !Party;
-            combat.Step(end, poses[0], poses[1], !frame.upperBody, suddenDeath ? 2f : 1f, frame.round, suddenDeath);
+            combat.Step(end, poses[0], poses[1], !frame.upperBody, frame.round, suddenDeath);
             if (deadline || arena.Outside(0) || arena.Outside(1) ||
                 skillAttacker >= 0 && skillAnimation.OverlapsContactWindow(
                     float.IsNaN(lastSkillSample) ? end : lastSkillSample, end)) combat.FlushContacts();
@@ -385,6 +399,19 @@ namespace DollFight
                 frame.intent = frame.roundLabel;
                 combat.ResetTracking();
             }
+            else if (skillAnimation.Attacker < 0)
+            {
+                for (int i = 0; i < 2; i++)
+                {
+                    var input = inputs[i];
+                    if (!fresh[i] || input.SampleTime > cutoff || !input.Gestures.TeleportGesture ||
+                        combat.Fighters[i].Weakened(end) || !arena.TeleportNearOpponent(i)) continue;
+                    input.RecenterStation();
+                    SetHorizontal(i);
+                    Capture(i, cutoff);
+                    combat.RebaseAfterTeleport(i, poses[i]);
+                }
+            }
         }
 
         void CopyVitals(float now = 0)
@@ -394,7 +421,6 @@ namespace DollFight
             {
                 var f = combat.Fighters[i];
                 frame.health[i] = f.hp; frame.maxHealth[i] = f.maxHp;
-                frame.guardEnergy[i] = f.stance; frame.burnout[i] = f.burnoutUntil > now;
                 frame.power[i] = f.power;
                 frame.ultimateUsed[i] = f.ultimateUsed;
                 frame.comboCooldown[i] = Mathf.Max(0, f.comboReadyAt - now);
@@ -420,7 +446,7 @@ namespace DollFight
                         palmEffects.Show(i, (pose.palmCenter[0] + pose.palmCenter[1]) * .5f, radius, Vector3.zero, true);
                 }
                 foreach (var wave in combat.Waves)
-                    if (wave.launched) palmEffects.Show(wave.Owner, wave.Position, wave.Radius, Vector3.zero, false);
+                    if (wave.launched) palmEffects.ShowWave(wave);
             }
             palmEffects.EndFrame();
         }

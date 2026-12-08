@@ -5,12 +5,12 @@ using UnityEngine;
 
 namespace DollFight
 {
-    public enum DuelUltimateStyle { Ember, Stone, Gale, Frost }
+    public enum DuelUltimateStyle { Ember, Stone, Gale, Frost, Quake }
 
     [Serializable] public sealed class CharacterUltimate
     {
-        [SerializeField] string style = nameof(DuelUltimateStyle.Ember);
-        public string displayName = "焰环";
+        [SerializeField] string style = nameof(DuelUltimateStyle.Quake);
+        public string displayName = "震地投";
         public Color color = new Color(1f, .18f, .027f), highlight = new Color(1f, .72f, .23f);
         public DuelUltimateStyle Style { get; private set; }
 
