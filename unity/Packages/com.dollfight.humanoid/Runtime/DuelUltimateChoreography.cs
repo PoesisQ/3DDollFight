@@ -9,6 +9,8 @@ namespace DollFight
             get
             {
                 FighterPose target = poses[1 - Attacker];
+                if (GaleCut) return GaleStrikeTarget(GaleStrikes[GaleStrikes.Length-1]);
+                if (FrostCut) return target.Joint(2);
                 if (AlternateCut) return target.Joint(StoneThrow ? 1 : 2);
                 return target.At(0, StoneThrow ? -.39f : .20f, .10f);
             }

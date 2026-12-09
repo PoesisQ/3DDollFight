@@ -85,7 +85,8 @@ namespace DollFight.Editor
                 if (!File.Exists(scene)) throw new FileNotFoundException("Create every selection stage before building", scene);
             EditorBuildSettings.scenes = Array.ConvertAll(MatchScenes, path => new EditorBuildSettingsScene(path, true));
             PlayerSettings.SetUseDefaultGraphicsAPIs(BuildTarget.StandaloneWindows64, false);
-            PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.Direct3D12 });
+            // Live scans use D3D12. D3D11 is also compiled for offline RenderTexture recordings.
+            PlayerSettings.SetGraphicsAPIs(BuildTarget.StandaloneWindows64, new[] { GraphicsDeviceType.Direct3D12, GraphicsDeviceType.Direct3D11 });
             PlayerSettings.meshDeformation = MeshDeformation.GPUBatched;
             PlayerSettings.graphicsJobs = true;
             var arguments = Environment.GetCommandLineArgs();

@@ -3,7 +3,6 @@ Shader "DollFight/UltimateGround"
     Properties
     {
         _BaseTex ("Stone albedo", 2D) = "white" {}
-        [HideInInspector] _Vista ("Cinematic panorama", 2D) = "black" {}
         _DetailTex ("Stone tangent-space normal", 2D) = "bump" {}
         _SurfaceTex ("Occlusion roughness metallic", 2D) = "white" {}
         _Ground ("Ground plane", Float) = 0
@@ -28,8 +27,7 @@ Shader "DollFight/UltimateGround"
             #pragma fragment frag
             #include "UnityCG.cginc"
 
-            sampler2D _BaseTex, _DetailTex, _SurfaceTex, _Vista;
-            float _VistaReady;
+            sampler2D _BaseTex, _DetailTex, _SurfaceTex;
             float _Ground, _Theme, _Pulse, _CutB;
             float4 _FogTint, _FighterA, _FighterB, _FootContact, _Lamp, _Accent;
 
@@ -138,16 +136,7 @@ Shader "DollFight/UltimateGround"
                         }
                     }
                     else lit=lerp(lit,i.color.rgb*(.52+.59*saturate(dot(n,normalize(float3(-.3,.8,.4))))),.63);
-                    if (_Ground>.5 && _VistaReady>.5)
-                    {
-                        float3 sight=normalize(i.local-eye);
-                        float2 uv=float2(.5+atan2(sight.z,sight.x)/6.2831853,.5+asin(clamp(sight.y,-1,1))/3.1415926);
-                        float3 distanceColor=tex2D(_Vista,uv).rgb;
-                        if (_CutB>2.5)
-                            distanceColor=lerp(dot(distanceColor,float3(.21,.72,.07)).xxx,distanceColor,.79)*float3(.91,.87,.95)+float3(.008,.006,.033);
-                        float3 light=(_CutB<1.5)?float3(.49,.63,.80):(_CutB>2.5?float3(.90,.77,.74):float3(.59,.52,.52));
-                        return float4(lerp(lit*light,distanceColor,smoothstep(2.4,9.0,length(i.local.xz))),1);
-                    }
+
                     return float4(lerp(lit,_CutB<1.5 ? float3(.091,.16,.225) : float3(.061,.026,.10),fog*.55),1);
                 }
                 return float4(lerp(lit,_FogTint.rgb,fog),1);

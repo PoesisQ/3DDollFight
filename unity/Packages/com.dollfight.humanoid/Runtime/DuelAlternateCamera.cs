@@ -30,9 +30,8 @@ namespace DollFight
                     Vector3 focus=Vector3.Lerp(a.Joint(2),b.Joint(2),.47f)+Vector3.up*.04f*a.Scale;
                     StageShot(view,focus,2.38f+.22f*dolly,.63f-1.78f*dolly,.22f-.37f*dolly,42,-3-4*dolly);
                 }
-                else if(frame<249)
+                else if(frame<240)
                 {
-                    // Tilt up during the lift; leave room ahead of the boot and frame the head below it.
                     float lift=Ease(5.85f,6.27f,t);
                     Vector3 focus=Vector3.Lerp(a.Hip,a.Joint(4),.29f)+direction*.12f*a.Scale;
                     focus+=(-direction*.41f+Vector3.up*.17f)*lift*a.Scale;
@@ -40,9 +39,23 @@ namespace DollFight
                 }
                 else if(frame<267)
                 {
-                    // The insert is locked to the landing site; the heel enters from above.
-                    Vector3 focus=StampLanding+Vector3.up*.145f*a.Scale;
-                    StampShot(view,focus,1.12f,.45f,31,-3,1f);
+                    // Cut before the downstroke. Keep the boot, both hands and the entire
+                    // defender in one profile as the two bodies travel in opposite directions.
+                    Quaternion heading=Quaternion.AngleAxis(56*mirror,Vector3.up)*Quaternion.LookRotation(-direction);
+                    Vector3 atPlant=heading*Quaternion.Euler(-77,0,37)*Vector3.up;
+                    Vector3 headToFeet=b.Joint(4)-(b.Joint(13)+b.Joint(17))*.5f;
+                    Vector3 span=Vector3.Slerp(Vector3.ProjectOnPlane(atPlant,Vector3.up).normalized,
+                        Vector3.ProjectOnPlane(headToFeet,Vector3.up).normalized,Ease(6.69f,6.86f,t));
+                    Vector3 side=Vector3.Cross(Vector3.up,span).normalized;
+                    if(Vector3.Dot(side,direction+.32f*cameraSide)<0) side=-side;
+                    carryCameraAxis=(side-.20f*span).normalized;
+                    float top=Mathf.Max(Mathf.Max(a.Joint(17).y,b.Joint(4).y),Mathf.Max(b.Joint(13).y,b.Joint(17).y))+.25f*b.Scale;
+                    Vector3 focus=Vector3.Lerp(a.Hip,b.Hip,.47f);
+                    focus.y=(top+a.Floor-.07f*a.Scale)*.5f;
+                    float distance=Mathf.Max(3.03f,(top-a.Floor)/a.Scale*1.60f);
+                    Vector3 eye=focus+(carryCameraAxis*distance+Vector3.up*.11f)*a.Scale;
+                    view.transform.SetPositionAndRotation(eye,Quaternion.LookRotation(focus-eye)*Quaternion.Euler(0,0,2));
+                    view.fieldOfView=43;
                 }
                 else if(frame<282)
                 {
@@ -92,7 +105,12 @@ namespace DollFight
                     Vector3 focus=Vector3.Lerp((a.Joint(7)+a.Joint(10))*.50f,b.Hip,.38f);
                     StageShot(view,focus,2.44f,-.91f,.07f,45,-9);
                 }
-                else if(frame<263) StageShot(view,Vector3.Lerp(a.Hip,b.Hip,.54f),3.65f,.13f,-.52f,48,12);
+                else if(frame<271)
+                {
+                    float flight=Ease(SwingRelease,SwingImpact,t);
+                    Vector3 spot=Vector3.Lerp(a.Joint(2),b.Hip,.51f+.22f*flight);
+                    StageShot(view,spot,3.37f+1.16f*flight,-.46f+1.00f*flight,-.63f+.68f*flight,48,10-12*flight);
+                }
                 else StageShot(view,center+Vector3.up*.12f,4.95f,.42f,.23f,45,0,Ease(SwingEnd-.24f,SwingEnd,t));
             }
             float impact=StoneThrow ? Shake(t,SwingSlam,.17f)+.57f*Shake(t,SwingRelease,.12f)+.73f*Shake(t,SwingImpact,.18f)

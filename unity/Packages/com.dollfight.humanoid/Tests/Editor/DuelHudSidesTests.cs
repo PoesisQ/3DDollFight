@@ -1,3 +1,4 @@
+using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -5,70 +6,46 @@ namespace DollFight.Tests
 {
     public sealed class DuelHudSidesTests
     {
-        // Actor identity is fixed in stage space. The two authored arena cameras
-        // see that same pair from opposite sides; these use actual projection.
-        static readonly Vector3 P1 = new Vector3(.8f, 1, 0);
-        static readonly Vector3 P2 = new Vector3(-.8f, 1, 0);
-
-        [TestCase(4, 0, 1)]
-        [TestCase(-4, 1, 0)]
-        public void MainCameraProjectionPlacesCorrectPlayerOnEachHudSide(float cameraZ, int leftPlayer, int rightPlayer)
+        [TestCase(4)]
+        [TestCase(-4)]
+        public void RailsAndPlayerWindowsStayWithTheirPlayerAcrossCameraCuts(float startZ)
         {
-            var owner = new GameObject("HUD side camera");
+            var scene = new GameObject("HUD match fixture");
+            scene.SetActive(false);
             try
             {
-                var camera = owner.AddComponent<Camera>();
-                camera.transform.position = new Vector3(0, 1.6f, cameraZ);
-                camera.transform.LookAt(new Vector3(0, 1, 0));
-                camera.aspect = 16f / 9;
-                var sides = new DuelHudSides();
-                sides.Refresh(camera, P1, P2);
-                Assert.That(sides.PlayerAtSide(0), Is.EqualTo(leftPlayer));
-                Assert.That(sides.PlayerAtSide(1), Is.EqualTo(rightPlayer));
-                Assert.That(sides.SideOfPlayer(leftPlayer), Is.EqualTo(0));
-                Assert.That(sides.SideOfPlayer(rightPlayer), Is.EqualTo(1));
+                var game = scene.AddComponent<DollFightDemo>();
+                var camera = scene.AddComponent<Camera>();
+                var actors = new HumanoidReplay[2];
+                for (int i = 0; i < actors.Length; i++)
+                {
+                    var root = new GameObject("Fighter");
+                    root.transform.SetParent(scene.transform);
+                    actors[i] = root.AddComponent<HumanoidReplay>();
+                    typeof(HumanoidReplay).GetField("bones", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .SetValue(actors[i], new[] { root.transform });
+                }
+                typeof(DollFightDemo).GetProperty("Actors").SetValue(game, actors);
+                typeof(DollFightDemo).GetProperty("MainCamera").SetValue(game, camera);
+                var hud = new DuelHud();
+                var area = new Rect(0, 0, 1440, 810);
+                foreach (float z in new[] { startZ, -startZ, startZ })
+                {
+                    camera.transform.position = new Vector3(0, 1.6f, z);
+                    camera.transform.LookAt(Vector3.up);
+                    foreach (float x in new[] { .8f, 0f, -.8f })
+                    {
+                        actors[0].Bones[0].position = new Vector3(x, 1, 0);
+                        actors[1].Bones[0].position = new Vector3(-x, 1, 0);
+                        Assert.That(hud.DisplaySide(game, 0), Is.EqualTo(0));
+                        Assert.That(hud.DisplaySide(game, 1), Is.EqualTo(1));
+                        var p1 = DuelPresentationLayout.PlayerView(area, hud.DisplaySide(game, 0));
+                        var p2 = DuelPresentationLayout.PlayerView(area, hud.DisplaySide(game, 1));
+                        Assert.That(p1.xMax, Is.LessThan(p2.xMin));
+                    }
+                }
             }
-            finally { Object.DestroyImmediate(owner); }
-        }
-
-        [Test]
-        public void CrossingMotionDoesNotSwapIdentityBarsButCameraReversalRefreshesThem()
-        {
-            var owner = new GameObject("HUD stable camera");
-            try
-            {
-                var camera = owner.AddComponent<Camera>();
-                camera.transform.position = new Vector3(0, 1.6f, 4);
-                camera.transform.LookAt(new Vector3(0, 1, 0));
-                var sides = new DuelHudSides();
-                sides.Refresh(camera, P1, P2);
-                sides.Refresh(camera, P2, P1);
-                Assert.That(sides.PlayerAtSide(0), Is.EqualTo(0), "Transient crossed motion must not flicker the rails or camera windows.");
-                camera.transform.position = new Vector3(0, 1.6f, -4);
-                camera.transform.LookAt(new Vector3(0, 1, 0));
-                sides.Refresh(camera, P1, P2);
-                Assert.That(sides.PlayerAtSide(0), Is.EqualTo(1));
-                Assert.That(sides.SideOfPlayer(0), Is.EqualTo(1));
-            }
-            finally { Object.DestroyImmediate(owner); }
-        }
-
-        [Test]
-        public void MissingOrOverlappingInitialProjectionDoesNotLockTheDefaultOrder()
-        {
-            var owner = new GameObject("HUD delayed camera");
-            try
-            {
-                var camera = owner.AddComponent<Camera>();
-                camera.transform.position = new Vector3(0, 1.6f, -4);
-                camera.transform.LookAt(new Vector3(0, 1, 0));
-                var sides = new DuelHudSides();
-                sides.Refresh(null, P1, P2);
-                sides.Refresh(camera, P1, P1);
-                sides.Refresh(camera, P1, P2);
-                Assert.That(sides.PlayerAtSide(0), Is.EqualTo(1));
-            }
-            finally { Object.DestroyImmediate(owner); }
+            finally { Object.DestroyImmediate(scene); }
         }
     }
 }

@@ -9,11 +9,13 @@ namespace DollFight.Tests
     public sealed class SelectionFlowTests
     {
         [Test]
-        public void StageCatalogMapsThreeDistinctNativeScenesAndRejectsUnknownIds()
+        public void StageCatalogMapsFiveArenasAndRejectsUnknownIds()
         {
-            Assert.That(StageCatalog.All.Select(stage => stage.id), Is.EqualTo(new[] { "underground", "saint-maurice", "cloud" }));
-            Assert.That(StageCatalog.All.Select(stage => stage.sceneName), Is.EqualTo(new[] { "DollFight", "SaintMauriceDuel", "CloudDuel" }));
-            Assert.That(StageCatalog.All.Select(stage => stage.previewResource).Distinct().Count(), Is.EqualTo(3));
+            Assert.That(StageCatalog.All.Select(stage => stage.id), Is.EqualTo(new[] { "underground", "saint-maurice", "cloud", "dohyo", "orrery" }));
+            Assert.That(StageCatalog.All.Select(stage => stage.sceneName), Is.EqualTo(new[] { "DollFight", "SaintMauriceDuel", "CloudDuel", "DollFight", "DollFight" }));
+            Assert.That(StageCatalog.All.Select(stage => stage.previewResource).Distinct().Count(), Is.EqualTo(5));
+            foreach (var stage in StageCatalog.All)
+                Assert.That(Resources.Load<Texture2D>(stage.previewResource), Is.Not.Null, stage.id);
             Assert.Throws<ArgumentException>(() => StageCatalog.Get("unknown"));
             Assert.Throws<ArgumentException>(() => StageCatalog.Get(null));
         }

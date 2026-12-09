@@ -2,30 +2,6 @@ using UnityEngine;
 
 namespace DollFight
 {
-    /// <summary>Stable identity-to-screen mapping shared by HUD rails and player-view cameras.</summary>
-    public sealed class DuelHudSides
-    {
-        Camera source;
-        Vector3 viewRight;
-        bool resolved;
-        int leftPlayer;
-
-        public int PlayerAtSide(int side) => side == 0 ? leftPlayer : 1 - leftPlayer;
-        public int SideOfPlayer(int player) => player == leftPlayer ? 0 : 1;
-
-        public void Refresh(Camera camera, Vector3 playerOne, Vector3 playerTwo)
-        {
-            if (camera == null) return;
-            // Crossed limbs, motion, seeking and short camera shake keep one stable
-            // arrangement. A replacement/reversed main camera establishes a new one.
-            if (resolved && source == camera && Vector3.Dot(viewRight, camera.transform.right) > .5f) return;
-            Vector3 one = camera.WorldToViewportPoint(playerOne), two = camera.WorldToViewportPoint(playerTwo);
-            if (one.z <= 0 || two.z <= 0 || Mathf.Abs(one.x - two.x) < .001f) return;
-            leftPlayer = one.x < two.x ? 0 : 1;
-            source = camera; viewRight = camera.transform.right; resolved = true;
-        }
-    }
-
     /// <summary>Shared anime presentation of live and recorded duel frames.</summary>
     public sealed class DuelHud
     {
@@ -40,7 +16,6 @@ namespace DollFight
 
         readonly float[] trail = { 100, 100 }, previous = { 100, 100 }, hold = { 0, 0 }, hitFlash = { 0, 0 };
         readonly float[] portraitShake = { 0, 0 };
-        readonly DuelHudSides sides = new DuelHudSides();
         readonly DuelUiParticles hudParticles = new DuelUiParticles(6029);
         readonly DuelUiParticles loadingParticles = new DuelUiParticles(9187);
 
@@ -56,18 +31,8 @@ namespace DollFight
         public bool SettingsOpen { get; set; }
         public bool DebugOpen { get => debugOpen; set => debugOpen = value; }
 
-        public int DisplaySide(DollFightDemo demo, int player)
-        {
-            if (demo != null && demo.Actors != null && demo.Actors.Length >= 2 &&
-                demo.Actors[0] != null && demo.Actors[1] != null)
-            {
-                var one = demo.Actors[0].Bones;
-                var two = demo.Actors[1].Bones;
-                if (one != null && two != null && one.Length > 0 && two.Length > 0 && one[0] != null && two[0] != null)
-                    sides.Refresh(demo.MainCamera, one[0].position, two[0].position);
-            }
-            return sides.SideOfPlayer(player);
-        }
+        // Rails, portraits and first-person windows follow the player slots throughout the match.
+        public int DisplaySide(DollFightDemo demo, int player) => player;
 
         public void Reset(DuelFrame frame)
         {
@@ -90,7 +55,7 @@ namespace DollFight
                     portraitShake[i] = .15f;
                     if (DuelParticleDirector.Enabled)
                     {
-                        bool right = sides.SideOfPlayer(i) == 1;
+                        bool right = i == 1;
                         float barX = right ? 824f : 116f;
                         float ratio = Mathf.Clamp01(health / maxHp);
                         float tipX = right ? barX + 500f * (1f - ratio) : barX + 500f * ratio;
@@ -129,7 +94,7 @@ namespace DollFight
                                 frame.ultimateUsed != null && frame.ultimateUsed.Length > p && !frame.ultimateUsed[p] &&
                                 frame.ultimateCooldown != null && frame.ultimateCooldown.Length > p && frame.ultimateCooldown[p] <= 0f;
                             if (!ready) continue;
-                            bool right = sides.SideOfPlayer(p) == 1;
+                            bool right = p == 1;
                             float railX = right ? 1202f : 116f;
                             hudParticles.Emit(DuelUiParticles.Kind.Sparkle,
                                 new Vector2(railX + hudParticles.Range(0f, 120f), 148f),
@@ -412,12 +377,10 @@ namespace DollFight
             Text(new Rect(940, 6, 468, 22), $"✦  {venue}   //   {rule}", live ? 12 : 11, White, TextAnchor.MiddleRight);
 
             var art = ArtDirection(demo);
-            DisplaySide(demo, 0);
-            for (int side = 0; side < 2; side++)
+            for (int player = 0; player < 2; player++)
             {
-                int player = sides.PlayerAtSide(side);
                 string name = demo.SelectedCharacter(player).displayName;
-                Fighter(f, player, side == 1, name, art != null ? art.Portrait(player) : null,
+                Fighter(f, player, DisplaySide(demo, player) == 1, name, art != null ? art.Portrait(player) : null,
                     live ? !demo.LivePartyMode : !demo.KnockoutMode, live);
             }
 
@@ -769,7 +732,7 @@ namespace DollFight
         {
             if (contact == null || age >= 1.55f) return;
             float alpha = Mathf.Clamp01((1.55f - age) * 4);
-            bool right = sides.SideOfPlayer(player) == 1;
+            bool right = player == 1;
             float enter = DuelUiArt.EaseOutBack(Mathf.Clamp01(age / .20f));
             float x = right ? 1094 + (1 - enter) * 38 : 34 - (1 - enter) * 38;
             Color accent = PlayerColor(player);
@@ -871,7 +834,7 @@ namespace DollFight
                 return;
             }
 
-            int leftPlayer = sides.PlayerAtSide(0);
+            const int leftPlayer = 0;
             var left = demo.MatchStats(leftPlayer);
             var right = demo.MatchStats(1 - leftPlayer);
             if (left != null && right != null)

@@ -19,29 +19,16 @@ namespace DollFight
             System.Array.Clear(startedEvent,0,startedEvent.Length);
         }
 
-        void BuildAlternateSet(bool harbor)
-        {
-            set.Begin();
-            var vista=Resources.Load<Texture2D>("DollFight/UltimateMaterials/"+(harbor?"performance-harbor":"cut-b-pavilion"));
-            sky.SetTexture("_Vista",vista); ground.SetTexture("_Vista",vista);
-            sky.SetFloat("_VistaReady",vista!=null?1:0); ground.SetFloat("_VistaReady",vista!=null?1:0);
-            var sparks=Resources.Load<Texture2D>("DollFight/UltimateMaterials/performance-sparks");
-            ion.SetTexture("_ImpactMap",sparks); mist.SetTexture("_ImpactMap",sparks);
-            set.Upload();
-        }
-
-        void DrawAlternateSet(bool harbor,float time,Transform[] actor,Transform[] other,DuelSkillAnimation motion)
+        void DrawAlternateSet(bool quake,float time,Transform[] actor,Transform[] other,DuelSkillAnimation motion)
         {
             Vector3 head=actor[4].position-origin, pelvis=actor[0].position-origin;
             Vector3 left=actor[7].position-origin,right=actor[10].position-origin;
             Vector3 target=other[0].position-origin, chest=other[2].position-origin;
-            bool solo=harbor ? (time<1.73f || (time>=206f/30f && time<224f/30f) || (time>=7.97f && time<8.60f)) :
+            bool solo=quake ? time<1.73f :
                 time<1.27f || (time>=6.20f && time<7f);
-            int enemy=1-attacker;
-            int enemyLayers=(1<<(8+2*enemy))|(1<<(12+enemy));
-            camera.cullingMask=(FighterLayers|(1<<Layer)|(1<<DuelParticleDirector.ArenaFxLayer)) & ~(solo?enemyLayers:0);
+            SetOpponentVisible(!solo);
             mist.SetFloat(Age,time);
-            if(harbor)
+            if(quake)
             {
                 float charge=Gate(.18f,.37f,1.03f,1.32f,time);
                 ChargeHalo(head-Vector3.up*.11f,time,charge);
@@ -68,22 +55,21 @@ namespace DollFight
                 ChargeHalo(head-Vector3.up*.08f,time,Gate(.13f,.38f,.95f,1.33f,time));
                 ImpactAtSite(0,time,1.81f,Vector3.Lerp(pelvis,chest,.54f),.25f,1,-17);
                 ImpactAtSite(1,time,2.91f,Vector3.Lerp(right,target,.54f),.22f,.72f,29);
-                ImpactAtSite(2,time,DuelSkillAnimation.SwingSlam,Vector3.Lerp(target,pelvis,.34f),.44f,2.68f,-22);
-                FloorBurst(3,time,DuelSkillAnimation.SwingSlam,target,1.19f,true);
+                ImpactAtSite(2,time,DuelSkillAnimation.SwingSlam,Vector3.Lerp(chest,other[4].position-origin,.62f),.29f,1.36f,-22);
+                FloorBurst(3,time,DuelSkillAnimation.SwingSlam,other[4].position-origin,.82f,true);
                 float grip=Gate(4.04f,4.20f,4.52f,4.78f,time);
                 BladeArc(Vector3.Lerp(left,right,.5f),camera.transform.right,camera.transform.up,grip,.33f,time*9,time*9+5.2f,time,Amber);
                 float spin=Gate(4.58f,4.86f,7.18f,7.48f,time);
-                HoldTrail(time,target,(other[13].position+other[17].position)*.50f-origin,spin,Silver);
+                Vector3 outer=other[2].position-origin;
+                HoldTrail(time,outer,other[7].position-origin,spin*.76f,Silver);
                 if(spin>.001f)
                 {
-                    for(int j=0;j<3;j++)
-                    {
-                        float h=.12f+j*.11f;
-                        Vector3 center=new Vector3(pelvis.x,h,pelvis.z);
-                        float start=time*(j==1?-8.2f:8.7f)+2.1f*j;
-                        BladeArc(center,Vector3.right,Vector3.forward,spin*(.68f-.12f*j),1.06f+.24f*j,start,start+3.72f,time,Silver);
-                        WindSpiral(center,1.02f+.26f*j,start+.46f,time,spin*(.47f-.07f*j));
-                    }
+                    Vector3 radius=Vector3.ProjectOnPlane(outer-pelvis,Vector3.up);
+                    float angle=Mathf.Atan2(radius.z,radius.x);
+                    float reach=Mathf.Clamp(radius.magnitude,.65f,2.1f);
+                    Vector3 center=new Vector3(pelvis.x,.13f,pelvis.z);
+                    BladeArc(center,Vector3.right,Vector3.forward,.46f*spin,reach,angle-1.38f,angle+.06f,time,Silver);
+                    WindSpiral(center,reach*.89f,angle-1.62f,time,spin*.29f);
                 }
                 ImpactAtSite(4,time,5.05f,target,.24f,1.12f,12);
                 ImpactAtSite(5,time,5.61f,target,.24f,1.28f,-18);

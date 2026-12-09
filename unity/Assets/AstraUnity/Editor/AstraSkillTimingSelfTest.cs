@@ -56,12 +56,43 @@ namespace AstraUnity.Editor
                 CheckSweep(controller, .25f, .80f, .35f, .10f, DuelSkillContact.Hit, pause: true);
                 CheckBuzzer(controller, .85f);
                 CheckBuzzer(controller, .05f);
-                CheckUltimatePresentation(controller, game, 0);
-                CheckUltimatePresentation(controller, game, 1);
+                if (Array.IndexOf(Environment.GetCommandLineArgs(), "-dollfightUltimateMatrix") >= 0)
+                    await CheckSelectedStages(game);
+                else
+                {
+                    CheckUltimatePresentation(controller, game, 0);
+                    CheckUltimatePresentation(controller, game, 1);
+                }
                 Debug.Log("ASTRA_SKILL_TIMING_TEST_PASS contact windows, guard, buzzer, both ultimate meshes and camera handoffs");
                 EditorApplication.Exit(0);
             }
             catch (Exception error) { Debug.LogException(error); EditorApplication.Exit(1); }
+        }
+
+        static async Task CheckSelectedStages(DollFightDemo game)
+        {
+            var pairs = new[] { ("tripo-b9e9ce29", "team"), ("team", "tripo-b9e9ce29"),
+                ("nozomi", "mizore"), ("mizore", "nozomi") };
+            foreach (var stage in StageCatalog.All)
+                foreach (var (p1, p2) in pairs)
+                {
+                    var previous = game;
+                    previous.StartMatch(p1, p2, stage.id);
+                    for (int wait = 0; wait < 450; wait++)
+                    {
+                        game = UnityEngine.Object.FindFirstObjectByType<DollFightDemo>();
+                        if (game && game != previous && game.Ready && game.EnvironmentReady && !game.IntroLocked) break;
+                        await Task.Delay(100);
+                    }
+                    Check(game && game != previous && game.Ready && game.EnvironmentReady && game.LiveSingleCamera &&
+                        game.SelectedStageId == stage.id && game.SelectedCharacter(0).id == p1 &&
+                        game.SelectedCharacter(1).id == p2, "Could not start " + stage.id + " with " + p1 + " and " + p2);
+                    var controller = game.GetComponent<LiveDuelController>();
+                    controller.enabled = false;
+                    game.SetLiveSkillTestMode(false);
+                    CheckUltimatePresentation(controller, game, 0);
+                    CheckUltimatePresentation(controller, game, 1);
+                }
         }
 
         static void CheckSweep(LiveDuelController controller, float firstTime, float firstX, float lastTime,
@@ -133,8 +164,43 @@ namespace AstraUnity.Editor
         {
             var camera = game.MainCamera;
             var character = game.SelectedCharacter(attacker);
+            var attackerModel=game.Actors[attacker].ModelRoot;
+            var defenderModel=game.Actors[1-attacker].ModelRoot;
             controller.Restart();
             var combat = Field<LiveCombat>(controller, "combat");
+            var style = character.ultimate.Style;
+            bool frost = style == DuelUltimateStyle.Frost;
+            bool quake=character.ultimate.Style==DuelUltimateStyle.Quake;
+            var liveArena=Field<LiveArena>(controller,"arena");
+            void PlacePair()
+            {
+                Check(liveArena.TeleportNearOpponent(attacker), "Could not set an off-centre start");
+                liveArena.SetStep(attacker, new Vector2(.14f, 0), 1, false, .3f);
+                liveArena.Place(.3f, false);
+                for (int p = 0; p < 2; p++) Invoke(controller, "SetHorizontal", p);
+            }
+            PlacePair();
+            int initialMask = camera.cullingMask;
+            var clearFlags = camera.clearFlags;
+            var background = camera.backgroundColor;
+            var scenery = game.GetComponent<DuelArtDirection>().transform.Find("DollFight authored arena art/Arena architecture");
+            Check(scenery != null && scenery.gameObject.activeInHierarchy, "Missing selected match scenery");
+            string stageId = game.SelectedStageId;
+            var hud = (DuelHud)typeof(DollFightDemo).GetField("hud", Private).GetValue(game);
+            void CheckPresentation()
+            {
+                int opponent = 1 - attacker;
+                int shotLayers = (1 << 26) | (1 << (8 + 2 * opponent)) | (1 << (12 + opponent));
+                Check(game.SelectedStageId == stageId && scenery.gameObject.activeInHierarchy &&
+                    (camera.cullingMask & ~shotLayers) == (initialMask & ~shotLayers) &&
+                    (camera.cullingMask & (1 << scenery.gameObject.layer)) != 0 &&
+                    (camera.cullingMask & game.ScanLayerMask) == game.ScanLayerMask &&
+                    camera.clearFlags == clearFlags && camera.backgroundColor == background,
+                    "Cinematic hid or replaced the selected arena at " + stageId);
+                Check(hud.DisplaySide(game, 0) == 0 && hud.DisplaySide(game, 1) == 1, "HUD rails swapped");
+            }
+            Vector3 startA=liveArena.Horizontal(attacker),startB=liveArena.Horizontal(1-attacker);
+            float entryScreenOrder=Mathf.Sign(camera.WorldToViewportPoint(startB).x-camera.WorldToViewportPoint(startA).x);
             int hp = combat.Fighters[1 - attacker].hp;
             SetStat(combat.Fighters[attacker], "power", LiveCombat.FullPower);
             Invoke(controller, "StartSkill", attacker, DuelSkill.Super);
@@ -146,17 +212,39 @@ namespace AstraUnity.Editor
             Check(controller.ActiveUltimate == character.ultimate.displayName,
                 $"P{attacker + 1} selected {character.displayName} and activated {controller.ActiveUltimate}");
             Invoke(controller, "PresentSkill", .9f);
+            Check(game.Actors[attacker].ModelRoot==attackerModel && game.Actors[1-attacker].ModelRoot==defenderModel &&
+                attackerModel!=defenderModel && attackerModel.gameObject.activeInHierarchy && defenderModel.gameObject.activeInHierarchy,
+                "Ultimate did not use both models from this match");
+            for(int player=0;player<2;player++)
+            {
+                var selected=game.SelectedCharacter(player);
+                if(selected.modelKind=="vrm")
+                    Check(game.Actors[player].LoadedModelFile==System.IO.Path.GetFileName(selected.modelFile),
+                        "Wrong VRM in ultimate for "+selected.displayName);
+            }
             Check(Vector3.Distance(camera.transform.position, position) > .1f, "Ultimate never moved the camera");
             if (SystemInfo.graphicsDeviceType != UnityEngine.Rendering.GraphicsDeviceType.Null)
             {
                 var stage = controller.transform.Find("Duel ultimate set");
                 Check(stage != null && stage.gameObject.activeInHierarchy, "Ultimate set was not active");
-                Check(stage.GetComponentInChildren<Light>().color == character.ultimate.color,
+                Check(stage.GetComponentInChildren<Light>().color == character.ultimate.PerformanceLightColor,
                     $"P{attacker + 1} ultimate light did not use {character.displayName}'s palette");
+                Check(stage.Find("Architectural set") == null && stage.Find("Distant sky") == null &&
+                    stage.GetComponentsInChildren<MeshFilter>().Length == 3, "Cinematic created a second world around the fighters");
+                var score = stage.GetComponent<AudioSource>().clip;
+                string take = style == DuelUltimateStyle.Stone ? "swing" : style.ToString().ToLowerInvariant();
+                Check(score != null && score.name == "performance-" + take && score.channels == 2,
+                    "Missing paired performance score");
+                CheckPresentation();
                 foreach (var filter in stage.GetComponentsInChildren<MeshFilter>())
                 {
-                    var vertices = filter.sharedMesh.vertices;
-                    for (int i = 0; i < vertices.Length; i++)
+                    if(filter.sharedMesh.vertexCount==0) continue; // Idle impact batches contain no vertices.
+                    using var data=MeshUtility.AcquireReadOnlyMeshData(filter.sharedMesh);
+                    using var vertices=new Unity.Collections.NativeArray<Vector3>(data[0].vertexCount,Unity.Collections.Allocator.Temp);
+                    data[0].GetVertices(vertices);
+                    // The particle batch reserves the rest of its GPU buffer for later frames.
+                    var active = data[0].GetSubMesh(0);
+                    for (int i = active.firstVertex; i < active.firstVertex + active.vertexCount; i++)
                     {
                         var v = vertices[i];
                         if (!float.IsFinite(v.x) || !float.IsFinite(v.y) || !float.IsFinite(v.z))
@@ -173,11 +261,73 @@ namespace AstraUnity.Editor
             Invoke(controller, "PresentSkill", .12f);
             Check(combat.Fighters[1 - attacker].hp == hp - LiveCombat.SuperDamage, "Incorrect ultimate damage");
 
-            // Observe the handoff itself, before the arena camera tracks the next live frame.
+            // Check the saved camera at release before normal live camera tracking runs.
             Invoke(controller, "ReleaseSkill", new object[] { null });
             Check(!controller.Cinematic && Vector3.Distance(camera.transform.position, position) < .001f &&
                 Quaternion.Angle(camera.transform.rotation, rotation) < .05f && Mathf.Abs(camera.fieldOfView - fov) < .001f,
                 $"P{attacker + 1} ultimate did not restore the camera pose and lens at handoff");
+            Check(camera.cullingMask == initialMask, "Interrupted ultimate did not restore the stage camera");
+            controller.Restart();
+            PlacePair();
+            combat=Field<LiveCombat>(controller,"combat");
+            SetStat(combat.Fighters[attacker],"power",LiveCombat.FullPower);
+            Invoke(controller,"StartSkill",attacker,DuelSkill.Super);
+            // Drive the normal contact path with a swept fist after the visible entry lunge.
+            performance.GetType().GetMethod("PoseLunge").Invoke(performance,
+                new object[] { game.Actors[1-attacker], .36f });
+            var poses = Field<LiveCombatFrame[]>(controller, "poses");
+            foreach (var pose in poses)
+            {
+                Array.Clear(pose.visible, 0, pose.visible.Length);
+                pose.guardMask = pose.parryMask = 0;
+            }
+            poses[attacker].visible[9] = poses[attacker].visible[10] = poses[1-attacker].visible[4] = true;
+            poses[attacker].bones[9] = new Vector3(-.25f, 1.56f, 0);
+            poses[attacker].bones[10] = new Vector3(0, 1.56f, 0);
+            PlaceTarget(poses[1-attacker], .59f);
+            Invoke(controller,"RememberSkillPose",.35f);
+            PlaceTarget(poses[1-attacker], .47f);
+            Vector3 contactA=game.Actors[attacker].Bones[0].position, contactB=game.Actors[1-attacker].Bones[0].position;
+            Invoke(controller,"ResolveSkillLunge",.40f);
+            Check(controller.Cinematic, "Recovery fixture missed");
+            Invoke(controller,"PresentSkill",0f);
+            float FlatDistance(Vector3 a, Vector3 b) => Vector3.ProjectOnPlane(a-b,Vector3.up).magnitude;
+            Check(FlatDistance(game.Actors[attacker].Bones[0].position,contactA)<.002f &&
+                FlatDistance(game.Actors[1-attacker].Bones[0].position,contactB)<.002f, "Fighters jumped on the opening frame");
+            float ScreenGap() => camera.WorldToViewportPoint(game.Actors[1-attacker].Bones[0].position).x -
+                camera.WorldToViewportPoint(game.Actors[attacker].Bones[0].position).x;
+            Check(entryScreenOrder*ScreenGap()>0, "Opening shot reversed the two fighters");
+            float duration=(float)performance.GetType().GetProperty("Duration").GetValue(performance);
+            bool gale=style==DuelUltimateStyle.Gale;
+            float checkOrderFrom=frost?(296-23)/30f:gale?(220-28)/30f:hitAt;
+            float attackerLanded=quake?9.74f:checkOrderFrom;
+            float defenderRecovered=quake?11.39f:frost?checkOrderFrom:gale?(268-28)/30f:9.60f;
+            float clock=0;
+            int recoveryFrames=0;
+            while(controller.Cinematic && clock<duration+.05f)
+            {
+                const float dt=1/60f;
+                Invoke(controller,"PresentSkill",dt);
+                clock+=dt;
+                CheckPresentation();
+                if(clock<checkOrderFrom)continue;
+                var a=game.Actors[attacker].Bones[0].position;
+                var b=game.Actors[1-attacker].Bones[0].position;
+                float gap=Vector3.Dot(b-a,(startB-startA).normalized);
+                Check(gap>=LiveArena.MinimumGap-.005f,$"{style} landing crossed at {clock:F3}s, gap={gap:F3}");
+                if(clock>=attackerLanded)
+                    Check(FlatDistance(a,startA)<.015f,$"{style} attacker missed mark at {clock:F3}s by {FlatDistance(a,startA):F3}m");
+                if(clock>=defenderRecovered)
+                    Check(FlatDistance(b,startB)<.015f,$"{style} defender missed mark at {clock:F3}s by {FlatDistance(b,startB):F3}m");
+                Check(entryScreenOrder*ScreenGap()>.012f,$"{style} exit camera reversed at {clock:F3}s");
+                recoveryFrames++;
+            }
+            Check(!controller.Cinematic && recoveryFrames>=60,"Ultimate did not return both actors to live control");
+            liveArena.Place(.3f, false);
+            Check(FlatDistance(liveArena.Horizontal(attacker),startA)<.002f && FlatDistance(liveArena.Horizontal(1-attacker),startB)<.002f,
+                "A delayed lunge or knockback moved the fighters after handoff");
+            Check(camera.cullingMask == initialMask, "Finished ultimate did not restore the stage camera");
+            Debug.Log($"ULTIMATE_HANDOFF {stageId} {style} P{attacker+1} attackerSide={(entryScreenOrder>0?"left":"right")} checked={recoveryFrames}");
         }
 
         static void SetStat(LiveFighterState state, string name, int value) =>

@@ -1,3 +1,4 @@
+using System.Reflection;
 using NUnit.Framework;
 using UnityEngine;
 
@@ -5,6 +6,41 @@ namespace DollFight.Tests
 {
     public sealed class DuelMusicTests
     {
+        [TestCase(-1, true, "bgm-title")]
+        [TestCase(0, true, "bgm-character-select")]
+        [TestCase(1, true, "bgm-stage-select")]
+        [TestCase(1, false, "bgm-battle")]
+        public void MusicFollowsTheCurrentScreen(int page, bool selectionOpen, string expected)
+        {
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
+            var root = new GameObject("music routing");
+            try
+            {
+                var demo = root.AddComponent<DollFightDemo>();
+                demo.enabled = false;
+                var screen = root.AddComponent<DuelSelectionScreen>();
+                typeof(DollFightDemo).GetProperty(nameof(demo.SelectionScreen)).SetValue(demo, screen);
+                typeof(DollFightDemo).GetProperty(nameof(demo.EnvironmentReady)).SetValue(demo, true);
+                typeof(DuelSelectionScreen).GetProperty(nameof(screen.IsOpen)).SetValue(screen, selectionOpen);
+                typeof(DuelSelectionScreen).GetField("page", instance).SetValue(screen, page);
+                var soundscape = root.AddComponent<DuelSoundscape>();
+                soundscape.Initialize(demo);
+                var frame = new DuelFrame { roundState = "fighting" };
+                typeof(DuelSoundscape).GetMethod("UpdateMusic", instance).Invoke(soundscape, new object[] { frame, .3f });
+                var loops = (AudioSource[])typeof(DuelSoundscape).GetField("music", instance).GetValue(soundscape);
+                foreach (var loop in loops)
+                {
+                    Assert.That(loop.clip, Is.Not.Null);
+                    Assert.That(loop.loop, Is.True);
+                    Assert.That(loop.clip.channels, Is.EqualTo(2));
+                    if (loop.clip.name == expected) Assert.That(loop.volume, Is.GreaterThan(0));
+                    else Assert.That(loop.volume, Is.Zero);
+                }
+                Assert.That(System.Array.Exists(loops, loop => loop.clip.name == expected), Is.True);
+            }
+            finally { Object.DestroyImmediate(root); }
+        }
+
         [TestCase("ready")]
         [TestCase("fight")]
         [TestCase("counter")]

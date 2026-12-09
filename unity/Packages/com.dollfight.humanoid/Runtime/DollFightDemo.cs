@@ -73,7 +73,7 @@ namespace DollFight
     }
 
     [DefaultExecutionOrder(12000)]
-    public sealed class DollFightDemo : MonoBehaviour
+    public sealed partial class DollFightDemo : MonoBehaviour
     {
         public float PresentationRate => LiveMode ? 1 : timeline?.EffectivePresentationRate ?? .75f;
         public bool ShowcaseMode => timeline?.presentationProfile == "showcase";
@@ -279,7 +279,7 @@ namespace DollFight
                     SelectionScreen.Hide();
                     playing = false;
                     enabled = false;
-                    gameObject.AddComponent<DuelAlternateCapture>().Begin(this, ultimateFrames);
+                    new GameObject("Ultimate film render").AddComponent<DuelAlternateCapture>().Begin(this, ultimateFrames);
                     return;
                 }
                 liveDuel?.Initialize();
@@ -287,11 +287,17 @@ namespace DollFight
                 if (IntroLocked && LiveMode) liveDuel.SetPaused(true);
                 artDirection.CapturePortraits(); hud.Reset(CurrentFrame); status = $"Unity / Humanoid / P1 {SelectedCharacter(0).displayName} ({selection.IdAt(0)}) / P2 {SelectedCharacter(1).displayName} ({selection.IdAt(1)})";
                 if (initialMenu && !string.IsNullOrEmpty(menuStage)) SelectionScreen.SelectStage(StageCatalog.Get(menuStage).id);
-                if (initialMenu) OpenCharacterSelection();
+                if (initialMenu)
+                {
+                    if (string.IsNullOrEmpty(CommandValue("-dollfightSelectionReview"))) SelectionScreen.ShowTitle();
+                    else OpenCharacterSelection();
+                }
                 else SelectionScreen.Hide();
                 StartCoroutine(EstablishPlaybackClock());
                 Debug.Log("DOLLFIGHT_READY " + status);
                 if (LiveMode) return;
+                string arenaReel=CommandValue("-dollfightArenaReel");
+                if (!string.IsNullOrEmpty(arenaReel)) { StartCoroutine(CaptureArenaReel(arenaReel)); return; }
                 string preview = CommandValue("-dollfightStagePreview");
                 if (!string.IsNullOrEmpty(preview)) { StartCoroutine(CaptureStagePreview(preview)); return; }
                 string selectionReview = CommandValue("-dollfightSelectionReview");
@@ -690,7 +696,7 @@ namespace DollFight
         {
             var camera = new GameObject(label).AddComponent<Camera>();
             camera.fieldOfView = fov; camera.depth = depth;
-            camera.nearClipPlane = 0.05f; camera.farClipPlane = 30;
+            camera.nearClipPlane = 0.05f; camera.farClipPlane = 70;
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = new Color(0.035f, 0.05f, 0.075f);
             camera.cullingMask = MainMask;
@@ -703,8 +709,8 @@ namespace DollFight
             artDirection = gameObject.AddComponent<DuelArtDirection>();
             artDirection.Initialize(this, stageShader, lineShader);
             MainCamera = MakeCamera("Main arena camera", createDefaultEnvironment ? 46 : 50, 0);
-            MainCamera.transform.position = createDefaultEnvironment ? new Vector3(.8f, 1.6f, 3.5f) : new Vector3(1.65f, 1.8f, 4.05f);
-            MainCamera.transform.LookAt(new Vector3(0, createDefaultEnvironment ? 1.3f : 1.2f, 0));
+            MainCamera.transform.position = createDefaultEnvironment ? new Vector3(.32f, 1.50f, 4.12f) : new Vector3(1.65f, 1.8f, 4.05f);
+            MainCamera.transform.LookAt(new Vector3(0, createDefaultEnvironment ? 1.12f : 1.2f, 0));
             MainCamera.gameObject.AddComponent<AudioListener>();
             ScreenEffects = MainCamera.gameObject.AddComponent<DuelScreenEffects>();
             ScreenEffects.ApplyStageGrade(SelectedStageId);

@@ -84,3 +84,12 @@ light saturation and a short echo, then writes mono 22,050 Hz PCM.
 READY and FIGHT follow the countdown. COUNTER marks a counterhit and GUARD
 CRUSH marks a broken guard. PERFECT marks a parry, perfect dodge or a round
 won at full health. On a flawless knockout, K.O. plays before PERFECT.
+
+## Gale and Frost performance scores
+
+The two stereo cues come from the supplied screen recordings. Their 48 kHz audio is trimmed at 1,600 samples per source frame with a 5 ms fade at each boundary. The clips retain the voices, music and hit transients from the references.
+
+| In-game cue | Supplied recording | Source frame interval at 30 fps |
+| --- | --- | --- |
+| performance-gale.wav | 屏幕录制 2026-12-09 113904.mp4 | 28 through 269 |
+| performance-frost.wav | 屏幕录制 2026-12-09 113957.mp4 | 23 through 326 |

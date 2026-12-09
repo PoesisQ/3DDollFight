@@ -58,7 +58,9 @@ namespace DollFight
                 {
                     if (result == DuelSkillContact.GuardBreak)
                         EmitSkill(attacker, "combo_punch", "裂影连击 · 破盾", "guard_break", 0, point, end);
-                    arena.LandLunge(attacker, demo.Actors[attacker].Bones[0].position.x);
+                    // A super borrows the fighters for its choreography and hands them back to these arena marks.
+                    if (combat.ActiveSkill != DuelSkill.Super)
+                        arena.LandLunge(attacker, demo.Actors[attacker].Bones[0].position.x);
                     BeginPerformance(end);
                     return;
                 }
@@ -75,7 +77,7 @@ namespace DollFight
             skillClock = end;
             skillScored = ultimateImpact = false;
             demo.Feedback.RestoreCamera(demo.MainCamera);
-            skillAnimation.BeginCinematic(demo.Actors, end, demo.MainCamera);
+            skillAnimation.BeginCinematic(demo.Actors, end, demo.MainCamera, arena);
             foreach (var reaction in reactions) reaction.Clear();
             if (skillAnimation.Ultimate)
                 ultimateStage.Begin(demo.MainCamera, demo.Actors, skillAnimation.UltimateArt, skillAnimation.Attacker,
@@ -97,7 +99,7 @@ namespace DollFight
             bool finished = age >= skillAnimation.Duration;
             if (finished)
             {
-                arena.PushBack(1 - attacker, skillAnimation.Ultimate ? .52f : .66f, wallSplat: true);
+                if (!skillAnimation.Ultimate) arena.PushBack(1 - attacker, .66f, wallSplat: true);
                 ReleaseSkill();
                 for (int player = 0; player < 2; player++) SetHorizontal(player);
             }
@@ -126,7 +128,6 @@ namespace DollFight
                 ultimateImpact = true;
                 Vector3 point = skillAnimation.UltimateContactPoint;
                 ultimateStage.RecordImpact(point);
-                ultimateStage.RevealScan(demo.ScanLayerMask);
                 int damage = combat.FinishSkillDamage(now);
                 skillScored = damage > 0;
                 EmitSkill(attacker, "ultimate", skillAnimation.UltimateArt.displayName, "hit", damage, point, now);

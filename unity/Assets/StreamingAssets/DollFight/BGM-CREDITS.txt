@@ -1,0 +1,20 @@
+DollFight background music
+
+Title
+Samurai Nights by Maik Hoffmann (Majadroid)
+https://opengameart.org/content/samurai-nights
+Trimmed and rearranged the stems and adjusted their gain.
+
+Character and stage select
+Taiko drums (seamless loop) by jobro
+https://opengameart.org/content/taiko-drums-seamless-loop
+https://freesound.org/people/jobro/sounds/112248/
+Adapted two passages into separate loops and adjusted their gain.
+
+Battle
+The Battle of Atheria by HitCtrl
+https://opengameart.org/content/battle-music-the-battle-of-atheria
+Resampled the track, adjusted the gain, and prepared the loop.
+
+All tracks are used under Creative Commons Attribution 3.0.
+https://creativecommons.org/licenses/by/3.0/

@@ -63,22 +63,43 @@ namespace DollFight.Tests
             Assert.That(announcer.clip?.name, Is.EqualTo("announcer-" + expected));
         }
 
-        [Test]
-        public void LiveCountdownCallsReadyAndFightOnTheirTransitions()
+        [TestCase(1, "round-1", "round-fight")]
+        [TestCase(2, "round-2", "round-fight")]
+        [TestCase(3, "final-round", "final-fight")]
+        public void LiveCountdownCallsTheRoundAndFight(int round, string announcement, string fight)
         {
             root.GetComponent<DollFightDemo>().RegisterLiveInput(0, null, true);
             var rounds = root.GetComponent<LiveDuelController>().Rounds;
             rounds.Restart(false);
+            rounds.Frame.round = round;
             rounds.StartCountdown();
             Tick();
-            Assert.That(announcer.clip?.name, Is.EqualTo("announcer-ready"));
+            Assert.That(announcer.clip?.name, Is.EqualTo("announcer-" + announcement));
             EndClip();
             feedback.ResetAt(0, null);
             Tick();
-            Assert.That(announcer.clip, Is.Null, "Resuming the same countdown should not repeat READY.");
+            Assert.That(announcer.clip, Is.Null, "Resuming the same countdown should not repeat the round call.");
             rounds.AdvanceCountdown(3f);
             Tick();
-            Assert.That(announcer.clip?.name, Is.EqualTo("announcer-fight"));
+            Assert.That(announcer.clip?.name, Is.EqualTo("announcer-" + fight));
+        }
+
+        [Test]
+        public void QuickConfirmationsFinishBothPlayerCallsInOrder()
+        {
+            var screen = root.AddComponent<DuelSelectionScreen>();
+            typeof(DollFightDemo).GetProperty("SelectionScreen").SetValue(root.GetComponent<DollFightDemo>(), screen);
+            typeof(DuelSelectionScreen).GetProperty("IsOpen").SetValue(screen, true);
+            soundscape.AnnouncePlayerConfirmation(0);
+            soundscape.AnnouncePlayerConfirmation(1);
+            Assert.That(soundscape.PlayerCallsPending, Is.True);
+            Assert.That(announcer.clip?.name, Is.EqualTo("announcer-player-one"));
+            EndClip();
+            Tick();
+            Assert.That(announcer.clip?.name, Is.EqualTo("announcer-player-two"));
+            EndClip();
+            Tick();
+            Assert.That(soundscape.PlayerCallsPending, Is.False);
         }
 
         [Test]

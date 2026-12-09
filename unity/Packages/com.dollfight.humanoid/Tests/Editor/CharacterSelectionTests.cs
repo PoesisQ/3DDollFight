@@ -20,8 +20,8 @@ namespace DollFight.Tests
             Assert.That(catalog.Get("team").displayName, Is.EqualTo("CHALLENGER"));
             Assert.That(catalog.Get("tripo-b9e9ce29").resourcePath, Is.EqualTo("DollFight/Characters/TripoB9E9"));
             Assert.That(catalog.Get("team").resourcePath, Is.EqualTo("TeamCharacter"));
-            Assert.That(catalog.Get("nozomi").modelFile, Is.EqualTo("nozomi.vrm"));
-            Assert.That(catalog.Get("mizore").modelFile, Is.EqualTo("mizore.vrm"));
+            Assert.That(catalog.Get("nozomi").modelFile, Is.EqualTo("Darkness_Shibu.vrm"));
+            Assert.That(catalog.Get("mizore").modelFile, Is.EqualTo("Sendagaya_Shino.vrm"));
             Assert.That(catalog.Get("team").firstPersonShoulderOffset, Is.EqualTo(new Vector2(.16f, .12f)));
             Assert.That(catalog.Get("tripo-b9e9ce29").firstPersonShoulderOffset, Is.EqualTo(Vector2.zero));
         }
@@ -35,6 +35,16 @@ namespace DollFight.Tests
             var ultimate = catalog.Get(id).ultimate;
             Assert.That(ultimate.Style, Is.EqualTo(style));
             Assert.That(ultimate.displayName, Is.EqualTo(name));
+        }
+
+        [TestCase("gale", 242)]
+        [TestCase("frost", 304)]
+        public void PairedPerformanceIncludesItsEntireStereoCue(string cue, int referenceFrames)
+        {
+            var clip = Resources.Load<AudioClip>("DollFight/Audio/performance-" + cue);
+            Assert.That(clip, Is.Not.Null);
+            Assert.That(clip.channels, Is.EqualTo(2));
+            Assert.That(clip.length, Is.EqualTo(referenceFrames / 30f).Within(.002f));
         }
 
         [Test] public void DefaultAndClassicArgumentsResolveBothSlots()

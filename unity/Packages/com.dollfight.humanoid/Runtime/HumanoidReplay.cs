@@ -78,6 +78,7 @@ namespace DollFight
         public bool Ready => ready;
         public Vrm10Instance Instance => instance;
         public Transform ModelRoot => modelRoot;
+        public string LoadedModelFile { get; private set; }
         public Transform[] Bones => bones;
         public Transform UpperChest => extraBones[0];
         public Transform NeckTwist => extraBones[1];
@@ -223,6 +224,7 @@ namespace DollFight
                     animator = instance.GetComponent<Animator>();
                 }
                 Bind(animator);
+                LoadedModelFile=instance!=null?Path.GetFileName(modelPath):null;
                 BindHandSkeletons(animator);
                 restNodes = modelRoot.GetComponentsInChildren<Transform>();
                 restPositions = Array.ConvertAll(restNodes, t => t.localPosition);

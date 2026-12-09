@@ -1,7 +1,7 @@
 param([string]$EditorPath = $env:DOLLFIGHT_UNITY_EDITOR, [string]$ExecuteMethod, [switch]$D3D12)
 $ErrorActionPreference = 'Stop'
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\unity'))
-$version = '6000.3.27f1'
+$version = (Select-String -LiteralPath (Join-Path $projectRoot 'ProjectSettings\ProjectVersion.txt') -Pattern '^m_EditorVersion:\s+(\S+)$').Matches[0].Groups[1].Value
 if (-not $EditorPath) {
     $EditorPath = [Environment]::GetEnvironmentVariable('DOLLFIGHT_UNITY_EDITOR', 'User')
 }

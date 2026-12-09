@@ -18,14 +18,14 @@ namespace DollFight
 
         void PreparePerformance(HumanoidReplay[] actors)
         {
-            reference=StoneThrow ? (swingReference ??= new RecordedArmDirections("swing")) :
+            reference=GaleCut || FrostCut ? null : StoneThrow ? (swingReference ??= new RecordedArmDirections("swing")) :
                 (quakeReference ??= new RecordedArmDirections("quake"));
             mirror=Vector3.Dot(Vector3.Cross(Vector3.up,direction),cameraSide)>=0 ? 1 : -1;
             stageRight=Vector3.Cross(Vector3.up,direction)*mirror;
             carryCameraAxis=Vector3.zero;
             for(int player=0;player<2;player++)
             {
-                var rig=new DuelPerformanceRig(actors[player]);
+                var rig=new DuelPerformanceRig(actors[player],GaleCut || FrostCut);
                 performers[player]=rig;
                 Vector3 hip=poses[player].Origin;
                 hip.y=rig.Floor+rig.HipHeight;
@@ -70,25 +70,27 @@ namespace DollFight
             K(4.93f,-.05f,-.105f,.03f),K(5.63f,.04f,-.19f,-.03f),K(6.05f,.13f,-.16f,-.06f),
             K(6.40f,.20f,.05f,-.08f),K(6.76f,.19f,.07f,-.08f),K(HeelPlant,.26f,-.28f,-.04f),
             K(7.37f,.30f,-.20f,-.07f),K(7.91f,.36f,-.11f,-.09f),K(8.39f,.39f,-.15f,-.12f),
-            K(8.59f,.49f,.42f,-.03f),K(8.74f,.53f,.63f,.06f),K(8.92f,.64f,.50f,.08f),
-            K(9.35f,.88f,.72f,.08f),K(9.72f,1.16f,-.23f,.05f),K(10.18f,1.23f,-.09f,.03f),K(QuakeEnd,1.23f,-.04f,.02f));
+            K(8.59f,.24f,.42f,-.03f),K(8.74f,.14f,.63f,.06f),K(8.92f,.04f,.50f,.08f),
+            K(9.35f,-.05f,.72f,.04f),K(9.72f,0,-.23f,0),K(10.18f,0,-.09f,0),K(QuakeEnd,0,-.04f,0));
         static readonly Path QuakeTurn=new Path(K(0,11,62,-4),K(.46f,-8,70,-7),K(1.0f,4,45,2),K(1.57f,22,30,-11),
             K(2.10f,30,7,-4),K(2.74f,20,-5,3),K(3.34f,27,9,6),K(3.61f,14,43,-11),
             K(4.13f,11,64,-3),K(4.72f,9,57,7),K(4.98f,13,-37,-8),K(5.50f,4,-23,-3),
             K(6.07f,16,34,12),K(6.43f,-2,43,-10),K(6.85f,1,52,-8),K(7.25f,12,67,-13),
-            K(8.27f,2,69,-11),K(8.52f,38,78,-14),K(8.73f,144,82,-22),K(8.98f,263,105,-14),
-            K(9.34f,327,132,-9),K(9.73f,378,161,4),K(10.31f,361,165,0),K(QuakeEnd,364,161,0));
+            K(8.27f,2,69,-11),K(8.52f,38,61,-14),K(8.73f,144,43,-22),K(8.98f,263,23,-14),
+            K(9.34f,327,6,-9),K(9.73f,378,-5,4),K(10.31f,361,0,0),K(QuakeEnd,364,0,0));
         static readonly Path QuakeOtherTravel=new Path(K(0,.69f,0,0),K(2.10f,.67f,-.02f,0),K(2.30f,.69f,-.13f,-.04f),
             K(3.46f,.65f,-.08f,-.06f),K(3.78f,.86f,.05f,-.08f),K(4.55f,.86f,-.02f,-.07f),
-            K(5.14f,1.03f,.06f,-.03f),K(5.84f,.91f,-.04f,-.16f),K(6.64f,1.10f,-.04f,-.22f),K(6.96f,.99f,-.12f,-.18f),
-            K(7.33f,.44f,.82f,-.12f),K(8.36f,.47f,.93f,-.18f),K(8.61f,.16f,1.02f,-.14f),
-            K(8.80f,-.90f,-.59f,-.01f),K(9.07f,-1.06f,-.40f,-.05f),K(9.48f,-1.33f,-.65f,-.08f),
-            K(10.57f,-1.38f,-.65f,-.08f),K(10.96f,-1.36f,-.37f,-.09f),K(QuakeEnd,-1.34f,0,-.07f));
+            K(5.14f,1.03f,.06f,-.03f),K(5.84f,.91f,-.04f,-.16f),K(6.46f,.70f,-.08f,-.12f),
+            K(6.65f,.53f,-.10f,-.08f),K(6.79f,.44f,.19f,-.10f),K(HeelPlant,.40f,.69f,-.12f),
+            K(7.33f,.44f,.82f,-.12f),K(8.36f,.47f,.93f,-.18f),K(8.61f,.53f,1.02f,-.14f),
+            K(QuakeImpact,.58f,-.59f,-.01f),K(9.07f,.63f,-.40f,-.04f),K(9.48f,.66f,-.65f,-.06f),
+            K(10.57f,.66f,-.65f,-.06f),K(10.96f,.32f,-.37f,-.03f),K(11.38f,0,-.02f,0),K(QuakeEnd,0,0,0));
         static readonly Path QuakeOtherTurn=new Path(K(0,4,0,0),K(2.22f,23,-10,7),K(2.93f,20,-4,-1),
             K(3.61f,-28,20,-15),K(4.35f,10,-3,6),K(4.98f,-31,-17,8),K(5.60f,-12,7,4),
-            K(6.30f,-12,16,6),K(6.91f,6,4,-3),K(7.42f,-81,57,39),K(8.35f,-83,66,41),K(8.62f,-143,52,122),
-            K(8.80f,-92,24,175),K(9.10f,-76,12,193),K(9.49f,-91,15,180),K(10.56f,-90,17,177),
-            K(10.98f,-55,67,90),K(QuakeEnd,-3,170,2));
+            K(6.32f,-9,14,7),K(6.63f,-17,22,10),K(6.79f,-47,43,25),K(HeelPlant,-77,56,37),
+            K(7.42f,-81,57,39),K(8.35f,-83,66,41),K(8.62f,-143,95,122),
+            K(8.80f,-92,141,175),K(9.10f,-76,155,193),K(9.49f,-91,163,180),K(10.56f,-90,163,177),
+            K(10.98f,-55,83,90),K(QuakeEnd,-3,0,2));
 
         static readonly Path SwingTravel=new Path(K(0,-.80f,-.05f,0),K(.49f,-.86f,-.10f,-.05f),
             K(1.15f,-.71f,-.09f,-.03f),K(1.53f,-.43f,-.30f,.01f),K(1.85f,-.12f,-.12f,.03f),
@@ -96,7 +98,7 @@ namespace DollFight
             K(SwingSlam,.10f,-.30f,.03f),K(3.72f,.09f,-.19f,.02f),K(4.18f,.08f,-.07f,.01f),
             K(4.67f,.03f,-.22f,.04f),K(5.33f,-.02f,-.16f,.02f),K(6.16f,-.09f,-.17f,-.01f),
             K(6.86f,-.14f,-.15f,-.02f),K(7.17f,-.16f,-.26f,-.02f),K(7.40f,-.12f,-.065f,.02f),
-            K(7.79f,-.37f,-.18f,0),K(8.45f,-.47f,-.10f,0),K(SwingEnd,-.53f,-.035f,0));
+            K(7.79f,0,-.18f,0),K(8.45f,0,-.10f,0),K(SwingEnd,0,-.035f,0));
         static readonly Path SwingTurn=new Path(K(0,7,42,0),K(.51f,13,84,-8),K(1.08f,-7,24,8),K(1.59f,23,7,-7),
             K(2.23f,-12,32,8),K(2.93f,-37,57,-13),K(3.19f,-10,84,3),K(SwingSlam,26,124,8),
             K(4.10f,8,145,1),K(4.62f,18,177,5),K(5.14f,-8,287,-8),K(5.63f,-13,458,-10),
@@ -105,12 +107,13 @@ namespace DollFight
         static readonly Path SwingOtherTravel=new Path(K(0,.58f,0,0),K(1.67f,.54f,-.08f,0),
             K(2.34f,.62f,1.19f,.06f),K(2.90f,.49f,2.19f,.02f),K(3.19f,.61f,1.32f,.10f),K(SwingSlam,.71f,-.29f,.10f),
             K(4.62f,.77f,-.33f,.04f),K(6.74f,1.04f,-.27f,-.04f),K(7.24f,1.08f,-.16f,-.04f),
-            K(7.55f,1.81f,.86f,-.12f),K(7.78f,2.46f,1.22f,-.18f),K(SwingImpact,3.25f,-.62f,-.22f),
-            K(8.28f,3.49f,-.37f,-.24f),K(8.55f,3.63f,-.63f,-.25f),K(8.98f,3.63f,-.59f,-.24f),K(SwingEnd,3.27f,0,-.22f));
+            K(7.55f,1.13f,.86f,-.12f),K(7.78f,1.18f,1.22f,-.14f),K(SwingImpact,1.21f,-.62f,-.13f),
+            K(8.28f,1.27f,-.37f,-.13f),K(8.55f,1.29f,-.63f,-.13f),K(8.98f,1.29f,-.59f,-.13f),
+            K(9.33f,.65f,-.30f,-.07f),K(9.59f,0,0,0),K(SwingEnd,0,0,0));
         static readonly Path SwingOtherTurn=new Path(K(0,3,0,0),K(1.70f,22,1,-6),K(2.28f,-64,31,-11),
             K(2.91f,-135,66,8),K(SwingSlam,-177,122,1),K(4.18f,-179,146,4),K(4.69f,-134,180,2),
             K(5.06f,-88,256,0),K(6.91f,-89,936,0),K(7.27f,-90,1065,-3),K(7.68f,-159,1113,79),
-            K(SwingImpact,-94,1143,166),K(8.33f,-77,1152,189),K(8.97f,-90,1151,176),K(9.33f,-50,1120,86),K(SwingEnd,-3,1092,0));
+            K(SwingImpact,-94,1143,166),K(8.33f,-77,1152,189),K(8.97f,-90,1151,176),K(9.33f,-50,1120,86),K(SwingEnd,-3,1080,0));
 
         sealed class Shape
         {
@@ -164,7 +167,7 @@ namespace DollFight
             (6.39f,HighLeg),(6.75f,HighLeg),(6.94f,Carry),(8.32f,Carry),(8.56f,Leap),(8.82f,Release),(9.27f,Tuck),
             (9.75f,Drive),(10.17f,Wide),(10.62f,Guard),(QuakeEnd,Guard));
         static readonly Gestures QuakeOtherPose=new Gestures((0,Guard),(2.09f,Guard),(2.26f,Tuck),(3.41f,Tuck),
-            (3.64f,HitLeft),(4.25f,Guard),(4.98f,HitRight),(5.62f,HitLeft),(6.08f,Guard),(6.86f,Guard),(7.12f,Drag),
+            (3.64f,HitLeft),(4.25f,Guard),(4.98f,HitRight),(5.62f,HitLeft),(6.08f,Guard),(6.48f,Guard),(6.76f,Tuck),(7.05f,Drag),
             (7.42f,Down),(8.36f,Down),(8.67f,Tuck),(8.82f,Down),(9.07f,HitRight),(9.55f,Down),(10.55f,Down),
             (11.02f,Scoop),(QuakeEnd,Guard));
         static readonly Gestures SwingPose=new Gestures((0,Guard),(.44f,Cross),(.68f,Cross),(1.12f,Wide),(1.61f,Drive),
@@ -193,12 +196,16 @@ namespace DollFight
                 recoil.z += scuff * 6;
             }
             float aFloor=swing?1-Window(1.68f,2.00f,3.32f,3.44f,t):1-Window(8.43f,8.59f,9.58f,9.75f,t);
-            float bFloor=swing?1-Window(1.64f,1.89f,7.94f,8.04f,t):1-Window(6.97f,7.40f,8.74f,8.82f,t);
+            float bFloor=swing?1-Window(1.64f,1.89f,7.94f,8.04f,t):1-Window(6.61f,6.82f,8.74f,8.82f,t);
             PoseBody(a,(swing?SwingTravel:QuakeTravel).At(t),turn,swing?SwingPose:QuakePose,t,true,aFloor);
             PoseBody(b,(swing?SwingOtherTravel:QuakeOtherTravel).At(t),recoil,swing?SwingOtherPose:QuakeOtherPose,t,false,bFloor);
             a.Settle(aFloor);
             b.Settle(bFloor);
-            if(swing) SwingContact(a,b,t);
+            if(swing)
+            {
+                a.PinSupportingFoot(StonePivot(a),StonePivotWeight(t));
+                SwingContact(a,b,t);
+            }
             else
             {
                 a.PinSupportingFoot(SupportingAnkle(a),StampStance(t));
@@ -226,6 +233,9 @@ namespace DollFight
                 {
                     head += V(4, -17, -6) * Window(.06f,.41f,.65f,1.12f,t);
                     head += V(-5, 29, 8) * Window(6.12f,6.53f,6.97f,7.31f,t);
+                    float coil=Window(6.64f,6.99f,7.10f,SwingRelease,t);
+                    upper+=V(11,-22*mirror,-7)*coil;
+                    travel.y-=.075f*coil;
                 }
                 else
                 {
@@ -235,6 +245,10 @@ namespace DollFight
             }
             if (!StoneThrow) ShapeQuakeBody(t,attacking,ref travel,ref angle,ref upper,ref head);
             Vector3 hip=pairCenter+(direction*travel.x+stageRight*travel.z)*performers[Attacker].Scale;
+            // The release carries each fighter toward their own mark while airborne.
+            float release = StoneThrow ? SwingRelease : 8.39f;
+            float landed = StoneThrow ? (attacking ? 7.79f : SwingImpact) : (attacking ? 9.72f : QuakeImpact);
+            hip += LandingOffset(attacking, Ease(release, landed, t));
             hip.y=rig.Floor+rig.HipHeight+(travel.y+.009f*breath*still)*rig.Scale;
             float stamp = attacking && !StoneThrow ? StampStance(t) : 0;
             Vector3 arc = Vector3.zero;
@@ -291,7 +305,14 @@ namespace DollFight
                     goal = StampLeg(rig,left,arc,t);
                     planted = Mathf.Lerp(planted,left ? 1 : Ease(6.89f,StampContact+.035f,t),stamp);
                 }
-                rig.Leg(left,foot,planted,Mathf.Lerp(4,26,1-planted),supine,goal,stamp,left ? 0 : arc.z);
+                float footLock=stamp;
+                if(StoneThrow && attacking && left)
+                {
+                    footLock=StonePivotWeight(t);
+                    goal=StonePivot(rig);
+                    planted=Mathf.Lerp(planted,1,footLock);
+                }
+                rig.Leg(left,foot,planted,Mathf.Lerp(4,26,1-planted),supine,goal,footLock,left ? 0 : arc.z);
             }
         }
 
@@ -304,24 +325,40 @@ namespace DollFight
             float palm1=Window(3.39f,PalmBody,3.67f,3.95f,t);
             a.Reach(true,b.Joint(2)-direction*.13f,palm1,.14f,-19);
             PlaceBarrage(a,t);
-            float carry=Window(6.96f,7.44f,8.41f,8.73f,t);
+            float carry=Window(6.19f,6.58f,8.41f,8.73f,t);
             if(carry<=0) return;
             Vector3 leftGrip=Vector3.Lerp(b.Joint(0),b.Joint(15),.50f);
             Vector3 rightGrip=Vector3.Lerp(b.Joint(2),b.Joint(8),.65f);
-            Vector3 perch=(a.Joint(5)+a.Joint(8))*.5f+a.Forward*(.07f*a.Scale)
-                + Vector3.up*(.90f*Mathf.Min(a.ArmReach(true),a.ArmReach(false)));
+            // The arms scoop underneath the defender before the shoe descends.
+            // The downstroke drives the overhead lift; both hands stay on the same body landmarks.
+            float hoist=Ease(6.65f,HeelPlant+.025f,t);
+            Vector3 shoulders=(a.Joint(5)+a.Joint(8))*.5f;
+            float reach=Mathf.Min(a.ArmReach(true),a.ArmReach(false));
+            Vector3 perch=shoulders+a.Forward*((Mathf.Lerp(.65f,.13f,hoist)+.32f*Mathf.Sin(Mathf.PI*hoist))*reach)
+                +Vector3.up*(Mathf.Lerp(-.38f,.90f,hoist)*reach);
             Vector3 lift=perch-(leftGrip+rightGrip)*.5f;
             // The carrier's reach bounds the hoist, including for unequal character sizes.
+            for(int pass=0;pass<3;pass++)
             for(int side=0;side<2;side++)
             {
                 Vector3 offset=(side==0?leftGrip:rightGrip)+lift-a.Joint(side==0?5:8);
-                float excess=offset.magnitude-.975f*a.ArmReach(side==0);
+                float excess=offset.magnitude-.925f*a.ArmReach(side==0);
                 if(excess>0) lift-=offset.normalized*excess;
             }
             lift*=carry;
             b.Move(lift);
             a.Reach(true,leftGrip+lift,carry,.81f,-12);
             a.Reach(false,rightGrip+lift,carry,.79f,15);
+            b.FitCarriedGrips(leftGrip+lift,rightGrip+lift,a.Joint(7),a.Joint(10),carry);
+        }
+
+        static float StonePivotWeight(float t) => Window(4.72f,4.98f,6.70f,7.09f,t);
+
+        Vector3 StonePivot(DuelPerformanceRig carrier)
+        {
+            Vector3 anchor=pairCenter+(-direction*.10f+stageRight*.09f)*carrier.Scale;
+            anchor.y=carrier.Floor+carrier.AnkleClearance(true);
+            return anchor;
         }
 
         void SwingContact(DuelPerformanceRig a,DuelPerformanceRig b,float t)
@@ -332,6 +369,8 @@ namespace DollFight
             float lockFeet=Window(2.42f,2.91f,7.24f,7.57f,t);
             if(lockFeet<=0) return;
             b.Move((grip-(b.Joint(13)+b.Joint(17))*.5f)*lockFeet);
+            // Ground the inverted body first, then reach its ankles at their corrected height.
+            b.Settle(Window(SwingSlam-.055f,SwingSlam+.018f,3.68f,4.02f,t));
             a.Reach(true,b.Joint(17),lockFeet,.88f,-8);
             a.Reach(false,b.Joint(13),lockFeet,.88f,10);
         }

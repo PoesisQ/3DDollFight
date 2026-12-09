@@ -40,24 +40,24 @@ namespace DollFight.Environments
             if (scan == null || !scan.HasValidRenderSetup)
             {
                 status = scan == null ? "Church scan renderer is missing" : scan.loadError ?? "Church scan is unavailable";
-                if (duel == null || !duel.LiveMode)
+                if (duel == null || (!duel.LiveMode && gameObject.scene.name != StageCatalog.Get("saint-maurice").sceneName))
                 {
                     duel?.MarkLoadFailed(status);
                     Debug.LogError("SAINT_MAURICE_LOAD_FAILED " + status);
                     yield break;
                 }
                 fallback = true;
-                duel.GetComponent<DuelArtDirection>().BuildLiveCourt(false);
-                Debug.LogWarning("Saint Maurice live duel is using the stone court. " + status);
+                Debug.LogWarning("Saint Maurice is using the authored belfry. " + status);
             }
             if (duel != null)
             {
+                duel.GetComponent<DuelArtDirection>().BuildScenery("saint-maurice", !fallback);
                 if (!fallback)
                 {
                     ScanCombatEffects.Bind(scan, duel);
                     if (duel.LiveMode) ChurchScanCover.Build(scan, duel.GetComponent<LiveDuelController>());
                 }
-                duel.MainCamera.transform.position = duelCameraPosition;
+                duel.MainCamera.transform.position = fallback ? new Vector3(.14f, 1.54f, -4.35f) : duelCameraPosition;
                 // Leave clear space for the tall hat beneath the combat HUD.
                 // Apply once to the baseline; shake is restored separately each frame.
                 duel.MainCamera.transform.LookAt(duelCameraTarget + Vector3.up * 0.35f);

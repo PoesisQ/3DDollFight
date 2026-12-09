@@ -18,6 +18,7 @@ namespace DollFight
         };
         readonly FighterPose[] poses = { new FighterPose(), new FighterPose() };
         Vector3 direction, start, pairCenter, cameraPosition, cameraSide;
+        Vector3 attackerExit, receiverExit;
         Quaternion cameraRotation;
         float startAt, approachDistance, pairDistance, cameraFov;
         int nextBeat;
@@ -29,8 +30,9 @@ namespace DollFight
         public CharacterUltimate UltimateArt { get; private set; }
         bool StoneThrow => UltimateArt.Style == DuelUltimateStyle.Stone;
         public bool AlternateCut { get; private set; }
-        public float Duration => Ultimate ? (AlternateCut ? (StoneThrow ? SwingEnd : QuakeEnd) : (StoneThrow ? 4.80f : 4.62f)) : ComboDuration;
-        public float ImpactAt => AlternateCut ? (StoneThrow ? SwingImpact : QuakeImpact) : (StoneThrow ? StoneImpact : EmberImpact);
+        public float Duration => !Ultimate ? ComboDuration : GaleCut ? GaleEnd : FrostCut ? FrostEnd :
+            AlternateCut ? (StoneThrow ? SwingEnd : QuakeEnd) : (StoneThrow ? 4.80f : 4.62f);
+        public float ImpactAt => GaleCut ? GaleHit : FrostCut ? FrostHit : AlternateCut ? (StoneThrow ? SwingImpact : QuakeImpact) : (StoneThrow ? StoneImpact : EmberImpact);
         public Vector3 Center => pairCenter;
         public Vector3 Direction => direction;
         public float Age(float clock) => clock - startAt;
@@ -53,8 +55,7 @@ namespace DollFight
         {
             Attacker = attacker;
             UltimateArt = art;
-            AlternateCut = move == DuelSkill.Super && art != null &&
-                (art.Style == DuelUltimateStyle.Quake || art.Style == DuelUltimateStyle.Stone);
+            AlternateCut = move == DuelSkill.Super && art?.PerformanceId != null;
             skill = move;
             startAt = clock;
             Cinematic = false;
@@ -98,7 +99,7 @@ namespace DollFight
             actor.GroundToFloor();
         }
 
-        public void BeginCinematic(HumanoidReplay[] actors, float clock, Camera camera)
+        public void BeginCinematic(HumanoidReplay[] actors, float clock, Camera camera, LiveArena arena = null)
         {
             Cinematic = true;
             startAt = clock;
@@ -115,6 +116,9 @@ namespace DollFight
             cameraFov = camera.fieldOfView;
             cameraSide = Vector3.Cross(direction, Vector3.up);
             if (Vector3.Dot(cameraSide, cameraPosition - pairCenter) < 0) cameraSide = -cameraSide;
+            // Live tracking resumes at the arena marks. A recorded performance uses its entry marks.
+            attackerExit = arena?.Horizontal(Attacker) ?? source.Origin;
+            receiverExit = arena?.Horizontal(1-Attacker) ?? receiver.Origin;
             if (AlternateCut) PreparePerformance(actors);
         }
 
@@ -123,9 +127,23 @@ namespace DollFight
             float age = Age(clock);
             if (Ultimate)
             {
-                if (AlternateCut) PoseAlternate(age);
+                if (GaleCut) PoseGale(age);
+                else if (FrostCut) PoseFrost(age);
+                else if (AlternateCut) PoseAlternate(age);
                 else if (StoneThrow) PoseStone(age);
                 else PoseArc(age);
+
+                // Enter continuously from the actual contact pose, including the horizontal lunge.
+                float entry = 1 - Ease(0, .85f, age);
+                if (entry > 0)
+                    foreach (var pose in poses)
+                        AlignToMark(pose, pose.Origin, entry);
+                if (!AlternateCut)
+                {
+                    float landing = Ease(Duration - .7f, Duration - .06f, age);
+                    AlignToMark(poses[Attacker], attackerExit, landing);
+                    AlignToMark(poses[1 - Attacker], receiverExit, landing);
+                }
                 return;
             }
             float enter = Ease(0, .12f, age);
@@ -183,7 +201,9 @@ namespace DollFight
             float age = Age(clock);
             if (Ultimate)
             {
-                if (AlternateCut) PositionAlternateCamera(camera, age);
+                if (GaleCut) PositionGaleCamera(camera, age);
+                else if (FrostCut) PositionFrostCamera(camera, age);
+                else if (AlternateCut) PositionAlternateCamera(camera, age);
                 else PositionUltimateCamera(camera, age);
                 return;
             }
@@ -203,10 +223,22 @@ namespace DollFight
                 camera.transform.SetPositionAndRotation(cameraPosition, cameraRotation);
                 camera.fieldOfView = cameraFov;
             }
+            if(Cinematic && (GaleCut || FrostCut))
+            {
+                foreach(var rig in performers)rig?.RestoreFace();
+            }
             Attacker = -1;
             UltimateArt = null;
             Cinematic = false;
         }
+
+        static void AlignToMark(FighterPose pose, Vector3 mark, float weight)
+        {
+            if (weight > 0) pose.Translate(Vector3.ProjectOnPlane(mark - pose.Joint(0), Vector3.up) * weight);
+        }
+
+        Vector3 LandingOffset(bool attacking, float weight) =>
+            Vector3.ProjectOnPlane((attacking ? attackerExit : receiverExit) - pairCenter, Vector3.up) * weight;
 
         static float Strike(int beat, float age) => Wave(HitTimes[beat] - .15f, HitTimes[beat], HitTimes[beat] + .10f, age);
         static float Ease(float from, float to, float time) => Mathf.SmoothStep(0, 1, Mathf.InverseLerp(from, to, time));

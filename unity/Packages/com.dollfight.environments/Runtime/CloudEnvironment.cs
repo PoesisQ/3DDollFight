@@ -31,25 +31,26 @@ namespace DollFight.Environments
             if (scan == null || !scan.HasValidRenderSetup)
             {
                 status = scan == null ? "Cloud scan renderer is missing" : scan.loadError ?? "Cloud scan is unavailable";
-                if (duel == null || !duel.LiveMode)
+                if (duel == null || (!duel.LiveMode && gameObject.scene.name != StageCatalog.Get("cloud").sceneName))
                 {
                     duel?.MarkLoadFailed(status);
                     Debug.LogError("CLOUD_LOAD_FAILED " + status);
                     yield break;
                 }
                 fallback = true;
-                duel.GetComponent<DuelArtDirection>().BuildLiveCourt(true);
                 var floor = GetComponentInChildren<BoxCollider>();
                 if (floor != null) floor.size = new Vector3(LiveArena.HalfWidth * 2, floor.size.y, floor.size.z);
-                Debug.LogWarning("Cloud live duel is using the stone platform. " + status);
+                Debug.LogWarning("Cloud is using the authored summit observatory. " + status);
             }
             if (duel != null)
             {
+                duel.GetComponent<DuelArtDirection>().BuildScenery("cloud", !fallback);
                 if (!fallback) ScanCombatEffects.Bind(scan, duel);
                 BuildCloudLighting();
                 var camera = duel.MainCamera;
-                camera.transform.SetPositionAndRotation(duelCameraPosition,
-                    Quaternion.LookRotation(duelCameraTarget - duelCameraPosition, Vector3.up));
+                Vector3 eye = fallback ? new Vector3(.13f, 1.66f, -4.71f) : duelCameraPosition;
+                camera.transform.SetPositionAndRotation(eye,
+                    Quaternion.LookRotation((fallback ? new Vector3(0, 1.12f, 0) : duelCameraTarget) - eye, Vector3.up));
                 camera.fieldOfView = duelCameraFieldOfView;
                 camera.farClipPlane = 160;
                 camera.allowMSAA = false;

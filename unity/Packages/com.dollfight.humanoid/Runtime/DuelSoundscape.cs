@@ -13,10 +13,14 @@ namespace DollFight
         readonly double[] voiceUntil = new double[VoiceCount];
         readonly bool[] voiceUi = new bool[VoiceCount];
         readonly bool[] fullPower = new bool[2];
+        readonly Queue<string> playerCalls = new Queue<string>();
         DollFightDemo demo;
         DuelFeedback feedback;
-        AudioSource music, combatStem, announcer;
-        float bedGain, stemGain, combatMomentum, impactDuck;
+        enum Music { Title, Characters, Stages, Battle }
+        AudioSource[] music;
+        readonly float[] musicGains = new float[4];
+        AudioSource announcer;
+        float impactDuck;
         static float musicLevel = 1f;
         public static float MusicLevel
         {
@@ -29,6 +33,8 @@ namespace DollFight
         ContactCall pendingCall;
         double callDeadline, announcerUntil;
         bool perfectAfterKo;
+        public bool PlayerCallsPending => Audible && (playerCalls.Count > 0 || playerCallPlaying && AnnouncerBusy);
+        bool playerCallPlaying;
 
         public void Initialize(DollFightDemo owner)
         {
@@ -39,13 +45,10 @@ namespace DollFight
                 feedback.Cleared += OnCleared;
                 feedback.Impacted += OnImpact;
             }
-            string bedId = "bgm-" + demo.SelectedStageId;
-            music = CreateLoop(bedId);
-            combatStem = CreateLoop(bedId + "-combat");
-            // One DSP downbeat for both loops. A silent stem continues in phase through menus and pauses.
-            double downbeat = AudioSettings.dspTime + .12;
-            if (music.clip != null) music.PlayScheduled(downbeat);
-            if (combatStem.clip != null) combatStem.PlayScheduled(downbeat);
+            music = new[] {
+                CreateLoop("bgm-title"), CreateLoop("bgm-character-select"),
+                CreateLoop("bgm-stage-select"), CreateLoop("bgm-battle")
+            };
             announcer = gameObject.AddComponent<AudioSource>();
             announcer.playOnAwake = false;
             announcer.spatialBlend = 0;
@@ -88,7 +91,7 @@ namespace DollFight
         {
             if (demo == null || music == null) return;
             bool audible = Audible;
-            music.mute = combatStem.mute = announcer.mute = !audible;
+            announcer.mute = !audible;
             announcer.volume = Volume;
             if (!audible)
             {
@@ -96,13 +99,15 @@ namespace DollFight
                 announcerUntil = 0;
                 pendingCall = ContactCall.None;
                 perfectAfterKo = false;
+                playerCalls.Clear();
+                playerCallPlaying = false;
                 foreach (var voice in voices) if (voice != null && voice.isPlaying) voice.Stop();
             }
             var art = demo.ActiveUltimateArt;
-            if (art != null && (art.Style == DuelUltimateStyle.Quake || art.Style == DuelUltimateStyle.Stone))
+            if (art?.PerformanceId != null)
             {
                 // The recorded cue already contains the stage bed, calls and impacts.
-                bedGain = stemGain = 0;
+                Array.Clear(musicGains, 0, musicGains.Length);
                 ApplyMusicGain();
                 if (announcer.isPlaying) announcer.Stop();
                 for (int i=0;i<voices.Length;i++)
@@ -111,6 +116,11 @@ namespace DollFight
                 return;
             }
             var frame = demo.CurrentFrame;
+            if (demo.SelectionOpen && !AnnouncerBusy)
+            {
+                playerCallPlaying = playerCalls.Count > 0;
+                if (playerCallPlaying) Announce(playerCalls.Dequeue());
+            }
             UpdateMusic(frame, Mathf.Min(Time.unscaledDeltaTime, .12f));
             if (frame == null || !demo.EnvironmentReady || demo.SelectionOpen || demo.IntroLocked || demo.LivePaused) return;
             if (frame.roundState == "finished" || demo.MatchFinished)
@@ -133,27 +143,31 @@ namespace DollFight
 
         void UpdateMusic(DuelFrame frame, float dt)
         {
-            bool paused = demo.LiveMode ? demo.LivePaused : !demo.playing;
-            bool fighting = frame != null && demo.EnvironmentReady && !demo.IntroLocked && !demo.SelectionOpen &&
-                !paused && frame.matchState != "finished" && frame.roundState != "finished" &&
-                (!demo.LiveMode || frame.roundState == "fighting");
-            bool cinematic = demo.ActiveUltimate != null;
-            float targetBed = cinematic ? .08f : fighting ? .26f : demo.SelectionOpen ? .12f : .16f;
-            float targetStem = 0;
-            if (fighting && !cinematic)
+            var selection = demo.SelectionScreen;
+            Music track = Music.Battle;
+            float target = .34f;
+            if (demo.SelectionOpen)
             {
-                float tension = frame.overtime ? 1f : combatMomentum;
-                if (frame.health != null)
-                    for (int p = 0; p < 2 && p < frame.health.Length; p++)
-                    {
-                        float max = frame.maxHealth != null && frame.maxHealth.Length > p ? Mathf.Max(1, frame.maxHealth[p]) : 100;
-                        tension = Mathf.Max(tension, Mathf.InverseLerp(.55f, .18f, frame.health[p] / max));
-                    }
-                targetStem = Mathf.Lerp(.12f, .32f, tension);
+                track = selection.TitlePage ? Music.Title : selection.CharactersPage ? Music.Characters : Music.Stages;
+                target = .32f;
             }
-            bedGain = Mathf.Lerp(bedGain, targetBed, 1 - Mathf.Exp(-dt * 4));
-            stemGain = Mathf.Lerp(stemGain, targetStem, 1 - Mathf.Exp(-dt * (cinematic ? 9f : 2.4f)));
-            combatMomentum = Mathf.MoveTowards(combatMomentum, 0, dt * .18f);
+            else if (demo.ActiveUltimate != null)
+                target = .08f;
+            else if (demo.IntroLocked || !demo.EnvironmentReady || frame == null)
+                target = 0;
+            else if (demo.LivePaused || !demo.LiveMode && !demo.playing || frame.roundState == "finished" || demo.MatchFinished)
+                target = .16f;
+
+            for (int i = 0; i < music.Length; i++)
+            {
+                var source = music[i];
+                float wanted = i == (int)track ? target : 0;
+                if (wanted > 0 && source.clip != null && !source.isPlaying)
+                    source.Play();
+                musicGains[i] = Mathf.MoveTowards(musicGains[i], wanted, dt * 1.25f);
+                if (i != (int)track && musicGains[i] <= 0 && source.isPlaying)
+                    source.Stop();
+            }
             impactDuck = Mathf.MoveTowards(impactDuck, 0, dt * 1.7f);
             if (announcer.isPlaying) impactDuck = Mathf.Max(impactDuck, .40f);
             ApplyMusicGain();
@@ -175,7 +189,6 @@ namespace DollFight
                 }
             }
             bool accent = impact.heavy || impact.kind == DuelImpactKind.Parry || impact.kind == DuelImpactKind.GuardBreak;
-            combatMomentum = Mathf.Clamp01(combatMomentum + Mathf.Clamp01(impact.power) * .31f);
             if (!accent) return;
             impactDuck = .43f;
             ApplyMusicGain();
@@ -184,17 +197,29 @@ namespace DollFight
         void ApplyMusicGain()
         {
             float mix = Volume * MusicLevel * (1f - impactDuck);
-            music.volume = bedGain * mix;
-            combatStem.volume = stemGain * mix;
+            for (int i = 0; i < music.Length; i++)
+            {
+                music[i].mute = !Audible;
+                music[i].volume = musicGains[i] * mix;
+            }
         }
 
         void UpdateIntro(DuelFrame frame)
         {
+            string round = RoundCue(frame);
             if (demo.LiveMode)
             {
-                string state = frame?.roundState;
-                if (state == "ready" && previousRoundState != "ready") IntroCall("ready", .62f);
-                if (state == "fighting" && previousRoundState == "ready") IntroCall("fight", .72f);
+                string state = frame.roundState;
+                if (state == "ready" && previousRoundState != "ready")
+                {
+                    Play("ready", .62f);
+                    Announce(round);
+                }
+                if (state == "fighting" && previousRoundState == "ready")
+                {
+                    Play("fight", .72f);
+                    Announce(round == "final-round" ? "final-fight" : "round-fight");
+                }
                 previousRoundState = state;
                 return;
             }
@@ -206,14 +231,26 @@ namespace DollFight
             }
             bool ready = demo.KnockoutMode ? demo.time < .7f : frame.roundRemaining > 29.3f;
             bool fight = demo.KnockoutMode ? demo.time >= .7f && demo.time < 1.5f : frame.roundRemaining <= 29.3f && frame.roundRemaining > 28.5f;
-            if (ready && previousRoundState != "ready") { IntroCall("ready", .62f); previousRoundState = "ready"; }
-            else if (fight && previousRoundState != "fight") { IntroCall("fight", .72f); previousRoundState = "fight"; }
+            if (ready && previousRoundState != "ready")
+            {
+                Play("ready", .62f);
+                Announce(round + "-call");
+                previousRoundState = "ready";
+            }
+            else if (fight && previousRoundState != "fight")
+            {
+                Play("fight", .72f);
+                previousRoundState = "fight";
+            }
         }
 
-        void IntroCall(string id, float gain)
+        string RoundCue(DuelFrame frame)
         {
-            Play(id, gain);
-            Announce(id);
+            if (!demo.KnockoutMode && (frame.round >= 3 ||
+                frame.wins != null && frame.wins.Length >= 2 && frame.wins[0] == 1 && frame.wins[1] == 1))
+                return "final-round";
+            if (frame.round == 2) return "round-2";
+            return "round-1";
         }
 
         void Announce(string id)
@@ -273,6 +310,18 @@ namespace DollFight
         public void UiMove() { Play("ui-move", .42f, 1, 0, true); }
         public void UiConfirm() { Play("ui-confirm", .55f, 1, 0, true); }
 
+        public void AnnouncePlayerConfirmation(int player)
+        {
+            if (!Audible) return;
+            string cue = player == 0 ? "player-one" : "player-two";
+            if (playerCalls.Count > 0 || AnnouncerBusy) playerCalls.Enqueue(cue);
+            else
+            {
+                playerCallPlaying = true;
+                Announce(cue);
+            }
+        }
+
         void Play(string id, float gain, float pitch = 1, float pan = 0, bool ui = false)
         {
             if (!Audible || voices[0] == null) return;
@@ -299,9 +348,11 @@ namespace DollFight
 
         void OnCleared()
         {
-            combatMomentum = impactDuck = 0;
+            impactDuck = 0;
             pendingCall = ContactCall.None;
             perfectAfterKo = false;
+            playerCalls.Clear();
+            playerCallPlaying = false;
             announcerUntil = 0;
             if (announcer != null) announcer.Stop();
             var frame = demo.CurrentFrame;

@@ -1,6 +1,6 @@
 # Unity 角色目录与选择
 
-默认对战为 **TRIPO / CHALLENGER**。TRIPO 来自用户提供的 `tripo_convert_b9e9ce29-c08e-4b8d-80aa-684acc71674c.zip`，替换原 P1 校服女孩；原 NOZOMI、MIZORE 保留在目录中。普通场地和教堂共用同一套选角与回放逻辑。
+默认对战为 **TRIPO / CHALLENGER**。TRIPO 来自用户提供的 `tripo_convert_b9e9ce29-c08e-4b8d-80aa-684acc71674c.zip`，替换原 P1 校服女孩。另外两个可选角色为 pixiv 的 Darkness Shibu 和 Sendagaya Shino，沿用原有选角 ID。普通场地和教堂共用同一套选角与回放逻辑。
 
 正常启动先进入独立的双人选角界面：P1 用 WASD / F，P2 用方向键，Tab 切换当前玩家，Enter 确认，也可用鼠标选卡；双方确认后选择场地并开始。双方可以选择同一角色；新对战同步刷新模型、头像、名字与胜者显示。对战中 **T** 返回选角，**Esc** 打开设置，设置中也有选角/场地入口；R 只重开当前阵容。选择保留到本次程序退出，重新启动使用默认阵容。完整操作见[街机选择说明](arcade-selection.md)。
 
@@ -12,12 +12,12 @@
 | --- | --- | --- |
 | `tripo-b9e9ce29` | TRIPO | `DollFight/Characters/TripoB9E9` Prefab |
 | `team` | CHALLENGER | `TeamCharacter` Prefab |
-| `nozomi` | NOZOMI | `nozomi.vrm` 与其布料配置 |
-| `mizore` | MIZORE | `mizore.vrm` 与其布料配置 |
+| `nozomi` | Darkness Shibu | `Darkness_Shibu.vrm` |
+| `mizore` | Sendagaya Shino | `Sendagaya_Shino.vrm` |
 
 `CharacterCatalog` 负责资源配置与 ID 检查，`CharacterSelection` 负责两个独立玩家槽。正式选角界面通过 `DollFightDemo.StartMatch(playerOneId, playerTwoId, stageId)` 同时确认双方角色和场地：全部 ID 及场景可加载性通过检查后才提交选择，并重载所选场景直接进入战斗。保留 `SelectCharacters(playerOneId, playerTwoId)` 供既有工具应用双方选择并重载当前场景。`SelectedCharacter(0/1)`、`CharacterIds` 与 `SelectedStageId` 提供当前信息。
 
-命令行可用 `-dollfightP1 <id> -dollfightP2 <id>` 指定初始阵容；`-dollfightClassic` 使用 NOZOMI / MIZORE，单槽参数可覆盖它。启动参数只解析一次，之后在界面选择的角色不会被旧启动参数覆盖。非法 ID、缺值或重复的单槽参数会明确报错。
+命令行可用 `-dollfightP1 <id> -dollfightP2 <id>` 指定初始阵容；`-dollfightClassic` 使用 Darkness Shibu / Sendagaya Shino，单槽参数可覆盖它。启动参数只解析一次，之后在界面选择的角色不会被旧启动参数覆盖。非法 ID、缺值或重复的单槽参数会明确报错。
 
 动作文件为 `player-1-motion.json`、`player-2-motion.json`，由 `tools/prepare_unity.py` 导出；它们表示玩家槽位，不属于某一角色。命中、格挡、生命值和 KO 继续读取同一 `duel.json`。角色体型变化经过既有 Humanoid 映射、垂直比例与鞋底接地处理；战斗判定仍使用标准骨架，尚无按各角色服装外轮廓拟合的独立判定体。
 
@@ -50,6 +50,6 @@ uv run --locked python tools/prepare_unity.py
 
 自动录制、截图、基准或几何审计可附加 `-dollfightUnattendedReview`，让诊断在窗口失去焦点时继续播放并保留接触反馈。该选项仅搭配诊断命令生效，普通演示仍按原规则在失焦时暂停。
 
-选角集成检查通过真实 Unity 场景重载执行默认阵容、TRIPO 镜像、MIZORE / TRIPO 混合及恢复默认，检查场景里只有当前两个独立角色，并核对同一 KO 快照。素材检查使用真实 Prefab、19 骨绑定、蒙皮采样及 13 个实际回放时刻。
+选角集成检查通过真实 Unity 场景重载执行默认阵容、TRIPO 镜像、Sendagaya Shino / TRIPO 混合及恢复默认，检查场景里只有当前两个独立角色，并核对同一 KO 快照。素材检查使用真实 Prefab、19 骨绑定、蒙皮采样及 13 个实际回放时刻。
 
 完整录像、测试结果、实际性能与退出清理边界见[本次验收记录](character-roster-validation.md)。

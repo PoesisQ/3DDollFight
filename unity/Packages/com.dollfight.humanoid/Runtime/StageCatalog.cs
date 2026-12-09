@@ -11,7 +11,7 @@ namespace DollFight
         public StageDefinition(string id, string displayName, string subtitle, string sceneName)
         {
             this.id = id; this.displayName = displayName; this.subtitle = subtitle; this.sceneName = sceneName;
-            previewResource = "DollFight/Selection/Stages/" + id;
+            previewResource = "DollFight/StageSets/Previews/" + id;
         }
     }
 
@@ -19,9 +19,11 @@ namespace DollFight
     public static class StageCatalog
     {
         public static readonly IReadOnlyList<StageDefinition> All = Array.AsReadOnly(new[] {
-            new StageDefinition("underground", "UNDERGROUND", "地下竞技场", "DollFight"),
-            new StageDefinition("saint-maurice", "SAINT-MAURICE", "圣莫里斯教堂", "SaintMauriceDuel"),
-            new StageDefinition("cloud", "CLOUD SANCTUM", "云海遗迹", "CloudDuel")
+            new StageDefinition("underground", "NIGHT QUAY", "雾港夜擂", "DollFight"),
+            new StageDefinition("saint-maurice", "THE BELFRY", "余烬钟楼", "SaintMauriceDuel"),
+            new StageDefinition("cloud", "STORM DIAL", "风暴星台", "CloudDuel"),
+            new StageDefinition("dohyo", "HARBOR DOHYO", "临水土俵", "DollFight"),
+            new StageDefinition("orrery", "STONE ORRERY", "星盘石厅", "DollFight")
         });
 
         public static StageDefinition Get(string id)

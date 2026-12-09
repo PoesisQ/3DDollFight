@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -30,11 +31,14 @@ namespace DollFight
         Font fallback, display, technical;
         GUIStyle style;
         Texture2D backdrop, fade;
+        const int Title = -1;
         int page, activePlayer, stageIndex;
+        bool startingMatch;
         float openedAt, stageChangedAt, ambientClock;
         bool initialized, particlesPrewarmed;
 
         public bool IsOpen { get; private set; }
+        public bool TitlePage => page == Title;
         public bool CharactersPage => page == 0;
         public int ActivePlayer => activePlayer;
         public string SelectedStageId => StageCatalog.All[stageIndex].id;
@@ -75,6 +79,15 @@ namespace DollFight
             bgParticles.Clear();
             fgParticles.Clear();
             for (int i = 0; i < 48; i++) SpawnAmbientParticle(true);
+        }
+
+        public void ShowTitle()
+        {
+            EnsureInitialized();
+            BeginPortraits();
+            IsOpen = true;
+            page = Title;
+            openedAt = Time.unscaledTime;
         }
 
         public void ShowCharacters()
@@ -135,17 +148,28 @@ namespace DollFight
         public void ConfirmSelection()
         {
             EnsureInitialized();
-            if (!IsOpen) return;
+            if (!IsOpen || startingMatch) return;
+            if (TitlePage)
+            {
+                demo.Soundscape?.UiConfirm();
+                ShowCharacters();
+                return;
+            }
             if (page == 1)
             {
                 demo.Soundscape?.UiConfirm();
                 if (DuelParticleDirector.Enabled)
                     fgParticles.EmitBurst(new Vector2(1615, 757), 28, Gold, Paper, 340f, 1.25f);
-                demo.StartMatch(SelectedCharacterId(0), SelectedCharacterId(1), SelectedStageId);
+                if (demo.Soundscape?.PlayerCallsPending == true)
+                    StartCoroutine(StartMatchAfterPlayerCalls(SelectedCharacterId(0), SelectedCharacterId(1), SelectedStageId));
+                else
+                    demo.StartMatch(SelectedCharacterId(0), SelectedCharacterId(1), SelectedStageId);
                 return;
             }
-            demo.Soundscape?.UiConfirm();
             int justConfirmed = activePlayer;
+            if (confirmed[justConfirmed]) return;
+            demo.Soundscape?.UiConfirm();
+            demo.Soundscape?.AnnouncePlayerConfirmation(justConfirmed);
             confirmed[justConfirmed] = true;
             selectionTime[justConfirmed] = confirmTime[justConfirmed] = Time.unscaledTime;
             if (DuelParticleDirector.Enabled)
@@ -157,9 +181,17 @@ namespace DollFight
             else activePlayer = 1 - activePlayer;
         }
 
+        IEnumerator StartMatchAfterPlayerCalls(string first, string second, string stage)
+        {
+            startingMatch = true;
+            while (demo.Soundscape.PlayerCallsPending) yield return null;
+            startingMatch = false;
+            if (IsOpen) demo.StartMatch(first, second, stage);
+        }
+
         public void Back()
         {
-            if (!IsOpen) return;
+            if (!IsOpen || TitlePage || startingMatch) return;
             if (page == 1) { ShowCharacters(); return; }
             if (confirmed[0] || confirmed[1])
             {
@@ -167,6 +199,7 @@ namespace DollFight
                 return;
             }
             if (demo.CanResumeMatch) demo.ResumeFromSelection();
+            else if (!demo.LoadFailed) ShowTitle();
         }
 
         int IndexOfCharacter(string id)
@@ -183,7 +216,7 @@ namespace DollFight
 
         void Update()
         {
-            if (!IsOpen) return;
+            if (!IsOpen || startingMatch) return;
             if (DuelParticleDirector.Enabled)
             {
                 EnsurePrewarmed();
@@ -199,6 +232,12 @@ namespace DollFight
                 fgParticles.Update(dt);
             }
             if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.Backspace)) { Back(); return; }
+            if (TitlePage)
+            {
+                if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) || Input.GetKeyDown(KeyCode.Space))
+                    ConfirmSelection();
+                return;
+            }
             if (page == 1)
             {
                 if (Input.GetKeyDown(KeyCode.LeftArrow) || Input.GetKeyDown(KeyCode.A)) StepStage(-1);
@@ -327,11 +366,22 @@ namespace DollFight
             if (DuelParticleDirector.Enabled) bgParticles.Draw(.95f);
             var local = GUI.matrix;
             GUI.matrix = local * Matrix4x4.Translate(new Vector3(0, (1 - entrance) * 22, 0));
-            if (page == 0) DrawCharacters(); else DrawStages();
+            if (TitlePage) DrawTitle();
+            else if (CharactersPage) DrawCharacters();
+            else DrawStages();
             GUI.matrix = local;
-            DrawChrome();
+            if (!TitlePage) DrawChrome();
             if (DuelParticleDirector.Enabled) fgParticles.Draw(1f);
             GUI.matrix = oldMatrix; GUI.color = oldColor; GUI.depth = oldDepth;
+        }
+
+        void DrawTitle()
+        {
+            Headline(new Rect(260, 305, 1400, 250), "DOLL // FIGHT", 176, Paper, Gold, 5f, TextAnchor.MiddleCenter);
+            var start = new Rect(780, 612, 360, 80);
+            DrawButton(start, "开始游戏   /   START", Gold, true);
+            if (Hit(start)) ConfirmSelection();
+            Text(new Rect(780, 710, 360, 42), "Enter / Space", 24, Paper, technical, TextAnchor.MiddleCenter);
         }
 
         void DrawBackdrop()
@@ -343,7 +393,7 @@ namespace DollFight
             DuelUiArt.Rotated(new Rect(260, -160, 1400, 1400), DuelUiArt.SpeedLines, new Color(1f, .94f, .86f, page == 0 ? .075f : .05f), now * 1.4f);
 
             // Large anime editorial watermark
-            Text(new Rect(-40, 265, 2000, 460), page == 0 ? "SELECT" : "ARENA", 430, new Color(.62f, .54f, .86f, .065f), display, TextAnchor.MiddleCenter);
+            Text(new Rect(-40, 265, 2000, 460), TitlePage ? "DOLLFIGHT" : CharactersPage ? "SELECT" : "ARENA", 430, new Color(.62f, .54f, .86f, .065f), display, TextAnchor.MiddleCenter);
 
             // Sweeping dual-team slash ribbons behind the fighters
             Slash(new Rect(-130, 355, 890, 185), -17, new Color(.42f, .05f, .24f, .52f));
@@ -633,9 +683,7 @@ namespace DollFight
 
             // Right-side stage dossier & matchup card
             Headline(new Rect(1366, 278, 220, 150), "0" + (stageIndex + 1), 138, DuelUiArt.WithAlpha(Gold, .92f), new Color(1f, .58f, .30f, .85f), 3.4f);
-            string stageName = stage.displayName.Replace("-", "-\n");
-            if (stage.id == "cloud") stageName = "CLOUD\nSANCTUM";
-            if (stage.id == "underground") stageName = "UNDER-\nGROUND";
+            string stageName = stage.displayName.Replace(" ", "\n");
             Headline(new Rect(1372, 428, 480, 172), stageName, 70, Paper, DuelUiArt.P2Ice, 3f, TextAnchor.UpperLeft);
             Text(new Rect(1376, 608, 470, 36), stage.subtitle, 25, Gold, fallback);
 
@@ -661,18 +709,21 @@ namespace DollFight
                 Text(new Rect(card.x + 104, card.y + 38, 356, 44), catalog.Characters[picks[p]].displayName, 34, Paper, display);
             }
 
-            // Three stage selector cards along the bottom
+            const float cardGap = 12;
+            float cardWidth = (hero.width - cardGap * (StageCatalog.All.Count - 1)) / StageCatalog.All.Count;
             for (int i = 0; i < StageCatalog.All.Count; i++)
-                DrawStageCard(new Rect(68 + i * 422, 826, 400, 162), i);
+                DrawStageCard(new Rect(hero.x + i * (cardWidth + cardGap), 826, cardWidth, 162), i);
         }
 
         static string StageAtmosphereNote(string id)
         {
             switch (id)
             {
-                case "cloud": return "落樱浮空圣坛 · 支持推落规则";
-                case "saint-maurice": return "哥特穹顶圣堂 · 金色尘光粒子";
-                default: return "双色霓虹擂台 · 高对比街机灯光";
+                case "cloud": return "山巅星仪 · 支持推落规则";
+                case "saint-maurice": return "铸钟长廊 · 烛光与花窗";
+                case "dohyo": return "木台与结绳 · 临港擂台";
+                case "orrery": return "悬钟与齿轮 · 石砌星盘";
+                default: return "雨夜船坞 · 货港吊机";
             }
         }
 
@@ -700,10 +751,10 @@ namespace DollFight
             GUI.DrawTexture(rect, fade, ScaleMode.StretchToFill, true);
             Frame(rect, selected ? Gold : hovered ? Paper : new Color(.44f, .35f, .58f), selected ? 3.5f : 1.5f);
             Headline(new Rect(rect.x + 16, rect.y + 6, 84, 48), "0" + (index + 1), 38, selected ? Gold : Paper, selected ? Paper : Muted, 2f);
-            Text(new Rect(rect.x + 18, rect.yMax - 64, rect.width - 36, 38), stage.displayName, 30, Paper, display);
+            Text(new Rect(rect.x + 18, rect.yMax - 64, rect.width - 36, 38), stage.displayName, 25, Paper, display);
             Text(new Rect(rect.x + 18, rect.yMax - 30, rect.width - 36, 24), stage.subtitle, 16, selected ? Gold : Muted, fallback);
             if (selected) Tag(new Rect(rect.xMax - 126, rect.y + 12, 112, 28), "★ SELECTED", Gold, -8f);
-            if (Hit(rect)) SelectStage(stage.id);
+            if (!startingMatch && Hit(rect)) SelectStage(stage.id);
         }
 
         Texture StageImage(StageDefinition stage)

@@ -34,14 +34,13 @@
     },
     {
       "id": "nozomi",
-      "displayName": "NOZOMI",
+      "displayName": "Darkness Shibu",
       "ultimate": {
         "style": "Gale", "displayName": "岚掌",
         "color": { "r": 0.12, "g": 0.86, "b": 0.60, "a": 1 }, "highlight": { "r": 0.79, "g": 1, "b": 0.80, "a": 1 }
       },
       "modelKind": "vrm",
-      "modelFile": "nozomi.vrm",
-      "clothFile": "nozomi-cloth.json",
+      "modelFile": "Darkness_Shibu.vrm",
       "combatProfile": {
         "archetype": "控距技巧型", "passive": "推掌和前踢击退 +20%",
         "hp": 100, "stepMultiplier": 1.40,
@@ -50,14 +49,13 @@
     },
     {
       "id": "mizore",
-      "displayName": "MIZORE",
+      "displayName": "Sendagaya Shino",
       "ultimate": {
         "style": "Frost", "displayName": "霜连",
         "color": { "r": 0.62, "g": 0.37, "b": 1, "a": 1 }, "highlight": { "r": 0.68, "g": 0.95, "b": 1, "a": 1 }
       },
       "modelKind": "vrm",
-      "modelFile": "mizore.vrm",
-      "clothFile": "mizore-cloth.json",
+      "modelFile": "Sendagaya_Shino.vrm",
       "combatProfile": {
         "archetype": "敏捷连击型", "passive": "第三击起连击倍率 0.95",
         "hp": 90, "stepMultiplier": 1.6, "lateComboMultiplier": 0.95,

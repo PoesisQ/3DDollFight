@@ -50,6 +50,17 @@ Shader "DollFight/UltimateSky"
             float4 frag(Varyings i) : SV_Target
             {
                 float3 ray = normalize(i.world - _WorldSpaceCameraPos);
+                if (_CutB >= 3.5)
+                {
+                    // Continue the existing arena panorama above the open top of its horizon cylinder.
+                    float azimuth=atan2(ray.x,ray.z);
+                    float3 rim=tex2D(_Vista,float2(.5+.47*sin(azimuth),.975)).rgb*.88;
+                    float cap=smoothstep(.40,.98,ray.y);
+                    float2 uv=ray.xz/max(.20,ray.y+.15)*2.8+float2(.012,-.006)*_Age;
+                    float clouds=.56*cloud(uv)+.29*cloud(uv*2.13)+.15*cloud(uv*4.67);
+                    float3 zenith=_CutB<4.5 ? float3(.045,.091,.155) : float3(.067,.14,.26);
+                    return float4(lerp(rim,zenith+clouds*float3(.13,.15,.18),cap),1);
+                }
                 if (_CutB > .5)
                 {
                     float angle = atan2(ray.z,ray.x);

@@ -12,7 +12,7 @@ HUD 根据主镜头投影确定左右角色：普通场地 P1 在左，教堂反
 
 普通攻击使用统一的 [碰撞、伤害和胜负规则](../docs/combat-rules.md)。HUD 显示单局倒计时、防守槽和 KO 结算；**B** 切换标准判定体，**R / 重新开始** 重播，结束后保留最终结果。修改 Python 规则后先运行 `tools/prepare_unity.py` 再构建，已有独立程序不会自动读取新的源代码。
 
-`unity/` 现在是完整工程的入口，使用 **Unity 6.3 LTS / 6000.3.27f1**、Built-in Render Pipeline、**UniVRM 0.131.4**。骨骼处理、动作识别和回放编排继续由 `uv` 管理的 Python 实现；Unity 负责 Humanoid 导入、GPU 蒙皮、材质、衣发更新与多视角显示。浏览器 Motion Lab 保留为算法检查与对照工具。
+`unity/` 是完整工程的入口，使用 **Unity 6.3 LTS / 6000.3.27f2**、Built-in Render Pipeline 和 **UniVRM 0.131.4**。骨骼处理、动作识别和回放编排由 `uv` 管理的 Python 实现，Unity 负责 Humanoid 导入、GPU 蒙皮、材质、衣发更新与多视角显示。浏览器 Motion Lab 保留为算法检查与对照工具。
 
 ## 启动
 
@@ -22,7 +22,7 @@ HUD 根据主镜头投影确定左右角色：普通场地 P1 在左，教堂反
 4. 先选双方角色，再确认场地。P1 用 WASD / F，P2 用方向键；Tab 切当前玩家，Enter 确认，也可用鼠标。Esc 返回上页或取消确认。对战中 Space 暂停，R 从头播放，V 开关玩家窗，H 开关自身手脚，**T 返回双方选角**，Esc 打开设置；设置中的排练工具支持慢放和跳转。
 5. 接两台 Astra 时打开 `Assets/AstraUnity/DualCameraGame.unity`。单摄练习用 `Assets/AstraUnity/SingleCameraGame.unity`，P2 作为受击训练靶。选角选场后相机自动启动。[操作与赛制](../使用说明.md)
 
-已有本地构建时，双击 `Play-DollFight-Unity.cmd` 打开原生选角入口。更新代码或资产后，在编辑器菜单 **DollFight → Build Windows Demo** 重新构建；三个对战场景须均已准备，构建保留已有场景，不重建覆盖组员的场景编辑。两种启动器共用 `outputs/arcade-select/DollFight.exe`，使用 Direct3D 12；教堂启动器只改变选场页默认值，仍从角色选择开始。构建属于本地生成产物，不随 Git 克隆分发。
+拉取 Git LFS 后，双击 `Play-DollFight-Unity.cmd` 打开游戏标题页。更新代码或资产后，在编辑器菜单 **DollFight → Build Windows Demo** 重新构建。两种启动器共用 `outputs/arcade-select/DollFight.exe`，使用 Direct3D 12。教堂启动器会在选场时默认高亮余烬钟楼。五座场地和回放复验入口见[项目交接](../docs/handoff.md)。
 
 Saint Maurice 教堂使用独立的 `SaintMauriceDuel.unity` / `SaintMauricePreview.unity`。已有转换文件时直接按[地图恢复说明](../docs/map-assets.md)放回，再用 `Start-Unity.cmd` 打开工程并选择教堂，或打开现有场景；不需要重新 Create 场景。`Start-SaintMaurice.cmd` 会先运行准备脚本，需要原始 SOG；`Play-SaintMaurice.cmd` 需要另行构建的本机程序。[教堂场景说明](../docs/saint-maurice-scene.md) 记录开源插件、SOG 转换、Direct3D 12 要求和素材来源。
 

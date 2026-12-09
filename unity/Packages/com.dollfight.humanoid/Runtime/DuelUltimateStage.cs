@@ -4,17 +4,14 @@ using UnityEngine.Rendering;
 
 namespace DollFight
 {
-    // A temporary world-space set lit around the actual pair. Each material uses
-    // a single batched mesh so the effects never add another camera or physics step.
+    // Skill lighting, sound and particles are overlaid on the match's existing world.
     sealed partial class DuelUltimateStage : IDisposable
     {
         const int Layer = 26;
         const int FighterLayers = (1 << 8) | (1 << 10) | (1 << 12) | (1 << 13);
-        static readonly int Ground = Shader.PropertyToID("_Ground"), Theme = Shader.PropertyToID("_Theme");
+        static readonly int Theme = Shader.PropertyToID("_Theme");
         static readonly int Lamp = Shader.PropertyToID("_Lamp");
         static readonly int Pulse = Shader.PropertyToID("_Pulse"), FogTint = Shader.PropertyToID("_FogTint");
-        static readonly int FighterA = Shader.PropertyToID("_FighterA"), FighterB = Shader.PropertyToID("_FighterB");
-        static readonly int FootContact = Shader.PropertyToID("_FootContact");
         static readonly int DstBlend = Shader.PropertyToID("_DstBlend");
         static readonly int Age = Shader.PropertyToID("_Age");
         static readonly int Accent = Shader.PropertyToID("_Accent");
@@ -22,16 +19,14 @@ namespace DollFight
         static readonly Color Dust = new Color(.48f, .39f, .30f);
 
         readonly GameObject root;
-        readonly Material ground, rock, ion, mist, sky;
-        readonly Batch floor, set, fragments, lightStreaks, haze, skyBox;
+        readonly Material rock, ion, mist;
+        readonly Batch fragments, lightStreaks, haze;
         readonly AudioClip[] tracks;
         readonly AudioSource audio;
         readonly Light rim;
         readonly Vector3[] rockCorners = new Vector3[10];
         Camera camera;
         int oldMask, attacker;
-        Color oldBackground;
-        CameraClearFlags oldClear;
         CharacterUltimate art;
         bool StoneCourt => art.Style == DuelUltimateStyle.Stone;
         Vector3 origin, facing, impact, stomp;
@@ -43,31 +38,21 @@ namespace DollFight
         {
             var groundShader = Resources.Load<Shader>("DollFight/Shaders/UltimateGround");
             var atmosphere = Resources.Load<Shader>("DollFight/Shaders/UltimateAtmosphere");
-            var skyShader = Resources.Load<Shader>("DollFight/Shaders/UltimateSky");
-            if (groundShader == null || atmosphere == null || skyShader == null || !groundShader.isSupported ||
-                !atmosphere.isSupported || !skyShader.isSupported)
+            if (groundShader == null || atmosphere == null || !groundShader.isSupported || !atmosphere.isSupported)
                 return;
             root = new GameObject("Duel ultimate set") { layer = Layer };
             root.transform.SetParent(parent, false);
-            ground = new Material(groundShader);
-            ground.SetFloat(Ground, 1);
             rock = new Material(groundShader);
-            AssignSurface(ground, "paving");
             AssignSurface(rock, "crag");
             ion = new Material(atmosphere);
             mist = new Material(atmosphere) { renderQueue = 3010 };
-            sky = new Material(skyShader);
+            var sparks = Resources.Load<Texture2D>("DollFight/UltimateMaterials/performance-sparks");
+            ion.SetTexture("_ImpactMap", sparks);
+            mist.SetTexture("_ImpactMap", sparks);
             mist.SetFloat(DstBlend, (float)BlendMode.OneMinusSrcAlpha);
-            floor = new Batch(root.transform, "Engraved floor", ground, 4, 6);
-            set = new Batch(root.transform, "Architectural set", rock, 14400, 21600);
             fragments = new Batch(root.transform, "Thrown rock fragments", rock, 2400, 2400);
             lightStreaks = new Batch(root.transform, "Embers and light ribbons", ion, 1800, 2700);
             haze = new Batch(root.transform, "Fog and dust", mist, 384, 720);
-            skyBox = new Batch(root.transform, "Distant sky", sky, 24, 36);
-            BuildSky();
-            floor.Quad(new Vector3(-19, 0, -19), new Vector3(19, 0, -19),
-                new Vector3(19, 0, 19), new Vector3(-19, 0, 19), Color.white);
-            floor.Upload();
             var key = new GameObject("Ultimate edge light") { layer = Layer };
             key.transform.SetParent(root.transform, false);
             rim = key.AddComponent<Light>();
@@ -102,35 +87,20 @@ namespace DollFight
             root.transform.SetPositionAndRotation(origin, Quaternion.identity);
             camera = view;
             oldMask = view.cullingMask;
-            floor.Visible = set.Visible = skyBox.Visible = true;
-            oldBackground = view.backgroundColor;
-            oldClear = view.clearFlags;
-            view.clearFlags = CameraClearFlags.SolidColor;
+            SetOpponentVisible(true);
             bool ember = !StoneCourt;
             var fog = ember ? new Color(.022f, .033f, .056f) : new Color(.036f, .062f, .086f);
-            view.backgroundColor = fog;
-            view.cullingMask = FighterLayers | (1 << Layer) | (1 << DuelParticleDirector.ArenaFxLayer);
-            ground.SetColor(FogTint, fog);
-            ground.SetColor(Accent, art.color);
-            sky.SetColor(Accent, art.color);
             rock.SetColor(Accent, art.color);
-            ground.SetFloat(Theme, ember ? 0 : 1);
-            sky.SetFloat(Theme, ember ? 0 : 1);
             rock.SetColor(FogTint, fog);
             rock.SetFloat(Theme, ember ? 0 : 1);
-            rim.color = art.color;
-            float alternateTheme = alternate ? (ember ? 3 : 2) : 0;
-            ground.SetFloat("_CutB", alternateTheme);
-            rock.SetFloat("_CutB", alternateTheme);
-            sky.SetFloat("_CutB", alternateTheme);
-            if (alternate) BuildAlternateSet(ember);
-            else BuildBackdrop(ember);
+            rock.SetFloat("_CutB", alternate ? (ember ? 3 : 2) : 0);
+            rim.color = art.PerformanceLightColor;
             ResetTrails();
             fragments.Begin();
             fragments.Upload();
             root.SetActive(true);
             audio.clip = alternate ? Resources.Load<AudioClip>("DollFight/Audio/performance-" +
-                (StoneCourt ? "swing" : "quake")) : tracks[StoneCourt ? 1 : 0];
+                art.PerformanceId) : tracks[StoneCourt ? 1 : 0];
             audio.priority = 24;
             audio.dopplerLevel = 0;
             if (audio.clip != null) audio.clip.LoadAudioData();
@@ -142,13 +112,6 @@ namespace DollFight
         {
             impact = point - origin;
             hit = true;
-        }
-
-        public void RevealScan(int layers)
-        {
-            if (!Active || alternateCut || (layers & oldMask) == 0) return;
-            camera.cullingMask |= layers & oldMask;
-            floor.Visible = set.Visible = skyBox.Visible = false;
         }
 
         public void SyncAudio(bool playing, DuelFeedback settings)
@@ -178,16 +141,10 @@ namespace DollFight
             Vector3 target = other[0].position - origin;
             float after = age - hitAt;
             float accent = hit ? Mathf.Exp(-Mathf.Max(0, after) * 5.3f) : .20f + .18f * Mathf.Sin(age * 4);
-            ground.SetFloat(Pulse, accent);
             ion.SetFloat(Age, age);
-            ground.SetVector(FighterA, FootPlacement(actor));
-            ground.SetVector(FighterB, FootPlacement(other));
-            ground.SetVector(FootContact, new Vector4(FootShadow(actors[attacker], 0), FootShadow(actors[attacker], 1),
-                FootShadow(actors[1 - attacker], 0), FootShadow(actors[1 - attacker], 1)));
             rim.transform.localPosition = (hit ? impact : (source + target) * .50f) +
                 Vector3.up * .50f - camera.transform.forward * 1.30f;
             rim.intensity = ember ? .6f + 2.7f * accent : .44f + 2.0f * accent;
-            ground.SetVector(Lamp, rim.transform.localPosition + Vector3.up * .35f);
             rock.SetVector(Lamp, new Vector3(0, 3.8f, 0) - camera.transform.forward * 1.18f);
             rock.SetFloat(Pulse, accent * .63f);
 
@@ -196,8 +153,10 @@ namespace DollFight
             haze.Begin();
             if (alternateCut)
             {
-                sky.SetFloat(Age, age);
-                DrawAlternateSet(ember, age, actor, other, motion);
+                if (art.Style == DuelUltimateStyle.Gale || art.Style == DuelUltimateStyle.Frost)
+                    DrawGaleFrost(age, actor, other, motion);
+                else
+                    DrawAlternateSet(ember, age, actor, other, motion);
             }
             else if (ember)
             {
@@ -238,14 +197,6 @@ namespace DollFight
             {
                 Vector3 point = Polar(i * Mathf.PI / 3 + time * .03f) * 4.0f + Vector3.up * .88f;
                 Billboard(lightStreaks, point, 2.3f, 1.34f, Tint(art.color, .032f));
-            }
-            for (int i = 0; i < forgeLamps.Length; i++)
-            {
-                Vector3 center = forgeLamps[i];
-                float flicker = .73f + Mathf.Sin(time * 10 + i * 4.02f) * .17f;
-                Billboard(lightStreaks, center + Vector3.up * .27f, .43f, .69f, Tint(art.color, flicker), 4);
-                Billboard(lightStreaks, center + Vector3.up * .18f, .31f, .44f, Tint(art.highlight, flicker * .75f), 4);
-                Billboard(lightStreaks, center + Vector3.up * .19f, 1.85f, 1.17f, Tint(art.color, flicker * .14f));
             }
         }
 
@@ -398,12 +349,7 @@ namespace DollFight
 
         public void End()
         {
-            if (camera != null)
-            {
-                camera.cullingMask = oldMask;
-                camera.backgroundColor = oldBackground;
-                camera.clearFlags = oldClear;
-            }
+            if (camera != null) camera.cullingMask = oldMask;
             camera = null;
             if (audio != null) audio.Stop();
             if (root != null) root.SetActive(false);
@@ -412,24 +358,12 @@ namespace DollFight
         public void Dispose()
         {
             End();
-            if (ground == null) return;
-            foreach (var item in new[] { floor, set, fragments, lightStreaks, haze, skyBox }) item.Dispose();
-            foreach (var item in new[] { ground, rock, ion, mist, sky }) UnityEngine.Object.Destroy(item);
+            if (root == null) return;
+            foreach (var item in new[] { fragments, lightStreaks, haze }) item.Dispose();
+            foreach (var item in new[] { rock, ion, mist }) UnityEngine.Object.Destroy(item);
             UnityEngine.Object.Destroy(root);
         }
 
-        Vector4 FootPlacement(Transform[] bones)
-        {
-            Vector3 left = Vector3.Lerp(bones[13].position, bones[14].position, .49f) - origin;
-            Vector3 right = Vector3.Lerp(bones[17].position, bones[18].position, .49f) - origin;
-            return new Vector4(left.x, left.z, right.x, right.z);
-        }
-
-        float FootShadow(HumanoidReplay actor, int side)
-        {
-            float floor = actor.SoleContact?.SoleHeight(side) ?? (actor.Bones[13 + 4 * side].position.y - .073f);
-            return 1 - Mathf.Clamp01((floor - origin.y) * 2.25f);
-        }
         static float LowestSole(HumanoidReplay actor) => actor.SoleContact?.LowestSole() ?? 0;
         static Vector3 Polar(float angle) => new Vector3(Mathf.Cos(angle), 0, Mathf.Sin(angle));
         static float Noise(int seed) => Mathf.Repeat(Mathf.Sin(seed * 141.87f + 9.21f) * 29274.08f, 1);
@@ -439,8 +373,6 @@ namespace DollFight
         sealed class Batch : IDisposable
         {
             static readonly Vector2[] puffRim = MakePuffRim();
-            readonly MeshRenderer renderer;
-            public bool Visible { set => renderer.enabled = value; }
             readonly Mesh mesh;
             readonly Vector3[] positions;
             readonly Vector3[] normals;
@@ -448,6 +380,9 @@ namespace DollFight
             readonly Vector2[] uv;
             readonly int[] indices;
             int vertices, faces;
+            bool allocated;
+            static readonly Bounds stageBounds = new Bounds(Vector3.zero, new Vector3(40,21,40));
+            const MeshUpdateFlags uploadFlags = MeshUpdateFlags.DontRecalculateBounds | MeshUpdateFlags.DontValidateIndices;
 
             public Batch(Transform parent, string name, Material material, int vertexLimit, int indexLimit)
             {
@@ -461,7 +396,7 @@ namespace DollFight
                 var item = new GameObject(name) { layer = Layer };
                 item.transform.SetParent(parent, false);
                 item.AddComponent<MeshFilter>().sharedMesh = mesh;
-                renderer = item.AddComponent<MeshRenderer>();
+                var renderer = item.AddComponent<MeshRenderer>();
                 renderer.sharedMaterial = material;
                 renderer.shadowCastingMode = ShadowCastingMode.Off;
                 renderer.receiveShadows = false;
@@ -537,14 +472,34 @@ namespace DollFight
 
             public void Upload()
             {
-                // The preceding frame's indices can still reference the vertices that are about to disappear.
-                if (vertices < mesh.vertexCount) mesh.Clear();
-                mesh.SetVertices(positions, 0, vertices, MeshUpdateFlags.DontRecalculateBounds);
-                mesh.SetNormals(normals, 0, vertices);
-                mesh.SetColors(colors, 0, vertices);
-                mesh.SetUVs(0, uv, 0, vertices);
-                mesh.SetIndices(indices, 0, faces, MeshTopology.Triangles, 0, false);
-                mesh.bounds = new Bounds(Vector3.zero, new Vector3(40, 21, 40));
+                // Effects change their active range every frame. Keep the GPU allocations stable as dust
+                // and fragments appear and disappear, including the first entirely empty frame.
+                if (!allocated)
+                {
+                    if (vertices==0) return;
+                    mesh.SetVertexBufferParams(positions.Length,
+                        new VertexAttributeDescriptor(VertexAttribute.Position,VertexAttributeFormat.Float32,3,0),
+                        new VertexAttributeDescriptor(VertexAttribute.Normal,VertexAttributeFormat.Float32,3,1),
+                        new VertexAttributeDescriptor(VertexAttribute.Color,VertexAttributeFormat.Float32,4,2),
+                        new VertexAttributeDescriptor(VertexAttribute.TexCoord0,VertexAttributeFormat.Float32,2,3));
+                    mesh.SetIndexBufferParams(indices.Length,IndexFormat.UInt32);
+                    mesh.subMeshCount=1;
+                    mesh.bounds=stageBounds;
+                    allocated=true;
+                }
+                if (vertices>0)
+                {
+                    mesh.SetVertexBufferData(positions,0,0,vertices,0,uploadFlags);
+                    mesh.SetVertexBufferData(normals,0,0,vertices,1,uploadFlags);
+                    mesh.SetVertexBufferData(colors,0,0,vertices,2,uploadFlags);
+                    mesh.SetVertexBufferData(uv,0,0,vertices,3,uploadFlags);
+                    mesh.SetIndexBufferData(indices,0,0,faces,uploadFlags);
+                }
+                var active=new SubMeshDescriptor(0,faces,MeshTopology.Triangles)
+                {
+                    bounds=stageBounds,firstVertex=0,vertexCount=vertices
+                };
+                mesh.SetSubMesh(0,active,uploadFlags);
             }
 
             public void Dispose() => UnityEngine.Object.Destroy(mesh);

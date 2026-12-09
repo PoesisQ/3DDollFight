@@ -14,6 +14,15 @@ namespace DollFight
         public Color color = new Color(1f, .18f, .027f), highlight = new Color(1f, .72f, .23f);
         public DuelUltimateStyle Style { get; private set; }
 
+        public Color PerformanceLightColor => Style==DuelUltimateStyle.Gale || Style==DuelUltimateStyle.Frost
+            ? Color.Lerp(new Color(1,.91f,.83f),highlight,.21f) : color;
+
+        internal string PerformanceId => Style switch
+        {
+            DuelUltimateStyle.Quake => "quake", DuelUltimateStyle.Stone => "swing",
+            DuelUltimateStyle.Gale => "gale", DuelUltimateStyle.Frost => "frost", _ => null
+        };
+
         internal void Validate(string characterId)
         {
             if (string.IsNullOrWhiteSpace(displayName) ||

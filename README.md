@@ -1,12 +1,12 @@
 # 3DDollFight
 
-**首次克隆须知：`menuscene` 包含场景文件和菜单，但不包含 Saint Maurice / Cloud 扫描及对应预览图。** 拉取 LFS 并准备动作后，可先使用地下竞技场；取回地图转换产物后按[地图恢复说明](docs/map-assets.md)放回指定位置。各目标目录已保留 README，完整路径、大小和 SHA-256 见[资源清单](data/environments/restore-manifest.json)。本机构建与历史 `outputs/` 证据也不随 Git 分发。
+从 `main` 接手时，先拉取 Git LFS，再用仓库提供的 Windows 入口验证游戏。构建步骤、五座场地、音频和可选扫描资源见[项目交接](docs/handoff.md)。
 
 3D 视觉课程的双人体感格斗项目。我们负责骨骼处理与动作识别，以及 VRM 皮套与全身动作映射。**DollFight Unity v0.10** 接入原生引擎，**Motion Lab v0.9** 保留为浏览器算法实验与对照入口。
 
 Unity 现有街机美术升级：工业擂台、角色补光与接触阴影、面部头像、双色斜切 HUD、分段防守槽、开场/KO 演出及重赛界面；普通场地与教堂共用新版 UI，新增材质、字体和接触音效均本地加载。实现与素材来源见[对战画面说明](docs/combat-presentation.md)。
 
-启动后先为 P1、P2 选角，再从地下竞技场、Saint Maurice、Cloud 云台中选择场地开始对战；**T** 可从对战返回选角。默认阵容为 **TRIPO / CHALLENGER**，两份旧 VRM 仍可选，支持同角色对战。选角操作、云台准备与快速复验见[街机选择说明](docs/arcade-selection.md)；模型、头像、名字和角色参数统一由[角色目录](docs/character-roster.md)管理，动作与胜负按玩家槽位独立运行。
+启动后按 Enter 或 Space 进入选角，为 P1、P2 确认角色，再从雾港夜擂、余烬钟楼、风暴星台、临水土俵和星盘石厅中选择场地。**T** 可从对战返回选角。默认阵容为 **TRIPO / CHALLENGER**，支持同角色对战。选角操作见[街机选择说明](docs/arcade-selection.md)，模型、头像、名字和角色参数见[角色目录](docs/character-roster.md)。
 
 此前角色替换验收的[普通场地录像](outputs/character-review/studio-match/review.mp4)与[教堂录像](outputs/character-review/church-match/review.mp4)均完整到达真实 KO，约 48 秒；51 项 Unity 检查通过。实际测试、性能和自动退出清理边界见[新角色验收记录](docs/character-roster-validation.md)。
 
@@ -20,13 +20,13 @@ Unity 现有街机美术升级：工业擂台、角色补光与接触阴影、�
 
 ## Unity 入口
 
-双击 `Start-Unity.cmd` 可在 Unity 6000.3.27f1 打开双摄场景。按 Play 后先选角色和场地，绑定身体后开始倒数。已有新版 Windows 构建时可双击 `Play-DollFight-Unity.cmd`。**V** 开关玩家视角，**B** 查看判定体，**Esc** 设置赛制和反馈，**T** 返回选角。离线演示可用 `Play-DollFight-Unity.cmd -dollfightReplay` 启动。[Unity 工程说明](unity/README.md)
+双击 `Start-Unity.cmd` 可在 Unity 6000.3.27f2 打开双摄场景。按 Play 后先选角色和场地，绑定身体后开始倒数。Windows 版可双击 `Play-DollFight-Unity.cmd`。**V** 开关玩家视角，**B** 查看判定体，**Esc** 设置赛制和反馈，**T** 返回选角。离线演示可用 `Play-DollFight-Unity.cmd -dollfightReplay` 启动。[Unity 工程说明](unity/README.md)
 
 历史 Unity 三回合录像（2026-10-25）：[组员模型](data/avatars/experiments/dollfight-unity-team-20261025.mp4) · [原双 VRM 对照](data/avatars/experiments/dollfight-unity-classic-20261025.mp4) · [原生验证报告](data/avatars/experiments/unity-review-20261025.json)。原生画面直接捕获，保留移动、出拳、侧踹、回旋踢、格挡和腾空旋踢的整段过程；是公开动捕的编辑排练，尚未接 Gemini 实机输入。
 
 **教堂场景**：外层 Saint Maurice SOG 已通过开源 Gaussian Splat 插件接入，可在教堂内部运行同一排练。已有本机构建可双击 `Play-SaintMaurice.cmd`；仅取回转换产物时，按[地图恢复说明](docs/map-assets.md)放回后用 `Start-Unity.cmd` 打开工程。`Start-SaintMaurice.cmd` 会校验并转换原始 SOG，因此需要另行取得原件。完整勘景与裁剪后的对战场景分别保存。数据准备、素材许可及碰撞边界见[教堂场景说明](docs/saint-maurice-scene.md)。
 
-**第三场景 Cloud**：用户提供的 `cloud.ply` 已接入完整扫描，金色圆台顶面标定到世界 Y=0。两种原生构建均包含三个可选场地，使用 D3D12；选角与云台的 22 项定向测试、数据准备和原生快速复验入口见[街机选择说明](docs/arcade-selection.md)。
+**风暴星台 Cloud**：场地模型随仓库提供。可另行恢复完整扫描，金色圆台顶面标定到世界 Y=0。数据准备及复验入口见[地图恢复说明](docs/map-assets.md)。
 
 ## 浏览器历史对照
 
