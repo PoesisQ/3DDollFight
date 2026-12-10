@@ -7,10 +7,13 @@ namespace DollFight
     /// <summary>Local loops and arcade cues layered around the impact mixer.</summary>
     public sealed class DuelSoundscape : MonoBehaviour
     {
-        const int VoiceCount = 10;
+        const int VoiceCount = 14;
+        static readonly string[] LightWhooshes = { "whoosh-light", "whoosh-light-02", "whoosh-light-03", "whoosh-light-04" };
+        static readonly string[] HeavyWhooshes = { "whoosh-heavy", "whoosh-heavy-02", "whoosh-heavy-03" };
         readonly Dictionary<string, AudioClip> clips = new Dictionary<string, AudioClip>(StringComparer.Ordinal);
         readonly AudioSource[] voices = new AudioSource[VoiceCount];
         readonly double[] voiceUntil = new double[VoiceCount];
+        readonly double[] lastWhoosh = new double[2];
         readonly bool[] voiceUi = new bool[VoiceCount];
         readonly bool[] fullPower = new bool[2];
         readonly Queue<string> playerCalls = new Queue<string>();
@@ -28,6 +31,7 @@ namespace DollFight
             set => musicLevel = Mathf.Clamp01(value);
         }
         int nextVoice, introRound = -1, finishedRound = -1;
+        int lightWhooshCursor, heavyWhooshCursor, uiMoveStep;
         string previousRoundState;
         enum ContactCall { None, Counter, Perfect, GuardCrush }
         ContactCall pendingCall;
@@ -188,9 +192,12 @@ namespace DollFight
                     callDeadline = now + .65;
                 }
             }
-            bool accent = impact.heavy || impact.kind == DuelImpactKind.Parry || impact.kind == DuelImpactKind.GuardBreak;
+            bool accent = impact.heavy || impact.kind == DuelImpactKind.Parry ||
+                impact.kind == DuelImpactKind.GuardBreak || impact.kind == DuelImpactKind.Clash ||
+                impact.contact?.critical == true;
             if (!accent) return;
-            impactDuck = .43f;
+            float duck = impact.kind == DuelImpactKind.GuardBreak || impact.contact?.critical == true ? .48f : .43f;
+            impactDuck = Mathf.Max(impactDuck, duck);
             ApplyMusicGain();
         }
 
@@ -307,8 +314,23 @@ namespace DollFight
             }
         }
 
-        public void UiMove() { Play("ui-move", .42f, 1, 0, true); }
-        public void UiConfirm() { Play("ui-confirm", .55f, 1, 0, true); }
+        public void UiMove() { Play("ui-move", .44f, .98f + (uiMoveStep++ % 3) * .025f, 0, true); }
+        public void UiConfirm() { Play("ui-confirm", .56f, 1, 0, true); }
+
+        public void PlayWhoosh(int player, bool heavy)
+        {
+            if (!Audible || voices[0] == null || demo == null || demo.SelectionOpen || demo.LivePaused || demo.ActiveUltimate != null) return;
+            double now = Time.realtimeSinceStartupAsDouble;
+            int slot = player == 1 ? 1 : 0;
+            if (now - lastWhoosh[slot] < .12) return;
+            lastWhoosh[slot] = now;
+            string[] pool = heavy ? HeavyWhooshes : LightWhooshes;
+            int cursor = heavy ? heavyWhooshCursor++ : lightWhooshCursor++;
+            string cue = pool[cursor % pool.Length];
+            float pitch = (heavy ? .94f : .96f) + ((cursor * 37 + slot * 13) % 11) * .013f;
+            float pan = slot == 0 ? -.26f : .26f;
+            Play(cue, heavy ? .46f : .34f, pitch, pan);
+        }
 
         public void AnnouncePlayerConfirmation(int player)
         {
@@ -359,6 +381,7 @@ namespace DollFight
             finishedRound = frame != null && (frame.roundState == "finished" || demo.MatchFinished) ? frame.round : -1;
             if (!demo.LiveMode || frame?.roundState != "ready") previousRoundState = null;
             System.Array.Clear(fullPower, 0, fullPower.Length);
+            System.Array.Clear(lastWhoosh, 0, lastWhoosh.Length);
             for (int i = 0; i < voices.Length; i++)
             {
                 if (voiceUi[i]) continue;

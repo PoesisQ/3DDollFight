@@ -111,6 +111,7 @@ namespace DollFight
         const float CriticalChance = .30f, CriticalMultiplier = 1.5f;
         const float SweepStep = .025f;
         const float HistoryLimit = .20f;
+        public event Action<int, LiveMove> StrikeStarted;
         public LiveFighterState[] Fighters { get; }
         readonly Func<float> criticalRoll;
         readonly List<LiveCombatEvent> events = new List<LiveCombatEvent>(8);
@@ -310,6 +311,7 @@ namespace DollFight
                     strikes.RemoveAt(i);
             if (move == LiveMove.Heavy && fighter.profile.heavyArmor) fighter.armorUntil = strike.end;
             strikes.Add(strike);
+            StrikeStarted?.Invoke(command.player, move);
         }
 
         void Sweep(float start, float end, bool legs)

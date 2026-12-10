@@ -111,12 +111,21 @@ namespace DollFight
         {
             if (!demo.Ready) return;
             ReleaseSkill();
+            if (combat != null) combat.StrikeStarted -= OnStrikeStarted;
             combat = new LiveCombat(demo.SelectedCharacter(0).combatProfile,
                 demo.SelectedCharacter(1).combatProfile, SkillTestMode) { Cover = arena.Cover };
+            combat.StrikeStarted += OnStrikeStarted;
             Rounds.Restart(Party);
             Paused = false;
             ResetRound();
             Rounds.Frame.intent = WaitingHint();
+        }
+
+        void OnStrikeStarted(int player, LiveMove move)
+        {
+            if (move == LiveMove.Glancing) return;
+            bool heavy = move == LiveMove.Heavy || move == LiveMove.Kick || move == LiveMove.PalmPush;
+            demo.Soundscape?.PlayWhoosh(player, heavy);
         }
 
         public void SetSkillTestMode(bool enabled)

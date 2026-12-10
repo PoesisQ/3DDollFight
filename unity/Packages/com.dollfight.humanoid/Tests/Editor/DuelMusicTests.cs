@@ -73,5 +73,36 @@ namespace DollFight.Tests
             Assert.That(combat.samples, Is.EqualTo(bed.samples), combat.name);
             Assert.That(combat.channels, Is.EqualTo(2), combat.name);
         }
+
+        [TestCase("sfx-hit-light-01")]
+        [TestCase("sfx-hit-light-04")]
+        [TestCase("sfx-hit-heavy-01")]
+        [TestCase("sfx-hit-heavy-04")]
+        [TestCase("sfx-crit-flash-01")]
+        [TestCase("sfx-wall-splat-01")]
+        [TestCase("sfx-block-01")]
+        [TestCase("sfx-parry-01")]
+        [TestCase("sfx-clash-01")]
+        [TestCase("sfx-guard-break-01")]
+        [TestCase("sfx-glancing-01")]
+        [TestCase("sfx-dodge-01")]
+        [TestCase("whoosh-light")]
+        [TestCase("whoosh-light-04")]
+        [TestCase("whoosh-heavy")]
+        [TestCase("whoosh-heavy-03")]
+        [TestCase("ui-move")]
+        [TestCase("ui-confirm")]
+        [TestCase("power-full")]
+        [TestCase("ready")]
+        [TestCase("fight")]
+        [TestCase("ko-sub")]
+        public void ArcadeCombatAndUiCuesAreMasteredAt48kStereo(string cue)
+        {
+            var clip = Resources.Load<AudioClip>("DollFight/Audio/" + cue);
+            Assert.That(clip, Is.Not.Null, cue);
+            Assert.That(clip.frequency, Is.EqualTo(48000), cue);
+            Assert.That(clip.channels, Is.EqualTo(2), cue);
+            Assert.That(clip.length, Is.GreaterThan(0.05f), cue);
+        }
     }
 }

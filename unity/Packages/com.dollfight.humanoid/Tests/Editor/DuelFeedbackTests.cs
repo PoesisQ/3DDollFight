@@ -289,6 +289,28 @@ namespace DollFight.Tests
             }
         }
 
+        [Test]
+        public void ArcadePoolSelectionAvoidsConsecutiveDuplicates()
+        {
+            typeof(DuelFeedback).GetMethod("CreateAudio", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(feedback, null);
+            try
+            {
+                var pick = typeof(DuelFeedback).GetMethod("PickArcadeClip", BindingFlags.Instance | BindingFlags.NonPublic);
+                AudioClip previous = null;
+                for (int i = 0; i < 12; i++)
+                {
+                    var current = (AudioClip)pick.Invoke(feedback, new object[] { 0, "hit-" + i });
+                    Assert.That(current, Is.Not.Null);
+                    if (previous != null) Assert.AreNotSame(previous, current, "Consecutive hits should rotate across pool variations.");
+                    previous = current;
+                }
+            }
+            finally
+            {
+                typeof(DuelFeedback).GetMethod("OnDestroy", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(feedback, null);
+            }
+        }
+
         int PulseCount => ((ICollection)GetField("pulses")).Count;
         object GetField(string name) => typeof(DuelFeedback).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(feedback);
         void SetField(string name, object value) => typeof(DuelFeedback).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).SetValue(feedback, value);

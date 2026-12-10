@@ -54,7 +54,7 @@ namespace DollFight
         readonly DuelContact[] liveSideContact = new DuelContact[2];
         readonly double[] liveSideTime = new double[2];
 
-        const int VoiceCount = 12;
+        const int VoiceCount = 16;
         readonly HashSet<string> consumed = new HashSet<string>(StringComparer.Ordinal);
         readonly List<Pulse> pulses = new List<Pulse>(16);
         readonly List<PendingContact> pending = new List<PendingContact>(8);
@@ -71,7 +71,9 @@ namespace DollFight
         Texture2D ring, glow, slash;
         Font font, displayFont;
         GUIStyle impactText;
-        AudioClip[] clips, sampledClips;
+        AudioClip[] clips, sampledClips, critClips, wallSplatClips;
+        AudioClip[][] arcadePools;
+        readonly int[] poolCursor = new int[10];
         AudioSource[] voices;
         double[] voiceUntil;
         int nextVoice;
@@ -492,16 +494,39 @@ namespace DollFight
                 contact.damage <= 0 && contact.action != "wall_splat";
             if (soundEnabled && volume > 0 && clips != null && voices != null && !silentContact && contact.action != "ultimate")
             {
-                float pitch = 0.96f + StableSeed(contact.id + "audio") / (Mathf.PI * 2) * 0.08f;
+                float seedUnit = StableSeed(contact.id + "audio") / (Mathf.PI * 2);
+                float pitch = 0.94f + seedUnit * 0.13f;
                 float pan = targetCamera == null ? 0 : Mathf.Clamp((targetCamera.WorldToViewportPoint(
                     HumanoidReplay.StageToUnity(contact.position)).x - 0.5f) * 1.2f, -0.6f, 0.6f);
                 bool meleeCue = contact.meleeImpact != MeleeImpactSound.None;
                 if (meleeCue) sound = contact.meleeImpact == MeleeImpactSound.Kick ? 1 : 0;
+                int poolIndex = kind == ImpactKind.Clash ? 7 : sound;
+                if (kind == ImpactKind.Hit)
+                    pitch += Mathf.Min(Mathf.Max(0, contact.comboCount - 1) * 0.018f, 0.09f);
+                else if (kind == ImpactKind.Parry || kind == ImpactKind.GuardBreak || kind == ImpactKind.Clash)
+                    pitch = 0.97f + seedUnit * 0.07f;
                 // Live punch and kick samples require a confirmed, damaging body contact.
                 // Recorded contacts already contain their resolved hit and damage.
-                bool sampledHit = kind != ImpactKind.Hit || (live ? meleeCue : contact.damage > 0);
-                AudioClip sample = sampledHit && sampledClips != null && sound < sampledClips.Length ? sampledClips[sound] : null;
-                if (sample != null)
+                bool wallSplat = contact.action == "wall_splat";
+                bool sampledHit = wallSplat || kind != ImpactKind.Hit || (live ? meleeCue : contact.damage > 0);
+                AudioClip arcade = wallSplat ? PickArrayClip(wallSplatClips, 9, contact.id) :
+                    (sampledHit ? PickArcadeClip(poolIndex, contact.id) : null);
+                AudioClip sample = arcade ?? (sampledHit && sampledClips != null && sound < sampledClips.Length ? sampledClips[sound] : null);
+                if (arcade != null)
+                {
+                    PlayVoice(arcade, pitch, gain, pan, now);
+                    if (kind == ImpactKind.Hit && (contact.critical || contact.heavyPunish))
+                    {
+                        var flash = PickArrayClip(critClips, 8, contact.id);
+                        if (flash != null) PlayVoice(flash, 0.98f + seedUnit * 0.06f, Mathf.Min(1f, gain * 0.78f), pan, now);
+                    }
+                    if (wallSplat)
+                    {
+                        var heavyHit = PickArcadeClip(1, contact.id + "wall");
+                        if (heavyHit != null) PlayVoice(heavyHit, 0.90f + seedUnit * 0.06f, Mathf.Min(1f, gain * 0.65f), pan, now);
+                    }
+                }
+                else if (sample != null)
                 {
                     PlayVoice(sample, pitch, gain, pan, now);
                     PlayVoice(clips[sound], pitch, kind == ImpactKind.Block || kind == ImpactKind.Parry ? .14f : .30f, pan, now);
@@ -518,6 +543,31 @@ namespace DollFight
             voice.pitch = pitch;
             voice.panStereo = pan;
             voice.Play();
+        }
+
+        static AudioClip[] LoadPool(string prefix, int count)
+        {
+            var loaded = new List<AudioClip>(count);
+            for (int i = 1; i <= count; i++)
+            {
+                var clip = Resources.Load<AudioClip>($"DollFight/Audio/{prefix}-0{i}");
+                if (clip != null) loaded.Add(clip);
+            }
+            return loaded.Count > 0 ? loaded.ToArray() : null;
+        }
+
+        AudioClip PickArcadeClip(int poolIndex, string id) =>
+            arcadePools != null && poolIndex >= 0 && poolIndex < arcadePools.Length
+                ? PickArrayClip(arcadePools[poolIndex], poolIndex, id) : null;
+
+        AudioClip PickArrayClip(AudioClip[] pool, int cursorSlot, string id)
+        {
+            if (pool == null || pool.Length == 0) return null;
+            if (pool.Length == 1) return pool[0];
+            int step = 1 + Mathf.FloorToInt(StableSeed(id + "pool") / (Mathf.PI * 2) * (pool.Length - 1));
+            int next = (poolCursor[cursorSlot] + step) % pool.Length;
+            poolCursor[cursorSlot] = next;
+            return pool[next];
         }
 
         int ReserveVoice(AudioClip clip, float pitch, double now)
@@ -707,6 +757,19 @@ namespace DollFight
                 Resources.Load<AudioClip>("DollFight/Audio/impactBell_heavy_004"),
                 Resources.Load<AudioClip>("DollFight/Audio/impactGlass_heavy_000")
             };
+            arcadePools = new[] {
+                LoadPool("sfx-hit-light", 4),
+                LoadPool("sfx-hit-heavy", 4),
+                LoadPool("sfx-block", 4),
+                LoadPool("sfx-parry", 4),
+                LoadPool("sfx-guard-break", 3),
+                LoadPool("sfx-glancing", 3),
+                LoadPool("sfx-dodge", 3),
+                LoadPool("sfx-clash", 3)
+            };
+            critClips = LoadPool("sfx-crit-flash", 2);
+            wallSplatClips = LoadPool("sfx-wall-splat", 2);
+            Array.Clear(poolCursor, 0, poolCursor.Length);
             voices = new AudioSource[VoiceCount];
             voiceUntil = new double[VoiceCount];
             for (int i = 0; i < voices.Length; i++)
