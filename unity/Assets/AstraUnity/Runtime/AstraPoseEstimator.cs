@@ -12,8 +12,10 @@ namespace AstraUnity
         const float SoftBoneTolerance = .05f, AnatomyOutlierRatio = .22f;
         const float MaxDerivativeSpeed = 7f;
         const float Fc0Lateral = 2.6f, Fc0Depth = 1.10f, BetaLateral = 4.5f, BetaDepth = 3.5f, DerivCutoffHz = 9f;
-        const int Count = 19;
+        const int Count = 19, RootJoint = (int)JointType.BaseSpine;
         const float MaxFlex = 145f * Mathf.Deg2Rad;
+        const float MlpHorizon1 = 2f / 30f, MlpHorizon2 = 3f / 30f, MlpHorizonStep = 1f / 30f;
+        const double MaxManifoldWindowSpan = 1.2;
 
         // Indexed by protocol joint type. Iterate from the pelvis out when observing or projecting.
         static readonly int[] Parent = { 18, 8, 1, 2, 16, 1, 5, 17, 9, -1, 9, 10, 11, 9, 13, 14, 3, 6, 1 };
@@ -26,10 +28,29 @@ namespace AstraUnity
         readonly float[] lengths = new float[Count];
         readonly Vector3[] directions = new Vector3[Count], bendNormals = new Vector3[4], upperAxes = new Vector3[4];
         readonly SkeletonBody combat = NewBody(), display = NewBody();
+        PoseResidualMlp manifoldPredictor;
+        readonly SkeletonBody[] mlpRing = new SkeletonBody[PoseResidualMlp.Frames];
+        readonly double[] mlpRingTimes = new double[PoseResidualMlp.Frames];
+        readonly SkeletonBody[] mlpWindow = new SkeletonBody[PoseResidualMlp.Frames];
+        readonly double[] mlpWindowTimes = new double[PoseResidualMlp.Frames];
+        readonly Vector3[] mlpFutureMm = new Vector3[PoseResidualMlp.Horizons * PoseResidualMlp.Joints];
+        readonly Vector3[] mlpAnchorMm = new Vector3[PoseResidualMlp.Joints];
+        readonly Vector3[] mlpAnchorRel = new Vector3[Count];
+        readonly Vector3[] mlpHorizon1Rel = new Vector3[Count];
+        readonly Vector3[] mlpHorizon2Rel = new Vector3[Count];
+        readonly bool[] mlpJointAvailable = new bool[Count];
+        readonly bool[] usedManifold = new bool[Count];
+        int mlpRingHead, mlpRingCount;
+        bool mlpForecastValid;
+        double mlpAnchorTime;
         double packetTime, lastBodyTime;
         float sampleInterval;
         bool hasInterval;
         int id, bodyStatus;
+
+        public bool HasManifoldPredictor => manifoldPredictor != null;
+        public bool HasManifoldForecast => mlpForecastValid;
+        public int ManifoldHistoryCount => mlpRingCount;
 
         // Positions and velocities are stored in sensor metres inside the filter.
         sealed class Track
@@ -46,7 +67,20 @@ namespace AstraUnity
         public bool IsRecovering(JointType type) =>
             (uint)type < Count && tracks[(int)type].ready && packetTime - tracks[(int)type].recovered < Recovery;
 
-        public AstraPoseEstimator() { Reset(); }
+        public AstraPoseEstimator(PoseResidualMlp manifoldPredictor = null)
+        {
+            this.manifoldPredictor = manifoldPredictor;
+            for (int t = 0; t < mlpRing.Length; t++) mlpRing[t] = NewBody();
+            Reset();
+        }
+
+        public void SetManifoldPredictor(PoseResidualMlp predictor)
+        {
+            manifoldPredictor = predictor;
+            if (predictor == null) mlpForecastValid = false;
+            else if (mlpRingCount == PoseResidualMlp.Frames && !IsWholeBodyExpired(packetTime))
+                UpdateManifoldForecast(packetTime);
+        }
 
         public void Reset()
         {
@@ -55,6 +89,11 @@ namespace AstraUnity
             Array.Clear(directions, 0, Count);
             Array.Clear(bendNormals, 0, bendNormals.Length);
             Array.Clear(upperAxes, 0, upperAxes.Length);
+            Array.Clear(mlpJointAvailable, 0, Count);
+            Array.Clear(usedManifold, 0, Count);
+            mlpRingHead = mlpRingCount = 0;
+            mlpForecastValid = false;
+            mlpAnchorTime = double.NegativeInfinity;
             packetTime = lastBodyTime = double.NegativeInfinity;
             sampleInterval = 1f / 30f;
             hasInterval = false;
@@ -77,7 +116,14 @@ namespace AstraUnity
             if (body != null && !body.IsTracked) body = null;
             if (body != null && id != 0 && body.id != id) Reset();
             if (sampleSeconds <= packetTime) return;
-            float interval = (float)(sampleSeconds - packetTime);
+            double prevPacketTime = packetTime;
+            float interval = (float)(sampleSeconds - prevPacketTime);
+            if (mlpRingCount > 0 && sampleSeconds - prevPacketTime > Horizon)
+            {
+                mlpRingHead = mlpRingCount = 0;
+                mlpForecastValid = false;
+                mlpAnchorTime = double.NegativeInfinity;
+            }
             if (interval >= .005f && interval <= .14f)
             {
                 // Cameras captured at 14 Hz routinely have 70 ms between healthy samples.
@@ -112,6 +158,7 @@ namespace AstraUnity
                 s.reliableRun = 0;
             }
             if (body != null) LearnAnatomy();
+            RecordManifoldSample(sampleSeconds);
         }
 
         static void Initialise(Track s, Track parent, Vector3 z)
@@ -173,6 +220,9 @@ namespace AstraUnity
                 }
                 float localLead = recovering || ray != null ? DecayedHorizon(dt) : dt;
                 Vector3 predicted = s.p + parentCarry + s.motionWeight * localLead * s.localV;
+                Vector3 manifoldPrior = Vector3.zero;
+                bool hasManifoldRecovery = s.missing && TryEvaluateManifoldPrior(jointIndex, now, out manifoldPrior);
+                if (hasManifoldRecovery) predicted = manifoldPrior;
 
                 if (ray != null)
                 {
@@ -190,7 +240,8 @@ namespace AstraUnity
                 }
 
                 Vector3 residual = z - predicted;
-                float gate = tracked ? (recovering ? Mathf.Min(.55f, .25f + 1.2f * dt) : .25f) : .14f;
+                float normalGate = Mathf.Clamp(5.5f * dt, .25f, .42f);
+                float gate = tracked ? (recovering ? Mathf.Min(.55f, .25f + 1.2f * dt) : normalGate) : .14f;
                 if (residual.sqrMagnitude > gate * gate)
                 {
                     // A genuine abrupt displacement can be confirmed by the next tracked
@@ -202,7 +253,7 @@ namespace AstraUnity
                     s.hasCandidate = tracked;
                     if (!confirmed) return false;
                     // Reacquire at the confirmed location without interpreting the jump as speed.
-                    Vector3 prior = PredictHierarchy(jointIndex, dt) + RecoveryOffset(s, now);
+                    Vector3 prior = (hasManifoldRecovery ? manifoldPrior : PredictHierarchy(jointIndex, dt)) + RecoveryOffset(s, now);
                     Initialise(s, parent, z);
                     s.recoveryOffset = prior - z;
                     s.recovered = now;
@@ -210,7 +261,7 @@ namespace AstraUnity
                     return true;
                 }
 
-                Vector3 before = PredictHierarchy(jointIndex, dt) + RecoveryOffset(s, now);
+                Vector3 before = (hasManifoldRecovery ? manifoldPrior : PredictHierarchy(jointIndex, dt)) + RecoveryOffset(s, now);
                 float safeDt = Mathf.Max(dt, .008f);
                 Vector3 stepNow = z - s.measurement;
                 // 7 m/s hard limit on derivative channel prevents fly points from blowing open cutoff frequencies.
@@ -447,16 +498,178 @@ namespace AstraUnity
             return (1f - t * t * (3f - 2f * t)) * s.recoveryOffset;
         }
 
-        int Estimate(int index, double now, bool displayLead, out Vector3 position)
+        static bool IsFinite(Vector3 v) => float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
+
+        void RecordManifoldSample(double sampleSeconds)
         {
+            var slot = mlpRing[mlpRingHead];
+            slot.id = id;
+            slot.status = bodyStatus;
+            for (int i = 0; i < Count; i++)
+            {
+                Track s = tracks[i];
+                var dst = slot.joints[i];
+                if (!s.missing && s.status == 2 && !s.depthContradicted && IsFinite(s.measurement))
+                {
+                    dst.status = 2;
+                    dst.position = s.measurement * 1000f;
+                }
+                else
+                {
+                    dst.status = 0;
+                    dst.position = Vector3.zero;
+                }
+            }
+            mlpRingTimes[mlpRingHead] = sampleSeconds;
+            mlpRingHead = (mlpRingHead + 1) % PoseResidualMlp.Frames;
+            if (mlpRingCount < PoseResidualMlp.Frames) mlpRingCount++;
+            UpdateManifoldForecast(sampleSeconds);
+        }
+
+        void UpdateManifoldForecast(double sampleSeconds)
+        {
+            mlpForecastValid = false;
+            if (manifoldPredictor == null || mlpRingCount < PoseResidualMlp.Frames || IsWholeBodyExpired(sampleSeconds))
+                return;
+            int start = mlpRingHead;
+            bool anyRoot = false;
+            for (int t = 0; t < PoseResidualMlp.Frames; t++)
+            {
+                int idx = (start + t) % PoseResidualMlp.Frames;
+                mlpWindow[t] = mlpRing[idx];
+                mlpWindowTimes[t] = mlpRingTimes[idx];
+                if (mlpWindow[t].joints[RootJoint].status == 2) anyRoot = true;
+            }
+            double span = mlpWindowTimes[PoseResidualMlp.Frames - 1] - mlpWindowTimes[0];
+            if (!anyRoot || span <= 1e-4 || span > MaxManifoldWindowSpan) return;
+
+            manifoldPredictor.Predict(mlpWindow, mlpWindowTimes, mlpFutureMm);
+            manifoldPredictor.CopyAnchorCameraMm(mlpAnchorMm);
+            for (int i = 0; i < Count; i++)
+            {
+                Vector3 anchor = mlpAnchorMm[i] * .001f;
+                Vector3 h1 = mlpFutureMm[i] * .001f;
+                Vector3 h2 = mlpFutureMm[Count + i] * .001f;
+                if (!IsFinite(anchor) || !IsFinite(h1) || !IsFinite(h2))
+                {
+                    mlpForecastValid = false;
+                    return;
+                }
+                mlpAnchorRel[i] = anchor;
+                mlpHorizon1Rel[i] = h1;
+                mlpHorizon2Rel[i] = h2;
+                mlpJointAvailable[i] = manifoldPredictor.WasJointObserved(i);
+            }
+            mlpAnchorTime = sampleSeconds;
+            mlpForecastValid = true;
+        }
+
+        Vector3 EvaluateManifoldRelative(int index, float miss, float dtAfterAnchor)
+        {
+            Vector3 p0 = mlpAnchorRel[index];
+            Vector3 p1 = mlpHorizon1Rel[index];
+            Vector3 p2 = mlpHorizon2Rel[index];
+            float totalAge = Mathf.Max(0f, miss + dtAfterAnchor);
+            float t1 = miss + MlpHorizon1;
+            float t2 = miss + MlpHorizon2;
+            if (totalAge <= 0f) return p0;
+            if (totalAge <= t1) return Vector3.Lerp(p0, p1, totalAge / t1);
+            if (totalAge <= t2) return Vector3.Lerp(p1, p2, (totalAge - t1) / MlpHorizonStep);
+            Vector3 tailVel = Vector3.ClampMagnitude((p2 - p1) / MlpHorizonStep, MaxDerivativeSpeed);
+            float drag = BiomechanicalDrag(index, true);
+            return p2 + DecayedHorizon(totalAge - t2, drag) * tailVel;
+        }
+
+        bool TryEvaluateManifoldPrior(int jointIndex, double now, out Vector3 position)
+        {
+            position = Vector3.zero;
+            if (jointIndex == RootJoint || !mlpForecastValid || !mlpJointAvailable[jointIndex]) return false;
+            Track s = tracks[jointIndex];
+            Track root = tracks[RootJoint];
+            if (!s.ready || !root.ready || s.depthContradicted) return false;
+            float rootAge = Mathf.Max(0f, (float)(now - root.seen));
+            if (rootAge > Horizon) return false;
+            Vector3 pelvisPos = !root.missing && rootAge == 0f ? root.p : PredictHierarchy(RootJoint, rootAge);
+            float miss = Mathf.Max(0f, (float)(mlpAnchorTime - s.seen));
+            float dt = Mathf.Max(0f, (float)(now - mlpAnchorTime));
+            Vector3 rel = EvaluateManifoldRelative(jointIndex, miss, dt);
+            if (!IsFinite(rel)) return false;
+            position = pelvisPos + rel;
+            return true;
+        }
+
+        int Estimate(int index, double now, bool displayLead, bool hasPelvis, Vector3 pelvisPos,
+            Vector3 pelvisFreshPos, out Vector3 position, out bool manifoldUsed)
+        {
+            manifoldUsed = false;
             Track s = tracks[index];
             float age = (float)(now - s.seen);
             double depthHorizon = s.depthContradicted ? ContradictedDepthHorizon : Horizon;
             if (!s.ready || age > Horizon || now - s.depthSeen > depthHorizon) { position = Vector3.zero; return 0; }
-            int pIdx = Parent[index];
-            bool useParent = s.missing && pIdx >= 0 && tracks[pIdx].ready && s.hasParentAtSeen;
             float fresh = Mathf.Clamp(1.5f * sampleInterval, .035f, .125f);
             bool reliable = !s.missing && age <= fresh && s.status == 2 && now - s.recovered >= Recovery;
+
+            if (index != RootJoint && hasPelvis && mlpForecastValid && mlpJointAvailable[index] && !s.depthContradicted)
+            {
+                float dtAfterPacket = Mathf.Max(0f, (float)(now - packetTime));
+                if (s.missing)
+                {
+                    float miss = Mathf.Max(0f, (float)(packetTime - s.seen));
+                    position = pelvisPos + EvaluateManifoldRelative(index, miss, dtAfterPacket) + RecoveryOffset(s, now);
+                    manifoldUsed = true;
+                    return 1;
+                }
+                if (s.status == 2 && (dtAfterPacket > 0f || (displayLead && reliable)))
+                {
+                    Vector3 pelvisBase = tracks[RootJoint].p;
+                    bool canLead = s.reliableRun >= 3 && now - s.recovered >= Recovery;
+                    if (age <= fresh)
+                    {
+                        if (displayLead)
+                        {
+                            if (canLead)
+                            {
+                                float lead = reliable
+                                    ? DisplayDelay * Mathf.Clamp01((fresh - age) / (.5f * sampleInterval)) : 0f;
+                                Vector3 advance = (pelvisPos - pelvisBase) +
+                                    s.motionWeight * (EvaluateManifoldRelative(index, 0f, age + lead) - mlpAnchorRel[index]);
+                                position = s.p + Vector3.ClampMagnitude(advance, .08f) + RecoveryOffset(s, now);
+                                manifoldUsed = true;
+                                return reliable ? 2 : 1;
+                            }
+                        }
+                        else if (dtAfterPacket > 0f)
+                        {
+                            float alpha = Mathf.Clamp01(dtAfterPacket / MlpHorizon1);
+                            Vector3 carried = s.p + (pelvisPos - pelvisBase);
+                            Vector3 manifoldTarget = pelvisPos + EvaluateManifoldRelative(index, 0f, age);
+                            position = Vector3.Lerp(carried, manifoldTarget, alpha) + RecoveryOffset(s, now);
+                            manifoldUsed = true;
+                            return reliable ? 2 : 1;
+                        }
+                    }
+                    else
+                    {
+                        Vector3 posAtFresh = s.p;
+                        if (canLead)
+                        {
+                            Vector3 freshDelta = EvaluateManifoldRelative(index, 0f, fresh) - mlpAnchorRel[index];
+                            posAtFresh = s.p + Vector3.ClampMagnitude(
+                                (pelvisFreshPos - pelvisBase) + s.motionWeight * freshDelta, .08f);
+                        }
+                        float blendWindow = Mathf.Max(.015f, MlpHorizon1 - fresh);
+                        float alpha = Mathf.Clamp01((age - fresh) / blendWindow);
+                        Vector3 carried = posAtFresh + (pelvisPos - pelvisFreshPos);
+                        Vector3 manifoldTarget = pelvisPos + EvaluateManifoldRelative(index, 0f, age);
+                        position = Vector3.Lerp(carried, manifoldTarget, alpha) + RecoveryOffset(s, now);
+                        manifoldUsed = true;
+                        return 1;
+                    }
+                }
+            }
+
+            int pIdx = Parent[index];
+            bool useParent = s.missing && pIdx >= 0 && tracks[pIdx].ready && s.hasParentAtSeen;
             position = ExtrapolateLocal(index, useParent, age);
             if (!s.missing && s.reliableRun >= 3 && now - s.recovered >= Recovery && s.motionWeight > 0f)
             {
@@ -484,22 +697,45 @@ namespace AstraUnity
             SkeletonBody result = displayLead ? display : combat;
             result.id = id;
             result.status = bodyStatus;
-            bool hasPosition = false;
+
+            var rootDst = result.joints[RootJoint];
+            rootDst.status = Estimate(RootJoint, now, displayLead, false, Vector3.zero, Vector3.zero,
+                out rootDst.position, out usedManifold[RootJoint]);
+            rootDst.orientation = rootDst.status == 2 ? tracks[RootJoint].orientation : null;
+            bool hasPelvis = rootDst.status != 0;
+            Vector3 pelvisPos = rootDst.position;
+            Vector3 pelvisFreshPos = pelvisPos;
+            if (hasPelvis && mlpForecastValid && !tracks[RootJoint].missing)
+            {
+                float fresh = Mathf.Clamp(1.5f * sampleInterval, .035f, .125f);
+                if ((float)(now - tracks[RootJoint].seen) > fresh)
+                    Estimate(RootJoint, tracks[RootJoint].seen + fresh, false, false, Vector3.zero, Vector3.zero,
+                        out pelvisFreshPos, out _);
+            }
+
+            bool hasPosition = hasPelvis;
             for (int i = 0; i < Count; i++)
             {
+                if (i == RootJoint) continue;
                 var dst = result.joints[i];
-                dst.status = Estimate(i, now, displayLead, out dst.position);
+                dst.status = Estimate(i, now, displayLead, hasPelvis, pelvisPos, pelvisFreshPos,
+                    out dst.position, out usedManifold[i]);
                 dst.orientation = dst.status == 2 ? tracks[i].orientation : null;
                 hasPosition |= dst.status != 0;
             }
             if (!hasPosition) return null;
-            // Apply hierarchical parent translation from pelvis outward: occluded joints
-            // follow their parent's translation while decaying their last relative bone vector.
+            // Apply hierarchical parent translation from pelvis outward for biomechanical
+            // fallback joints; manifold forecasts already carry parent and pelvis motion.
             ApplyParentTranslation(result.joints);
-            foreach (int i in Trunk) ProjectBone(result.joints, i);
-            for (int armOrLeg = 0; armOrLeg < Middle.Length; armOrLeg++) ProjectLimb(result.joints, armOrLeg);
-            ProjectBone(result.joints, (int)JointType.LeftHand);
-            ProjectBone(result.joints, (int)JointType.RightHand);
+            bool withinManifoldHorizon = mlpForecastValid && now - packetTime <= MlpHorizon2 + 1e-4;
+            foreach (int i in Trunk)
+                if (!(withinManifoldHorizon && usedManifold[i])) ProjectBone(result.joints, i);
+            for (int armOrLeg = 0; armOrLeg < Middle.Length; armOrLeg++)
+                ProjectLimb(result.joints, armOrLeg, withinManifoldHorizon);
+            if (!(withinManifoldHorizon && usedManifold[(int)JointType.LeftHand]))
+                ProjectBone(result.joints, (int)JointType.LeftHand);
+            if (!(withinManifoldHorizon && usedManifold[(int)JointType.RightHand]))
+                ProjectBone(result.joints, (int)JointType.RightHand);
             foreach (var joint in result.joints) joint.position *= 1000f;
             return result;
         }
@@ -508,6 +744,7 @@ namespace AstraUnity
         {
             foreach (int i in HierarchyOrder)
             {
+                if (usedManifold[i]) continue;
                 Track child = tracks[i];
                 int p = Parent[i];
                 if (!child.missing || joints[i].status == 0 || p < 0 || joints[p].status == 0 || !tracks[p].ready || !child.hasParentAtSeen)
@@ -523,9 +760,24 @@ namespace AstraUnity
             double now = packetTime + Math.Max(0, secondsAfterPacket);
             int idx = (int)type;
             if ((uint)idx >= Count || IsWholeBodyExpired(now)) return false;
-            if (Estimate(idx, now, false, out var point) == 0) return false;
+            bool hasPelvis = false;
+            Vector3 pelvisPos = Vector3.zero, pelvisFreshPos = Vector3.zero;
+            if (idx != RootJoint && Estimate(RootJoint, now, false, false, Vector3.zero, Vector3.zero, out pelvisPos, out _) != 0)
+            {
+                hasPelvis = true;
+                pelvisFreshPos = pelvisPos;
+                if (mlpForecastValid && !tracks[RootJoint].missing)
+                {
+                    float fresh = Mathf.Clamp(1.5f * sampleInterval, .035f, .125f);
+                    if ((float)(now - tracks[RootJoint].seen) > fresh)
+                        Estimate(RootJoint, tracks[RootJoint].seen + fresh, false, false, Vector3.zero, Vector3.zero,
+                            out pelvisFreshPos, out _);
+                }
+            }
+            if (Estimate(idx, now, false, hasPelvis, pelvisPos, pelvisFreshPos, out var point, out bool usedMlp) == 0)
+                return false;
             int pIdx = Parent[idx];
-            if (tracks[idx].missing && pIdx >= 0 && tracks[pIdx].ready && tracks[idx].hasParentAtSeen)
+            if (!usedMlp && tracks[idx].missing && pIdx >= 0 && tracks[pIdx].ready && tracks[idx].hasParentAtSeen)
             {
                 float parentAge = Mathf.Max(0f, (float)(now - tracks[pIdx].seen));
                 if (parentAge <= Horizon)
@@ -612,7 +864,7 @@ namespace AstraUnity
             child.position = parent.position + lengths[i] * (delta.sqrMagnitude > 1e-8f ? delta.normalized : directions[i]);
         }
 
-        void ProjectLimb(SkeletonJoint[] joints, int index)
+        void ProjectLimb(SkeletonJoint[] joints, int index, bool withinManifoldHorizon)
         {
             int m = Middle[index], e = Tip[index];
             var start = joints[Parent[m]];
@@ -620,8 +872,29 @@ namespace AstraUnity
             var end = joints[e];
             if (mid.status == 2 && end.status == 2)
             {
-                ProjectBone(joints, m);
-                ProjectBone(joints, e);
+                if (!(withinManifoldHorizon && usedManifold[m])) ProjectBone(joints, m);
+                if (!(withinManifoldHorizon && usedManifold[e])) ProjectBone(joints, e);
+                return;
+            }
+            if (usedManifold[m] && usedManifold[e] && start.status != 0 && mid.status != 0 && end.status != 0 &&
+                lengths[m] > 0f && lengths[e] > 0f)
+            {
+                if (!withinManifoldHorizon)
+                {
+                    ProjectBone(joints, m);
+                    ProjectBone(joints, e);
+                }
+                Vector3 u = (mid.position - start.position).normalized;
+                Vector3 l = (end.position - mid.position).normalized;
+                if (u.sqrMagnitude > .5f && l.sqrMagnitude > .5f && Vector3.Angle(u, l) * Mathf.Deg2Rad > MaxFlex)
+                {
+                    float lowerLen = Vector3.Distance(end.position, mid.position);
+                    if (lowerLen < 1e-4f) lowerLen = lengths[e];
+                    Vector3 bend = Vector3.ProjectOnPlane(l, u);
+                    Vector3 dir = bend.sqrMagnitude > 1e-6f ? bend.normalized
+                        : Perpendicular(u, Vector3.Cross(bendNormals[index], u));
+                    end.position = mid.position + lowerLen * (Mathf.Cos(MaxFlex) * u + Mathf.Sin(MaxFlex) * dir);
+                }
                 return;
             }
             float a = lengths[m], b = lengths[e];

@@ -11,16 +11,19 @@ using UnityEngine;
 internal sealed class ScoreKalman
 {
     static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
-    readonly AstraPoseEstimator filter = new AstraPoseEstimator();
+    readonly AstraPoseEstimator filter;
     readonly PoseResidualMlp model;
+    readonly bool integrated;
     readonly SkeletonBody[] history = new SkeletonBody[8];
     readonly double[] times = new double[8];
     readonly Vector3[] future = new Vector3[38];
     bool benchmark;
 
-    ScoreKalman(string modelPath, bool benchmark)
+    ScoreKalman(string modelPath, bool benchmark, bool integrated)
     {
+        this.integrated = integrated;
         if (modelPath != null) model = new PoseResidualMlp(modelPath);
+        filter = new AstraPoseEstimator(integrated ? model : null);
         this.benchmark = benchmark;
         for (int t = 0; t < history.Length; t++)
         {
@@ -32,9 +35,27 @@ internal sealed class ScoreKalman
 
     static int Main(string[] args)
     {
-        if (args.Length < 2 || args.Length > 4 || (args.Length == 4 && args[3] != "--benchmark"))
+        if (args.Length < 2 || args.Length > 5)
         {
-            Console.Error.WriteLine("Usage: ScoreKalman INPUT.csv OUTPUT.csv [MODEL.bin [--benchmark]]");
+            Console.Error.WriteLine("Usage: ScoreKalman INPUT.csv OUTPUT.csv [MODEL.bin [--benchmark] [--integrated]]");
+            return 2;
+        }
+        string modelPath = null;
+        bool benchmark = false, integrated = false;
+        for (int i = 2; i < args.Length; i++)
+        {
+            if (args[i] == "--benchmark") benchmark = true;
+            else if (args[i] == "--integrated") integrated = true;
+            else if (modelPath == null) modelPath = args[i];
+            else
+            {
+                Console.Error.WriteLine("Unexpected argument: " + args[i]);
+                return 2;
+            }
+        }
+        if ((benchmark || integrated) && modelPath == null)
+        {
+            Console.Error.WriteLine("--benchmark and --integrated require MODEL.bin.");
             return 2;
         }
         string output = Path.GetFullPath(args[1]);
@@ -42,7 +63,7 @@ internal sealed class ScoreKalman
         string temporary = output + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            var scorer = new ScoreKalman(args.Length > 2 ? args[2] : null, args.Length == 4);
+            var scorer = new ScoreKalman(modelPath, benchmark, integrated);
             using (var writer = new StreamWriter(temporary)) scorer.Score(File.ReadLines(args[0]), writer);
             File.Move(temporary, output, true);
             return 0;
@@ -87,7 +108,7 @@ internal sealed class ScoreKalman
                 joint.position = new Vector3(float.Parse(values[column + 1], Invariant),
                     float.Parse(values[column + 2], Invariant), float.Parse(values[column + 3], Invariant));
             }
-            if (model == null) filter.Observe(body, time);
+            if (model == null || integrated) filter.Observe(body, time);
             samples++;
         }
         if (samples != 0) WriteWindow(writer, window, samples);
@@ -96,7 +117,8 @@ internal sealed class ScoreKalman
     void WriteWindow(StreamWriter writer, int window, int samples)
     {
         if (samples != 8) throw new InvalidDataException($"Window {window} has {samples} samples; expected 8.");
-        if (model != null)
+        bool standaloneMlp = model != null && !integrated;
+        if (standaloneMlp)
         {
             if (benchmark)
             {
@@ -113,15 +135,15 @@ internal sealed class ScoreKalman
         }
         for (int horizon = 2; horizon <= 3; horizon++)
         {
-            var prediction = model == null ? filter.Sample(horizon / 30.0, false) : null;
+            var prediction = !standaloneMlp ? filter.Sample(horizon / 30.0, false) : null;
             writer.Write(window.ToString(Invariant));
             writer.Write(',');
             writer.Write(horizon.ToString(Invariant));
             for (int i = 0; i < 19; i++)
             {
                 var joint = prediction?.joints[i];
-                if (model == null && (joint == null || joint.status == 0)) { writer.Write(",NaN,NaN,NaN"); continue; }
-                Vector3 point = model == null ? joint.position : future[(horizon - 2) * 19 + i];
+                if (!standaloneMlp && (joint == null || joint.status == 0)) { writer.Write(",NaN,NaN,NaN"); continue; }
+                Vector3 point = !standaloneMlp ? joint.position : future[(horizon - 2) * 19 + i];
                 writer.Write(',');
                 writer.Write(point.x.ToString("R", Invariant));
                 writer.Write(',');

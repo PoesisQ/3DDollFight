@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory, Position=1)] [string] $OutputCsv,
     [string] $UnityCoreModule = $env:UNITY_CORE_MODULE,
     [string] $Model,
-    [switch] $Benchmark
+    [switch] $Benchmark,
+    [switch] $Integrated
 )
 $ErrorActionPreference = 'Stop'
 if (-not $UnityCoreModule) {
@@ -21,6 +22,10 @@ if ($Model) { $scoreArguments += (Resolve-Path -LiteralPath $Model).Path }
 if ($Benchmark) {
     if (-not $Model) { throw '-Benchmark requires -Model.' }
     $scoreArguments += '--benchmark'
+}
+if ($Integrated) {
+    if (-not $Model) { throw '-Integrated requires -Model.' }
+    $scoreArguments += '--integrated'
 }
 dotnet run --project $project --configuration Release "-p:UnityCoreModule=$modulePath" -- @scoreArguments
 exit $LASTEXITCODE

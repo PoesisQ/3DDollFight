@@ -1,8 +1,8 @@
 # Astra 短时三维姿态预测
 
-Unity 在每个身体包到达时更新一次 19 关节分层流形滤波器。手势识别使用包时刻姿态，角色显示可在两个采样包之间继续前瞻采样（上限 80 mm）。实时估计器采用**分层父关节跟随 + 各向异性深度自适应速度滤波 + 满臂展生物力学软墙制动 + 父相对 $S^2$ 球面测地线外推**，在关节短时遮挡期保持至多 380 ms 连续运动学追踪并做生理骨长与肘膝弯曲平面约束。
+Unity 在每个身体包到达时更新一次 19 关节分层流形滤波器（现已正式集成 `DCT-Manifold-siMLPe` 神经网络预测器与生物力学 $S^2$ 回退链路）。`AstraSkeletonReceiver` 启动时自动加载打包于 `Resources/DollFight/PosePrediction/pose-mlp.bytes` 的 4.1 KB 权重，8 帧预热后在 `Observe` 中以零 GC 分配运行前向推理；手势识别使用包时刻滤波姿态，遮挡期与帧间前瞻采样（上限 80 mm）连续融合 `DCT-Manifold-siMLPe` 预测并保持生理骨长与肘膝弯曲平面约束；权重缺失或关闭开关时自动无痛回退至纯生物力学 $S^2$ 估计器。
 
-配对的 UVC、深度和身体流可额外提供肘、膝和踝的 RGB 射线，以及手腕掌根实测深度（首次接管要求与预测腕相距小于 180 mm）。重定向层配合有角速度门限的四元数 One-Euro 滤波与躯干侧身退化保护。[实时估计器](../../unity/Assets/AstraUnity/Runtime/AstraPoseEstimator.cs) · [重定向](../../unity/Assets/AstraUnity/Runtime/AstraBodyRetarget.cs)
+配对的 UVC、深度和身体流可额外提供肘、膝和踝的 RGB 射线，以及手腕掌根实测深度（首次接管要求与预测腕相距小于 180 mm）。重定向层配合有角速度门限的四元数 One-Euro 滤波与躯干侧身退化保护。[实时估计器](../../unity/Assets/AstraUnity/Runtime/AstraPoseEstimator.cs) · [流形预测器](../../unity/Assets/AstraUnity/Runtime/PoseResidualMlp.cs) · [接收器](../../unity/Assets/AstraUnity/Runtime/AstraSkeletonReceiver.cs) · [重定向](../../unity/Assets/AstraUnity/Runtime/AstraBodyRetarget.cs)
 
 ## 方法体系与核心改进
 
@@ -65,13 +65,26 @@ P1（219 窗口，远距高噪区）与 P2（442 窗口，黄金对战区）共 
 
 新版估计器将共同可评分长遮挡目标从旧版的 `12/42`、`0/30` 扩展至全部窗口内有先验目标 `26/42`、`14/30`；对超过 8 帧历史窗（>233 ms 完全无先验）的盲区关节，`DCT-Manifold-siMLPe` 借助矢状面对称与长遮挡门控衰减将 `legacy_mlp` 的 `391.75 mm` 爆炸误差压低了 **142.46 mm（-36.4%）**，且将全 400 关节误差从 `61.69 / 66.86 mm` 减半至 **`31.11 / 33.29 mm`**。
 
+## Unity 正式运行时集成与实测对比
+
+`PoseResidualMlp` 已移入 `unity/Assets/AstraUnity/Runtime/PoseResidualMlp.cs`（`ScoreKalman.csproj` 直接复用该单一源码），权重同步打包至 `unity/Assets/Resources/DollFight/PosePrediction/pose-mlp.bytes`。集成后的 Unity 正式估计器 `AstraPoseEstimator(DCT-Manifold-siMLPe)` 在全量 4,855 个真实与合成窗口上的实测误差对比（单位：mm）：
+
+| 数据集与评分范围 | 预测时长 | 纯生物力学 $S^2$ 估计器 | 集成 `AstraPoseEstimator + DCT-Manifold-siMLPe` | 离线纯 `DCT-Manifold-siMLPe` |
+| --- | ---: | ---: | ---: | ---: |
+| P1+P2 全身 (`body`, 661 窗) | 66.7 / 100 ms | 23.07 / 27.79 | **19.02 / 22.81** | 18.81 / 22.70 |
+| P1+P2 被遮挡肢体 (`masked_limb`) | 66.7 / 100 ms | 43.57 / 49.44 | **37.45 / 43.22** | 37.11 / 42.92 |
+| P1+P2 高速遮挡关节 ($\ge 1.35\text{ m/s}$) | 66.7 / 100 ms | 139.56 / 161.38 | **126.63 / 144.94** | 121.92 / 140.25 |
+| 85s 双摄全身 (`body`, 4,169 窗) | 66.7 / 100 ms | 28.11 / 35.55 | **25.65 / 33.48** | 25.29 / 33.19 |
+| 85s 双摄遮挡肢体 (`masked_limb`) | 66.7 / 100 ms | 53.41 / 64.79 | **50.00 / 61.93** | 49.35 / 61.45 |
+| `occlusion` 合成长遮挡全身 (25 窗) | 66.7 / 100 ms | 16.01 / 17.88 | **14.28 / 16.63** | 14.28 / 16.63 |
+
 ## 模型规格与复现命令
 
-`DCT-Manifold-siMLPe` 利用跨关节/跨坐标轴等变参数共享，仅含 **1,056 个 `float32` 参数**（权重文件仅 **4,224 字节 / 4.1 KB**，比旧版 11,810 参数模型缩小 **91%**）。C# 与 Python NumPy 在 661 个实测窗口和 2 个极端缺省边界用例上的最大逐坐标偏差仅为 **`0.000030 mm`（30 纳米）**；本机 `.NET 8` Release 预热后零 GC 分配单窗完整特征提取 + 双时点流形推理耗时约 **`0.60 ms`**（占 30 Hz 帧预算不足 1.8%）。[权重](pose-mlp.bin) · [C# 前向实现](../../tools/pose_prediction/PoseResidualMlp.cs)
+`DCT-Manifold-siMLPe` 利用跨关节/跨坐标轴等变参数共享，仅含 **1,056 个 `float32` 参数**（权重文件仅 **4,224 字节 / 4.1 KB**，比旧版 11,810 参数模型缩小 **91%**）。C# 与 Python NumPy 在 661 个实测窗口和 2 个极端缺省边界用例上的最大逐坐标偏差仅为 **`0.000030 mm`（30 纳米）**；本机 `.NET 8` Release 预热后零 GC 分配单窗完整特征提取 + 双时点流形推理耗时约 **`0.62 ms`**（占 30 Hz 帧预算不足 1.9%）。[离线权重](pose-mlp.bin) · [Unity 打包权重](../../unity/Assets/Resources/DollFight/PosePrediction/pose-mlp.bytes) · [Unity 运行时 C# 实现](../../unity/Assets/AstraUnity/Runtime/PoseResidualMlp.cs)
 
 ```powershell
 .\.venv\Scripts\python.exe tools/pose_prediction/evaluate.py
 .\.venv\Scripts\python.exe tools/pose_prediction/verify_mlp.py --model outputs/pose-prediction/pose-mlp.bin
 ```
 
-评分程序直接编译 Unity 运行时使用的 `AstraPoseEstimator` 与 `PoseResidualMlp` 类。[评测脚本](../../tools/pose_prediction/evaluate.py) · [一致性校验脚本](../../tools/pose_prediction/verify_mlp.py)
+评分程序直接编译 Unity 运行时使用的 `AstraPoseEstimator` 与 `PoseResidualMlp` 类（支持 `-Integrated` 直接评估 Unity 正式集成链路）。[评测脚本](../../tools/pose_prediction/evaluate.py) · [一致性校验脚本](../../tools/pose_prediction/verify_mlp.py) · [Unity 运行时集成测试](../../unity/Assets/AstraUnity/Editor/AstraManifoldRuntimeIntegrationTests.cs) · [双摄实机 PlayMode 联调测试](../../unity/Assets/AstraUnity/Editor/AstraLiveCombatSelfTest.cs)

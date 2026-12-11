@@ -106,7 +106,7 @@ namespace AstraUnity.Editor
             readonly int attacker, defender;
             DollFightDemo game;
             string phase = "loading", lastImpact = "none", undergroundSummary;
-            bool feeding, tPose = true, fist, hideLegs, attacking, armsW;
+            bool feeding, tPose = true, fist, hideLegs, attacking, armsW, occludeAttackerArm;
             float armRise;
             float extension, openingGap, hitHp = float.NaN, closestTorso = float.PositiveInfinity;
             long sequence;
@@ -133,8 +133,9 @@ namespace AstraUnity.Editor
                 foreach (var rig in found) rigs[rig.playerIndex] = rig;
                 for (int i = 0; i < 2; i++)
                     Check(rigs[i] != null && rigs[i].receiver.port == 7001 + i && rigs[i].handReceiver != null &&
-                        rigs[i].handReceiver.port == 7011 + i * 10 && !rigs[i].autoStartPipeline,
-                        "Wrong receiver or external pipeline configuration for P" + (i + 1));
+                        rigs[i].handReceiver.port == 7011 + i * 10 && !rigs[i].autoStartPipeline &&
+                        rigs[i].receiver.HasManifoldPosePredictor,
+                        "Wrong receiver, manifold predictor, or external pipeline configuration for P" + (i + 1));
                 var oldDemo = game;
                 int p0Receiver = rigs[0].receiver.GetInstanceID(), p1Receiver = rigs[1].receiver.GetInstanceID();
                 game.StartMatch(Character, Character, "underground");
@@ -152,6 +153,8 @@ namespace AstraUnity.Editor
                     rigs[0].receiver.LatestFrame.session == bodies[0].session && rigs[1].receiver.LatestFrame.session == bodies[1].session);
                 tPose = false;
                 await Pump("opening countdown", 8, _ => game.CurrentFrame.roundState == "fighting");
+                Check(rigs[0].receiver.ManifoldForecastActive && rigs[1].receiver.ManifoldForecastActive,
+                    "Expected DCT-Manifold-siMLPe forecasting to activate on both receivers after live UDP warm-up.");
                 var frame = game.CurrentFrame;
                 openingGap = frame.distance;
                 Check(Mathf.Abs(openingGap - LiveArena.OpeningGap) < .03f && !frame.upperBody &&
@@ -163,6 +166,7 @@ namespace AstraUnity.Editor
                     await VerifyPalms(frame);
                     return;
                 }
+                await VerifyOccludedJabForecast();
                 fist = true;
                 await Pump("stepping into range before the defender holds position", 4, age => {
                     // Both stations start at 2.40 m. The extra closing step leaves room
@@ -215,9 +219,57 @@ namespace AstraUnity.Editor
                     rigs[attacker].handReceiver.LatestFrame?.sequence > sentBeforeCloud && game.CurrentFrame.roundState == "fighting");
                 Check(rigs[0].receiver.GetInstanceID() == p0Receiver && rigs[1].receiver.GetInstanceID() == p1Receiver &&
                     rigs[0].receiver.IsListening && rigs[1].receiver.IsListening && rigs[0].handReceiver.IsListening &&
-                    rigs[1].handReceiver.IsListening && game.CurrentFrame.round == 1,
-                    "Cloud failed to retain its live ports and start round one.");
+                    rigs[1].handReceiver.IsListening && rigs[0].receiver.HasManifoldPosePredictor &&
+                    rigs[1].receiver.HasManifoldPosePredictor && rigs[0].receiver.ManifoldForecastActive &&
+                    rigs[1].receiver.ManifoldForecastActive && game.CurrentFrame.round == 1,
+                    "Cloud failed to retain its live ports, manifold pose predictors, and start round one.");
                 phase = "Cloud ring-out match started";
+            }
+
+            async Task VerifyOccludedJabForecast()
+            {
+                // Ramp a live jab, then drop RightElbow/RightWrist/RightHand over UDP for ~0.12 s
+                // to exercise DCT-Manifold-siMLPe end-to-end inside PlayMode combat and retargeting.
+                await Pump($"P{attacker + 1} punch build-up before occlusion", 2, age => {
+                    extension = Mathf.Clamp01(age / .18f);
+                    return age >= .14f;
+                });
+                occludeAttackerArm = true;
+                bool sawPredictedWrist = false;
+                try
+                {
+                    await Pump($"P{attacker + 1} occluded jab forecast via DCT-Manifold-siMLPe", 2, age => {
+                        extension = Mathf.Clamp01(.78f + age * 1.5f);
+                        var receiver = rigs[attacker].receiver;
+                        var sample = receiver.SampleBody(true);
+                        if (sample != null && sample.joints[17].status == 1)
+                        {
+                            Check(receiver.ManifoldForecastActive, "Manifold forecast dropped during brief arm occlusion.");
+                            Check(receiver.TryPredictPosition(JointType.RightWrist, out var predictedWrist),
+                                "TryPredictPosition failed during occluded live jab.");
+                            Vector3 shoulderPos = sample.joints[5].position;
+                            float reachMm = Vector3.Distance(predictedWrist, shoulderPos);
+                            Check(float.IsFinite(predictedWrist.x) && float.IsFinite(predictedWrist.y) &&
+                                float.IsFinite(predictedWrist.z) && reachMm <= 950f,
+                                $"Predicted occluded wrist out of anatomical reach: {reachMm:F1} mm");
+                            foreach (var bone in game.Actors[attacker].Bones)
+                                if (bone != null)
+                                    Check(float.IsFinite(bone.position.x) && float.IsFinite(bone.position.y) && float.IsFinite(bone.position.z),
+                                        "Avatar bone became non-finite during occluded jab forecast.");
+                            sawPredictedWrist = true;
+                        }
+                        return age >= .12f && sawPredictedWrist;
+                    });
+                }
+                finally
+                {
+                    occludeAttackerArm = false;
+                    extension = 0f;
+                }
+                await Pump($"P{attacker + 1} arm recovery after occlusion", 2, age => {
+                    var sample = rigs[attacker].receiver.SampleBody(false);
+                    return age >= .20f && sample != null && sample.joints[17].status == 2;
+                });
             }
 
             async Task VerifyUltimate(DuelFrame frame)
@@ -272,13 +324,13 @@ namespace AstraUnity.Editor
                 game.SelectionScreen.Back();
                 Check(!game.SelectionOpen && ReferenceEquals(game.CurrentFrame, frame),
                     "Cancelling selection did not resume the same match.");
-                await Pump("ultimate deducts 35 HP", 6, _ => frame.ultimateUsed[attacker]);
+                await Pump("ultimate deducts 35 HP", 14, _ => frame.ultimateUsed[attacker]);
                 var contact = game.Feedback.LastContact;
                 Check(frame.health[defender] == hp - LiveCombat.SuperDamage && !frame.ultimateUsed[defender] &&
                     contact != null && contact.action == "ultimate" && contact.label == ultimateName &&
                     contact.attacker == attacker && contact.defender == defender && contact.damage == LiveCombat.SuperDamage,
                     "Ultimate damage or feedback was attributed to the wrong player.");
-                await Pump("ultimate restores the main camera", 6, _ => game.ActiveUltimate == null);
+                await Pump("ultimate restores the main camera", 8, _ => game.ActiveUltimate == null);
                 Check(frame.health[defender] == hp - LiveCombat.SuperDamage && frame.ultimateUsed[attacker] &&
                     camera.cullingMask == mask && camera.clearFlags == clearFlags && camera.backgroundColor == background &&
                     Vector3.Dot(camera.transform.forward, arenaDirection) > .98f && frame.roundState == "fighting",
@@ -389,7 +441,8 @@ namespace AstraUnity.Editor
                     var rig = rigs[i];
                     if (rig == null) continue;
                     portsText += $" P{i + 1}(body={rig.receiver.AcceptedFrames}, hand={rig.handReceiver?.AcceptedFrames}, " +
-                        $"tracked={rig.Tracked}, step={rig.StationStep}, arm={rig.Gestures.Phase(1, Time.unscaledTime)}, " +
+                        $"tracked={rig.Tracked}, mlp={rig.receiver.HasManifoldPosePredictor}/{rig.receiver.ManifoldForecastActive}, " +
+                        $"step={rig.StationStep}, arm={rig.Gestures.Phase(1, Time.unscaledTime)}, " +
                         $"reachZ={rig.SensorPose.joints[10].z - rig.SensorPose.joints[8].z:F3}, status={rig.status}, error={rig.receiver.LastError})";
                 }
                 return $"phase={phase} scene={SceneManager.GetActiveScene().name} elapsed={clock.Elapsed.TotalSeconds:F1} " +
@@ -440,6 +493,12 @@ namespace AstraUnity.Editor
                                 joints[17].position = Vector3.Lerp(new Vector3(150, 365, 1870), new Vector3(40, 365, 1470), extension) + depth;
                             }
                             joints[7].position = joints[17].position + (joints[17].position - joints[6].position).normalized * 70;
+                            if (occludeAttackerArm)
+                            {
+                                joints[6].status = 0;
+                                joints[17].status = 0;
+                                joints[7].status = 0;
+                            }
                         }
                         if (testPalms)
                         {

@@ -1153,9 +1153,11 @@ def main():
         }
 
     args.output.mkdir(parents=True, exist_ok=True)
-    with (args.output / "pose-mlp.bin").open("wb") as stream:
-        for w in weights:
-            stream.write(w.astype("<f4").tobytes())
+    raw_weights = b"".join(w.astype("<f4").tobytes() for w in weights)
+    (args.output / "pose-mlp.bin").write_bytes(raw_weights)
+    unity_weights = ROOT / "unity/Assets/Resources/DollFight/PosePrediction/pose-mlp.bytes"
+    if unity_weights.parent.exists():
+        unity_weights.write_bytes(raw_weights)
 
     first_mot, first_ctx, first_meta = manifold_features(windows[0][1], windows[0][2])
     first_bm = first_mot[None]

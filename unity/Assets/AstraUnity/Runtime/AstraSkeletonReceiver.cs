@@ -19,6 +19,10 @@ namespace AstraUnity
         [Tooltip("Signs of the Astra axes. Change only after checking with the real camera.")]
         public Vector3 axisSigns = Vector3.one;
         public bool mirrorX;
+        [Tooltip("Use DCT-Manifold-siMLPe inside AstraPoseEstimator for short-horizon occlusion and motion forecasting.")]
+        public bool useManifoldPosePredictor = true;
+        [Tooltip("Optional binary weights (.bytes) override. Leave empty to load Resources/DollFight/PosePrediction/pose-mlp.")]
+        public TextAsset manifoldPoseWeights;
 
         public SkeletonFrame LatestFrame { get; private set; }
         public long AcceptedFrames { get; private set; }
@@ -33,8 +37,13 @@ namespace AstraUnity
         /// <summary>True when the UDP socket is actually open (not just "no frames yet").</summary>
         public bool IsListening { get { return client != null; } }
         public double AgeSeconds { get { return (Stopwatch.GetTimestamp() - lastAcceptedTicks) / (double)Stopwatch.Frequency; } }
+        public bool HasManifoldPosePredictor => poseEstimator.HasManifoldPredictor;
+        public bool ManifoldForecastActive => poseEstimator.HasManifoldForecast;
+        public int ManifoldHistoryCount => poseEstimator.ManifoldHistoryCount;
         public event Action<SkeletonFrame> FrameReceived;
         readonly AstraPoseEstimator poseEstimator = new AstraPoseEstimator();
+        TextAsset configuredWeightsAsset;
+        bool configuredDefaultWeights;
         internal AstraHandReceiver RaySource { get; set; }
         PoseRayFrame lastFusedRays;
         // The body clock is relative to the sender session. AgeSeconds is measured
@@ -102,6 +111,54 @@ namespace AstraUnity
             catch (Exception) { }
         }
 
+        public bool ConfigureManifoldPosePredictor()
+        {
+            if (!useManifoldPosePredictor)
+            {
+                poseEstimator.SetManifoldPredictor(null);
+                configuredWeightsAsset = null;
+                configuredDefaultWeights = false;
+                return false;
+            }
+            bool sameSource = poseEstimator.HasManifoldPredictor &&
+                (manifoldPoseWeights != null ? configuredWeightsAsset == manifoldPoseWeights : configuredDefaultWeights);
+            if (sameSource) return true;
+            try
+            {
+                byte[] weights = manifoldPoseWeights != null
+                    ? manifoldPoseWeights.bytes
+                    : PoseResidualMlp.TryLoadDefaultWeights();
+                if (weights == null || weights.Length == 0)
+                {
+                    poseEstimator.SetManifoldPredictor(null);
+                    configuredWeightsAsset = null;
+                    configuredDefaultWeights = false;
+                    UnityEngine.Debug.LogWarning(
+                        "DCT-Manifold-siMLPe weights not found at Resources/" + PoseResidualMlp.DefaultResourcePath +
+                        "; falling back to biomechanical S2 estimator.", this);
+                    return false;
+                }
+                poseEstimator.SetManifoldPredictor(new PoseResidualMlp(weights));
+                configuredWeightsAsset = manifoldPoseWeights;
+                configuredDefaultWeights = manifoldPoseWeights == null;
+                return true;
+            }
+            catch (Exception e)
+            {
+                poseEstimator.SetManifoldPredictor(null);
+                configuredWeightsAsset = null;
+                configuredDefaultWeights = false;
+                UnityEngine.Debug.LogWarning(
+                    "Failed to load DCT-Manifold-siMLPe weights; falling back to biomechanical S2 estimator: " + e.Message, this);
+                return false;
+            }
+        }
+
+        private void Awake()
+        {
+            ConfigureManifoldPosePredictor();
+        }
+
         private void OnEnable()
         {
             AstraSkeletonReceiver owner;
@@ -114,6 +171,7 @@ namespace AstraUnity
             }
             owners[port] = this;
             if (RaySource == null) RaySource = GetComponent<AstraHandReceiver>();
+            ConfigureManifoldPosePredictor();
             poseEstimator.Reset();
             LatestFrame = null; AcceptedFrames = 0; LastError = null; lastAcceptedTicks = 0; SelectedBodyId = 0;
             lastSelectedSeenTime = double.NegativeInfinity; hasSelectedHip = false;
@@ -219,37 +277,43 @@ namespace AstraUnity
             {
                 // Keep parsing, event callbacks and all Unity objects on the main thread.
                 var frame = JsonUtility.FromJson<SkeletonFrame>(message.json);
-                if (frame == null || !frame.IsValid()) return;
-                if (frame.session != sessionSeen) { sessionSeen = frame.session; ++SessionsSeen; }
-                bool hasBody = HasTrackedBody(frame);
-                if (!Accept(frame, hasBody)) return;
-                bool newSession = LatestFrame == null || frame.session != LatestFrame.session;
-                if (newSession)
-                {
-                    SelectedBodyId = 0;
-                    lastSelectedSeenTime = double.NegativeInfinity;
-                    hasSelectedHip = false;
-                    poseEstimator.Reset();
-                    poseTime = 0;
-                }
-                else
-                {
-                    double interval = (frame.timestampMs - LatestFrame.timestampMs) * .001;
-                    if (interval <= 0) interval = (message.ticks - lastAcceptedTicks) / (double)Stopwatch.Frequency;
-                    poseTime += Math.Max(0, interval);
-                }
-                SelectOneBody(frame);
-                var rays = RaySource != null ? RaySource.RecentPoseRays : null;
-                var body = frame.bodies.Length > 0 ? frame.bodies[0] : null;
-                bool fuse = body != null && rays != null && rays != lastFusedRays && rays.Matches(frame, body.id);
-                poseEstimator.Observe(body, poseTime, fuse ? rays.joints : null);
-                if (fuse) lastFusedRays = rays;
-                LatestFrame = frame; lastAcceptedTicks = message.ticks; ++AcceptedFrames; LastError = null;
-                lastAcceptedHadBody = hasBody;
-                if (hasBody) ++FramesWithBody;
+                IngestFrame(frame, message.ticks);
             }
             catch (ArgumentException) { return; }
+        }
+
+        public bool IngestFrame(SkeletonFrame frame, long ticks)
+        {
+            if (frame == null || !frame.IsValid()) return false;
+            if (frame.session != sessionSeen) { sessionSeen = frame.session; ++SessionsSeen; }
+            bool hasBody = HasTrackedBody(frame);
+            if (!Accept(frame, hasBody)) return false;
+            bool newSession = LatestFrame == null || frame.session != LatestFrame.session;
+            if (newSession)
+            {
+                SelectedBodyId = 0;
+                lastSelectedSeenTime = double.NegativeInfinity;
+                hasSelectedHip = false;
+                poseEstimator.Reset();
+                poseTime = 0;
+            }
+            else
+            {
+                double interval = (frame.timestampMs - LatestFrame.timestampMs) * .001;
+                if (interval <= 0) interval = (ticks - lastAcceptedTicks) / (double)Stopwatch.Frequency;
+                poseTime += Math.Max(0, interval);
+            }
+            SelectOneBody(frame);
+            var rays = RaySource != null ? RaySource.RecentPoseRays : null;
+            var body = frame.bodies.Length > 0 ? frame.bodies[0] : null;
+            bool fuse = body != null && rays != null && rays != lastFusedRays && rays.Matches(frame, body.id);
+            poseEstimator.Observe(body, poseTime, fuse ? rays.joints : null);
+            if (fuse) lastFusedRays = rays;
+            LatestFrame = frame; lastAcceptedTicks = ticks; ++AcceptedFrames; LastError = null;
+            lastAcceptedHadBody = hasBody;
+            if (hasBody) ++FramesWithBody;
             if (FrameReceived != null) FrameReceived(LatestFrame);
+            return true;
         }
 
         /// <summary>True when the frame carries at least one person the SDK stands behind.</summary>

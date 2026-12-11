@@ -2400,8 +2400,10 @@ namespace AstraUnity
             string connection = receiver.IsReceiving ?
                 (receiver.LatestFrame.simulated ? "已收到模拟数据" : "已收到摄像头数据") :
                 !receiver.IsListening ? "UDP " + receiver.port + " 未绑定（端口被占用）" : "已监听 " + receiver.port + "，等待数据";
+            string mlpTag = !receiver.HasManifoldPosePredictor ? " · S2" :
+                receiver.ManifoldForecastActive ? " · DCT-siMLPe" : " · DCT-siMLPe(预热)";
             string bodyState = !receiver.IsReceiving ? "等待数据" :
-                receiver.LatestFrame.bodies.Length == 0 ? "未识别到人：请全身入镜" : "已识别 1 人，编号 " + receiver.SelectedBodyId;
+                receiver.LatestFrame.bodies.Length == 0 ? "未识别到人：请全身入镜" : "已识别 1 人，编号 " + receiver.SelectedBodyId + mlpTag;
             GUI.Label(new Rect(x + 12, 40, width - 24, 22), "数据源：" + source);
             GUI.Label(new Rect(x + 12, 64, width - 24, 22), "连接：" + connection);
             GUI.Label(new Rect(x + 12, 88, width - 24, 22), "人体：" + bodyState);
@@ -2457,9 +2459,11 @@ namespace AstraUnity
                 receiver.Reconnect();
                 if (handReceiver != null) handReceiver.Reconnect();
             }
+            string mlpTag = !receiver.HasManifoldPosePredictor ? " · S2" :
+                receiver.ManifoldForecastActive ? " · DCT-siMLPe" : " · DCT-siMLPe(预热)";
             string bodyState = !receiver.IsListening ? "UDP 7001 未绑定" : !receiver.IsReceiving ? "已监听，等待数据" :
                 receiver.LatestFrame.bodies.Length == 0 ?
-                "未识别到人：请全身入镜、面向摄像头。" : "已识别 1 人，编号 " + receiver.SelectedBodyId;
+                "未识别到人：请全身入镜、面向摄像头。" : "已识别 1 人，编号 " + receiver.SelectedBodyId + mlpTag;
             GUI.Label(new Rect(25, 90, width - 24, 25), "人体：" + bodyState);
             string turnInfo = hasVisualOrientation
                 ? " · 转身 " + BodyYawDegrees().ToString("+0;-0;0") + "°(" + (visualBackFacing ? "背面" : "正面") + ")"
