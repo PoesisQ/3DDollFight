@@ -49,11 +49,10 @@ namespace DollFight
             root.transform.SetParent(parent,false);
             shader=Resources.Load<Shader>("DollFight/Shaders/StageCraft");
             bool dock=id=="QuayMachinery", church=id=="BelfryVault";
-            key=quake?new Vector4(1.24f,.90f,.69f,1):stone?new Vector4(.90f,.86f,.86f,1):
-                dock?new Vector4(.93f,.80f,.64f,1):church?new Vector4(1.18f,.81f,.5f,1):new Vector4(1.13f,1.0f,.83f,1);
-            sky=quake?new Vector4(.64f,.72f,.85f,1):stone?new Vector4(.33f,.40f,.53f,1):
-                dock?new Vector4(.39f,.53f,.63f,1):church?new Vector4(.43f,.41f,.47f,1):new Vector4(.58f,.68f,.76f,1);
-            lightDirection=parent.TransformDirection(new Vector3(-.53f,.79f,-.32f).normalized);
+            var sun = RenderSettings.sun;
+            key = sun != null ? (Vector4)(sun.color.linear * sun.intensity) : new Vector4(1.2f,.8f,.55f,1);
+            sky = RenderSettings.ambientSkyColor;
+            lightDirection = sun != null ? -sun.transform.forward : Vector3.up;
             var structure=Resources.Load<GameObject>(Path+"Sets/"+id);
             if(structure==null || shader==null) { Debug.LogError("Missing authored stage "+id); return; }
             var model=Object.Instantiate(structure,root.transform,false);

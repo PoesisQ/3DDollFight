@@ -17,7 +17,7 @@ namespace AstraUnity
         public Vector2 StationStep { get; private set; }
         public bool Tracked => isActiveAndEnabled && Calibrated && lastBody != null &&
             lastBody.id == CalibratedBodyId && lastBody.Joint(JointType.BaseSpine)?.status > 0 &&
-            Time.unscaledTime - lastBodyAt <= .3f;
+            Time.unscaledTime - lastBodyAt <= .45f;
         SkeletonFrame sampledBody;
         int sampledPerson;
         HandFrame sampledHands;
@@ -43,7 +43,9 @@ namespace AstraUnity
             game.RegisterLiveInput(Slot, this, dualCamera);
         }
 
-        Vector3 ToStation(Vector3 delta) => new Vector3(Vector3.Dot(delta, sourceRight), delta.y,
+        Vector3 ToStation(Vector3 delta) => new Vector3(
+            Vector3.Dot(delta, sourceRight),
+            Vector3.Dot(delta, sourceUp.sqrMagnitude > .5f ? sourceUp : Vector3.up),
             Vector3.Dot(delta, sourceDepth) * (flipArmDepth ? 1 : -1));
 
         const float MinHumanArmLength = .28f, MaxHumanArmLength = 1.05f;
@@ -118,7 +120,7 @@ namespace AstraUnity
             var frame = receiver.LatestFrame;
             float packetAt = now - (float)receiver.AgeSeconds;
             if (sampledBody != null && sampledBody != frame &&
-                (sampledPerson != CalibratedBodyId || packetAt - SampleTime > AstraPoseEstimator.Horizon))
+                (sampledPerson != CalibratedBodyId || packetAt - SampleTime > .45f))
                 ResetSamples();
             RefreshVisualOrientation(now);
             var hands = handReceiver != null && handReceiver.IsReceiving ? handReceiver.LatestFrame : null;
@@ -191,8 +193,10 @@ namespace AstraUnity
             for (int side = 0; side < 2; side++)
             {
                 int wrist = side == 0 ? 7 : 10;
-                int status = body.Joint((JointType)sensorBone[wrist])?.status ?? 0;
+                var wristType = (JointType)sensorBone[wrist];
+                int status = body.Joint(wristType)?.status ?? 0;
                 SensorPose.wristDepthEstimated[side] = status < 2;
+                SensorPose.wristRecovering[side] = receiver.IsJointRecovering(wristType);
                 SensorPose.wristFromHand[side] = false;
                 SensorPose.wristTime[side] = float.NaN;
                 var hand = measuredHands[side];
@@ -202,6 +206,7 @@ namespace AstraUnity
                 SensorPose.visible[wrist] = true;
                 SensorPose.wristFromHand[side] = true;
                 SensorPose.wristDepthEstimated[side] = false;
+                SensorPose.wristRecovering[side] = false;
                 SensorPose.wristTime[side] = wristAt[side];
             }
         }

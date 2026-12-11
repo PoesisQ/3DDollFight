@@ -56,6 +56,7 @@ namespace DollFight.Environments
                 {
                     ScanCombatEffects.Bind(scan, duel);
                     if (duel.LiveMode) ChurchScanCover.Build(scan, duel.GetComponent<LiveDuelController>());
+                    ChurchFighterLighting.Bind(scan, duel);
                 }
                 duel.MainCamera.transform.position = fallback ? new Vector3(.14f, 1.54f, -4.35f) : duelCameraPosition;
                 // Leave clear space for the tall hat beneath the combat HUD.

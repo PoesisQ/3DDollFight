@@ -127,7 +127,7 @@ namespace DollFight
                 Color accent = player == 0 ? Pink : Cyan;
                 fgParticles.EmitBurst(new Vector2(player == 0 ? 360 : 1560, 610), 18, accent, Paper, 230f, 1.05f);
                 int idx = picks[player];
-                Vector2 cardCenter = new Vector2(796 + (idx % 2) * 176 + 80, 358 + (idx / 2) * 204 + 93);
+                Vector2 cardCenter = new Vector2(789 + (idx % 2) * 180 + 81, 362 + (idx / 2) * 210 + 96);
                 fgParticles.EmitBurst(cardCenter, 12, accent, Gold, 175f, .85f);
             }
         }
@@ -332,15 +332,15 @@ namespace DollFight
             for (int y = 0; y < 288; y++) for (int x = 0; x < 512; x++)
             {
                 float u = x / 511f, v = y / 287f;
-                float grain = ((float)random.NextDouble() - .5f) * .012f;
-                float cloud = Mathf.PerlinNoise(u * 4.2f, v * 3.4f);
-                float leftWash = Mathf.Pow(Mathf.Clamp01(1f - Vector2.Distance(new Vector2(u, v), new Vector2(.16f, .46f)) * 1.35f), 2f);
-                float rightWash = Mathf.Pow(Mathf.Clamp01(1f - Vector2.Distance(new Vector2(u, v), new Vector2(.84f, .46f)) * 1.35f), 2f);
-                float coreGlow = Mathf.Pow(Mathf.Clamp01(1f - Vector2.Distance(new Vector2(u, v), new Vector2(.50f, .54f)) * 1.4f), 2.2f);
-                Color c = new Color(.036f + cloud * .022f, .030f + cloud * .020f, .072f + v * .038f + cloud * .035f);
-                c += new Color(.22f, .03f, .11f) * leftWash;
-                c += new Color(.02f, .14f, .24f) * rightWash;
-                c += new Color(.08f, .06f, .13f) * coreGlow;
+                float grain = ((float)random.NextDouble() - .5f) * .010f;
+                float cloud = Mathf.PerlinNoise(u * 3.8f, v * 3.0f);
+                float leftWash = Mathf.Pow(Mathf.Clamp01(1f - Vector2.Distance(new Vector2(u, v), new Vector2(.18f, .48f)) * 1.45f), 2.1f);
+                float rightWash = Mathf.Pow(Mathf.Clamp01(1f - Vector2.Distance(new Vector2(u, v), new Vector2(.82f, .48f)) * 1.45f), 2.1f);
+                float coreGlow = Mathf.Pow(Mathf.Clamp01(1f - Vector2.Distance(new Vector2(u, v), new Vector2(.50f, .62f)) * 1.35f), 2.2f);
+                Color c = new Color(.032f + cloud * .020f, .036f + cloud * .022f, .092f + v * .042f + cloud * .038f);
+                c += new Color(.22f, .025f, .12f) * leftWash;
+                c += new Color(.02f, .15f, .26f) * rightWash;
+                c += new Color(.09f, .08f, .18f) * coreGlow;
                 pixels[y * 512 + x] = new Color(Mathf.Clamp01(c.r + grain), Mathf.Clamp01(c.g + grain), Mathf.Clamp01(c.b + grain));
             }
             backdrop.SetPixels(pixels); backdrop.Apply(false, true);
@@ -377,7 +377,7 @@ namespace DollFight
 
         void DrawTitle()
         {
-            Headline(new Rect(260, 305, 1400, 250), "DOLL // FIGHT", 176, Paper, Gold, 5f, TextAnchor.MiddleCenter);
+            GlowHeadline(new Rect(260, 305, 1400, 250), "DOLL // FIGHT", 176, Paper, Gold, Gold, 8f, .46f, TextAnchor.MiddleCenter);
             var start = new Rect(780, 612, 360, 80);
             DrawButton(start, "开始游戏   /   START", Gold, true);
             if (Hit(start)) ConfirmSelection();
@@ -387,60 +387,179 @@ namespace DollFight
         void DrawBackdrop()
         {
             float now = Time.unscaledTime;
-            // Subtle manga screentone fields & radial focus lines
-            DuelUiArt.Tiled(new Rect(-60, -40, 740, 420), DuelUiArt.Halftone, DuelUiArt.WithAlpha(Pink, .085f), 170f, new Vector2(now * .012f, 0));
-            DuelUiArt.Tiled(new Rect(1240, 680, 740, 440), DuelUiArt.Halftone, DuelUiArt.WithAlpha(Cyan, .085f), 170f, new Vector2(-now * .012f, 0));
-            DuelUiArt.Rotated(new Rect(260, -160, 1400, 1400), DuelUiArt.SpeedLines, new Color(1f, .94f, .86f, page == 0 ? .075f : .05f), now * 1.4f);
+            // Subtle screentone corners & soft radial focus rays
+            DuelUiArt.Tiled(new Rect(-60, -40, 700, 400), DuelUiArt.Halftone, DuelUiArt.WithAlpha(Pink, .055f), 170f, new Vector2(now * .010f, 0));
+            DuelUiArt.Tiled(new Rect(1280, 680, 700, 440), DuelUiArt.Halftone, DuelUiArt.WithAlpha(Cyan, .055f), 170f, new Vector2(-now * .010f, 0));
+            DuelUiArt.Rotated(new Rect(220, -200, 1480, 1480), DuelUiArt.SpeedLines, new Color(.88f, .92f, 1f, page == 0 ? .068f : .045f), now * 1.1f);
 
-            // Large anime editorial watermark
-            Text(new Rect(-40, 265, 2000, 460), TitlePage ? "DOLLFIGHT" : CharactersPage ? "SELECT" : "ARENA", 430, new Color(.62f, .54f, .86f, .065f), display, TextAnchor.MiddleCenter);
+            // Soft atmospheric center-top nebula light behind VS & roster
+            DuelUiArt.Draw(new Rect(520, -60, 880, 560), DuelUiArt.Glow, new Color(.48f, .42f, .86f, .16f));
 
-            // Sweeping dual-team slash ribbons behind the fighters
-            Slash(new Rect(-130, 355, 890, 185), -17, new Color(.42f, .05f, .24f, .52f));
-            Slash(new Rect(1160, 360, 890, 185), -17, new Color(.05f, .24f, .44f, .54f));
-            Slash(new Rect(-110, 542, 840, 6), -17, DuelUiArt.WithAlpha(Pink, .62f));
-            Slash(new Rect(1190, 552, 840, 6), -17, DuelUiArt.WithAlpha(Cyan, .62f));
-            Slash(new Rect(-100, 760, 820, 10), -17, DuelUiArt.WithAlpha(Gold, .28f));
-            Slash(new Rect(1200, 775, 840, 10), -17, DuelUiArt.WithAlpha(Gold, .28f));
+            // Giant translucent background editorial watermark (SELECT / ARENA / DOLLFIGHT)
+            Text(new Rect(-60, 252, 2040, 520), TitlePage ? "DOLLFIGHT" : CharactersPage ? "SELECT" : "ARENA",
+                460, new Color(.52f, .58f, .88f, CharactersPage ? .115f : .075f), display, TextAnchor.MiddleCenter);
+
+            // Soft side faction ambient glows (no harsh flat diagonal blocks)
+            DuelUiArt.Draw(new Rect(-140, 210, 920, 760), DuelUiArt.Glow, DuelUiArt.WithAlpha(Pink, .16f));
+            DuelUiArt.Draw(new Rect(1140, 210, 920, 760), DuelUiArt.Glow, DuelUiArt.WithAlpha(Cyan, .16f));
         }
 
         void DrawChrome()
         {
-            // Top bar with anime diamond emblem & crisp divider
-            DuelUiArt.Fill(new Rect(60, 84, 1800, 1.5f), new Color(.75f, .70f, .92f, .28f));
-            DuelUiArt.SkewFill(new Rect(60, 83, 220, 3.5f), Pink, 8f);
-            DuelUiArt.SkewFill(new Rect(1640, 83, 220, 3.5f), Cyan, -8f);
+            // Top HUD divider hairline + glowing left/right mechanical accent bars & scale ticks
+            DuelUiArt.Fill(new Rect(52, 82, 1816, 1.5f), new Color(.72f, .78f, .98f, .24f));
+            DuelUiArt.Draw(new Rect(36, 70, 320, 24), DuelUiArt.Glow, DuelUiArt.WithAlpha(Gold, .28f));
+            DuelUiArt.SkewFill(new Rect(52, 79, 176, 4.5f), Gold, 10f);
+            DuelUiArt.SkewFill(new Rect(236, 79, 32, 4.5f), Color.Lerp(Gold, Pink, .55f), 10f);
+            DuelUiArt.SkewFill(new Rect(276, 80, 14, 3.5f), Pink, 10f);
+            DuelUiArt.SkewFill(new Rect(298, 80, 10, 3.5f), DuelUiArt.WithAlpha(Pink, .7f), 10f);
 
-            DuelUiArt.Draw(new Rect(58, 30, 32, 32), DuelUiArt.Sparkle, Gold);
-            Headline(new Rect(96, 20, 480, 54), "DOLL // FIGHT", 40, Paper, Gold, 2.2f);
+            DuelUiArt.Draw(new Rect(1564, 70, 320, 24), DuelUiArt.Glow, DuelUiArt.WithAlpha(Cyan, .28f));
+            DuelUiArt.SkewFill(new Rect(1764, 79, 104, 4.5f), Cyan, -10f);
+            DuelUiArt.SkewFill(new Rect(1724, 79, 30, 4.5f), DuelUiArt.P2Ice, -10f);
+            DuelUiArt.SkewFill(new Rect(1700, 80, 14, 3.5f), DuelUiArt.WithAlpha(Cyan, .75f), -10f);
+            DuelUiArt.SkewFill(new Rect(1682, 80, 10, 3.5f), DuelUiArt.WithAlpha(Cyan, .55f), -10f);
 
+            // Top-left brand logo with glowing gradient lettering
+            DuelUiArt.Draw(new Rect(42, 16, 62, 62), DuelUiArt.Glow, DuelUiArt.WithAlpha(Gold, .42f));
+            DuelUiArt.Draw(new Rect(56, 30, 34, 34), DuelUiArt.Sparkle, DuelUiArt.AnimeGoldHot);
+            GlowHeadline(new Rect(96, 18, 440, 54), "DOLL // FIGHT", 40, Paper, new Color(1f, .82f, .44f), Gold, 4.2f, .38f, TextAnchor.MiddleLeft);
+
+            // Top-right frosted-glass chamfered mode status pill
             string mode = demo.LiveMode
                 ? (demo.LiveSingleCamera ? "RGB-D CAMERA   ·   SOLO PRACTICE" : "RGB-D DUAL CAMERA   ·   LIVE VERSUS")
                 : "MOTION REHEARSAL   ·   2P VERSUS";
-            DuelUiArt.SkewPanel(new Rect(1365, 23, 495, 42), new Color(.07f, .055f, .13f, .92f), demo.LiveMode ? Cyan : Gold, -12f, 1.5f, new Vector2(3, 3), .06f);
-            Text(new Rect(1382, 24, 462, 40), mode, 21, Paper, technical, TextAnchor.MiddleCenter);
+            Color modeAccent = demo.LiveMode ? Cyan : Gold;
+            var modeRect = new Rect(1366, 20, 502, 46);
+            DuelUiArt.HudPanel(modeRect, new Color(.045f, .065f, .14f, .76f), modeAccent, .54f, 22f, true, .12f);
+            Text(new Rect(modeRect.x + 18, modeRect.y, modeRect.width - 36, modeRect.height), mode, 20,
+                demo.LiveMode ? DuelUiArt.P2Ice : Paper, technical, TextAnchor.MiddleCenter);
 
-            // Grand anime page title with two-tone fill & ink outline
-            Headline(new Rect(64, 100, 1480, 134), page == 0 ? "CHARACTER SELECT" : "STAGE SELECT", 108,
-                Paper, page == 0 ? new Color(1f, .86f, .64f) : DuelUiArt.P2Ice, 4.2f, TextAnchor.MiddleLeft, new Color(.18f, .06f, .28f, .85f));
+            // Grand glowing gradient main title (no heavy solid black outline)
+            Color titleBottom = page == 0 ? new Color(1f, .64f, .34f) : Cyan;
+            Color titleGlow = page == 0 ? new Color(1f, .62f, .24f) : Cyan;
+            GlowHeadline(new Rect(58, 98, 1440, 134), page == 0 ? "CHARACTER SELECT" : "STAGE SELECT", 108,
+                Paper, titleBottom, titleGlow, 6.5f, .42f, TextAnchor.MiddleLeft);
 
-            // Step badge on top right
-            DuelUiArt.SkewPanel(new Rect(1686, 126, 174, 58), new Color(.08f, .06f, .15f, .94f), Gold, -14f, 2f, new Vector2(4, 4));
-            Text(new Rect(1692, 126, 162, 58), page == 0 ? "STEP  01 / 02" : "STEP  02 / 02", 26, Gold, technical, TextAnchor.MiddleCenter);
+            // Top-right glowing frosted step badge
+            var stepRect = new Rect(1676, 122, 192, 56);
+            DuelUiArt.SkewGlowPanel(stepRect, new Color(.065f, .055f, .135f, .78f), Gold, -14f, .52f, 2f, true);
+            Text(new Rect(stepRect.x + 8, stepRect.y, stepRect.width - 16, stepRect.height),
+                page == 0 ? "STEP  01 / 02" : "STEP  02 / 02", 25, DuelUiArt.AnimeGoldHot, technical, TextAnchor.MiddleCenter);
 
-            // Bottom command ribbon
-            DuelUiArt.Fill(new Rect(60, 1014, 1800, 1.5f), new Color(.75f, .70f, .92f, .28f));
-            DuelUiArt.SkewFill(new Rect(60, 1013, 160, 3f), Gold, 6f);
+            // Clean bottom hairline & centered visual keycap bar (no decorative noise)
+            DuelUiArt.Fill(new Rect(52, 1012, 1816, 1.5f), new Color(.70f, .76f, .96f, .22f));
+            DrawFooterKeycaps();
+        }
+
+        void DrawFooterKeycaps()
+        {
+            const float y = 1028f;
+            const float h = 32f;
+            const float keyGap = 5f;
+            const float groupGap = 10f;
+
             if (page == 0)
             {
-                Text(new Rect(64, 1026, 1380, 34), "P1  WASD 选择 / F 确认      ·      P2  方向键 / 小键盘 Enter      ·      Tab  切换玩家      ·      Enter  确认      ·      Esc  返回", 20, Paper, fallback);
-                Text(new Rect(1480, 1026, 380, 34), "★  AWAKEN YOUR FIGHTER", 22, Gold, technical, TextAnchor.MiddleRight);
+                // [W][A][S][D] / [↑][↓][←][→] 选择  ·  [F] / [↵] 确认  ·  [Tab] 切换玩家  ·  [Esc] 返回
+                float wWasd = 32f * 4 + keyGap * 3;
+                float wSlash = 22f;
+                float wArrows = 32f * 4 + keyGap * 3;
+                float wSelect = 52f;
+                float wDot = 30f;
+                float wF = 32f;
+                float wRet = 38f;
+                float wConfirm = 52f;
+                float wTab = 54f;
+                float wSwitch = 92f;
+                float wEsc = 52f;
+                float wBack = 52f;
+                float total = wWasd + wSlash + wArrows + groupGap + wSelect + wDot
+                    + wF + wSlash + wRet + groupGap + wConfirm + wDot
+                    + wTab + groupGap + wSwitch + wDot
+                    + wEsc + groupGap + wBack;
+
+                float x = (CanvasWidth - total) * .5f;
+                Color labelCol = new Color(.84f, .88f, .96f, .94f);
+                Color sepCol = new Color(.56f, .62f, .80f, .75f);
+
+                x = DrawKeyGroup(x, y, h, keyGap, "W", "A", "S", "D");
+                Text(new Rect(x, y, wSlash, h), "/", 20, sepCol, technical, TextAnchor.MiddleCenter); x += wSlash;
+                x = DrawIconKeyGroup(x, y, h, keyGap, DuelUiArt.IconArrowUp, DuelUiArt.IconArrowDown, DuelUiArt.IconArrowLeft, DuelUiArt.IconArrowRight);
+                x += groupGap;
+                Text(new Rect(x, y, wSelect, h), "选择", 20, labelCol, fallback, TextAnchor.MiddleLeft); x += wSelect;
+                Text(new Rect(x, y, wDot, h), "·", 22, sepCol, fallback, TextAnchor.MiddleCenter); x += wDot;
+
+                DuelUiArt.Keycap(new Rect(x, y, wF, h), "F", null, style, technical, 19); x += wF;
+                Text(new Rect(x, y, wSlash, h), "/", 20, sepCol, technical, TextAnchor.MiddleCenter); x += wSlash;
+                DuelUiArt.Keycap(new Rect(x, y, wRet, h), null, DuelUiArt.IconReturn, style, technical, 19); x += wRet + groupGap;
+                Text(new Rect(x, y, wConfirm, h), "确认", 20, labelCol, fallback, TextAnchor.MiddleLeft); x += wConfirm;
+                Text(new Rect(x, y, wDot, h), "·", 22, sepCol, fallback, TextAnchor.MiddleCenter); x += wDot;
+
+                DuelUiArt.Keycap(new Rect(x, y, wTab, h), "Tab", null, style, technical, 18); x += wTab + groupGap;
+                Text(new Rect(x, y, wSwitch, h), "切换玩家", 20, labelCol, fallback, TextAnchor.MiddleLeft); x += wSwitch;
+                Text(new Rect(x, y, wDot, h), "·", 22, sepCol, fallback, TextAnchor.MiddleCenter); x += wDot;
+
+                DuelUiArt.Keycap(new Rect(x, y, wEsc, h), "Esc", null, style, technical, 18); x += wEsc + groupGap;
+                Text(new Rect(x, y, wBack, h), "返回", 20, labelCol, fallback, TextAnchor.MiddleLeft);
             }
             else
             {
-                Text(new Rect(64, 1026, 1380, 34), "A / D  或  ← / →  切换对战舞台      ·      Enter / Space  开始对战      ·      Esc  返回角色选择", 20, Paper, fallback);
-                Text(new Rect(1480, 1026, 380, 34), "★  CHOOSE THE BATTLEFIELD", 22, Gold, technical, TextAnchor.MiddleRight);
+                // [A][D] / [←][→] 切换舞台  ·  [↵] / [Space] 开始对战  ·  [Esc] 返回角色选择
+                float wAd = 32f * 2 + keyGap;
+                float wSlash = 22f;
+                float wLr = 32f * 2 + keyGap;
+                float wStage = 92f;
+                float wDot = 30f;
+                float wRet = 38f;
+                float wSpace = 74f;
+                float wFight = 92f;
+                float wEsc = 52f;
+                float wBack = 132f;
+                float total = wAd + wSlash + wLr + groupGap + wStage + wDot
+                    + wRet + wSlash + wSpace + groupGap + wFight + wDot
+                    + wEsc + groupGap + wBack;
+
+                float x = (CanvasWidth - total) * .5f;
+                Color labelCol = new Color(.84f, .88f, .96f, .94f);
+                Color sepCol = new Color(.56f, .62f, .80f, .75f);
+
+                x = DrawKeyGroup(x, y, h, keyGap, "A", "D");
+                Text(new Rect(x, y, wSlash, h), "/", 20, sepCol, technical, TextAnchor.MiddleCenter); x += wSlash;
+                x = DrawIconKeyGroup(x, y, h, keyGap, DuelUiArt.IconArrowLeft, DuelUiArt.IconArrowRight);
+                x += groupGap;
+                Text(new Rect(x, y, wStage, h), "切换舞台", 20, labelCol, fallback, TextAnchor.MiddleLeft); x += wStage;
+                Text(new Rect(x, y, wDot, h), "·", 22, sepCol, fallback, TextAnchor.MiddleCenter); x += wDot;
+
+                DuelUiArt.Keycap(new Rect(x, y, wRet, h), null, DuelUiArt.IconReturn, style, technical, 19); x += wRet;
+                Text(new Rect(x, y, wSlash, h), "/", 20, sepCol, technical, TextAnchor.MiddleCenter); x += wSlash;
+                DuelUiArt.Keycap(new Rect(x, y, wSpace, h), "Space", null, style, technical, 18); x += wSpace + groupGap;
+                Text(new Rect(x, y, wFight, h), "开始对战", 20, labelCol, fallback, TextAnchor.MiddleLeft); x += wFight;
+                Text(new Rect(x, y, wDot, h), "·", 22, sepCol, fallback, TextAnchor.MiddleCenter); x += wDot;
+
+                DuelUiArt.Keycap(new Rect(x, y, wEsc, h), "Esc", null, style, technical, 18); x += wEsc + groupGap;
+                Text(new Rect(x, y, wBack, h), "返回角色选择", 20, labelCol, fallback, TextAnchor.MiddleLeft);
             }
+        }
+
+        float DrawKeyGroup(float x, float y, float h, float gap, params string[] keys)
+        {
+            for (int i = 0; i < keys.Length; i++)
+            {
+                DuelUiArt.Keycap(new Rect(x, y, 32f, h), keys[i], null, style, technical, 19);
+                x += 32f + (i < keys.Length - 1 ? gap : 0f);
+            }
+            return x;
+        }
+
+        float DrawIconKeyGroup(float x, float y, float h, float gap, params Texture2D[] icons)
+        {
+            for (int i = 0; i < icons.Length; i++)
+            {
+                DuelUiArt.Keycap(new Rect(x, y, 32f, h), null, icons[i], style, technical, 19);
+                x += 32f + (i < icons.Length - 1 ? gap : 0f);
+            }
+            return x;
         }
 
         void DrawCharacters()
@@ -448,44 +567,51 @@ namespace DollFight
             DrawFighter(0);
             DrawFighter(1);
 
-            // Central anime VS emblem
+            // Central 3D metallic VS emblem with symmetrical pink/blue energy wings
             float now = Time.unscaledTime;
-            float pulse = 1f + .04f * Mathf.Sin(now * 4.2f);
-            var vsCenter = new Vector2(960, 274);
-            DuelUiArt.Draw(new Rect(vsCenter.x - 95, vsCenter.y - 95, 190, 190), DuelUiArt.Glow, new Color(1f, .78f, .32f, .32f));
-            DuelUiArt.Rotated(new Rect(vsCenter.x - 68 * pulse, vsCenter.y - 68 * pulse, 136 * pulse, 136 * pulse), DuelUiArt.Burst, new Color(.14f, .06f, .22f, .95f), now * 12f);
-            DuelUiArt.Rotated(new Rect(vsCenter.x - 62 * pulse, vsCenter.y - 62 * pulse, 124 * pulse, 124 * pulse), DuelUiArt.Burst, DuelUiArt.WithAlpha(Gold, .88f), now * 12f);
-            Headline(new Rect(vsCenter.x - 120, vsCenter.y - 54, 240, 108), "VS", 74, Paper, Gold, 3.8f, TextAnchor.MiddleCenter, new Color(.35f, .06f, .22f, .95f));
+            float pulse = 1f + .03f * Mathf.Sin(now * 3.6f);
+            var vsCenter = new Vector2(960, 266);
+            DuelUiArt.Draw(new Rect(vsCenter.x - 190, vsCenter.y - 78, 220, 156), DuelUiArt.Glow, DuelUiArt.WithAlpha(Pink, .28f));
+            DuelUiArt.Draw(new Rect(vsCenter.x - 30, vsCenter.y - 78, 220, 156), DuelUiArt.Glow, DuelUiArt.WithAlpha(Cyan, .28f));
+            float wingW = 410f * pulse, wingH = 148f * pulse;
+            DuelUiArt.Draw(new Rect(vsCenter.x - wingW * .5f, vsCenter.y - wingH * .5f, wingW, wingH), DuelUiArt.VsWings, Color.white);
+            DuelUiArt.Draw(new Rect(vsCenter.x - 76, vsCenter.y - 76, 152, 152), DuelUiArt.Glow, new Color(1f, .88f, .48f, .30f));
+            GlowHeadline(new Rect(vsCenter.x - 120, vsCenter.y - 54, 240, 108), "VS", 84,
+                new Color(1f, .99f, .94f), new Color(.94f, .64f, .18f), Gold, 6f, .46f, TextAnchor.MiddleCenter, true);
+            DuelUiArt.Draw(new Rect(vsCenter.x - 42, vsCenter.y - 44, 22, 22), DuelUiArt.Sparkle, DuelUiArt.AnimeGoldHot);
+            DuelUiArt.Draw(new Rect(vsCenter.x + 26, vsCenter.y + 16, 18, 18), DuelUiArt.Sparkle, DuelUiArt.P2Ice);
 
-            // Roster section header
-            DuelUiArt.SkewFill(new Rect(790, 326, 340, 24), new Color(.09f, .07f, .17f, .9f), 10f);
-            Text(new Rect(790, 325, 340, 26), "✦   FIGHTER ROSTER   ✦", 20, Gold, technical, TextAnchor.MiddleCenter);
+            // Clean glowing Fighter Roster section header
+            DuelUiArt.Draw(new Rect(862, 333, 18, 18), DuelUiArt.Sparkle, Gold);
+            DuelUiArt.Draw(new Rect(1040, 333, 18, 18), DuelUiArt.Sparkle, Gold);
+            Text(new Rect(790, 329, 340, 26), "FIGHTER ROSTER", 20, DuelUiArt.AnimeGoldHot, technical, TextAnchor.MiddleCenter);
 
             for (int i = 0; i < catalog.Characters.Count; i++)
             {
-                var rect = new Rect(792 + i % 2 * 176, 360 + i / 2 * 204, 160, 188);
+                var rect = new Rect(789 + i % 2 * 180, 362 + i / 2 * 210, 162, 192);
                 DrawRosterCard(rect, i);
             }
 
-            // Active slot selector pills
-            Text(new Rect(788, 782, 344, 28), "点击切换当前选角玩家", 18, Muted, fallback, TextAnchor.MiddleCenter);
+            // Active slot selector pills (no redundant gray helper text)
             for (int p = 0; p < 2; p++)
             {
-                var rect = new Rect(792 + p * 176, 816, 160, 54);
+                var rect = new Rect(789 + p * 180, 804, 162, 48);
                 var color = p == 0 ? Pink : Cyan;
                 bool active = activePlayer == p;
-                DuelUiArt.SkewPanel(rect, active ? color : new Color(.09f, .07f, .16f, .95f),
-                    confirmed[p] ? Gold : color, p == 0 ? 10f : -10f, active ? 2.5f : 1.5f, new Vector2(p == 0 ? 3 : -3, 3));
+                Color accent = confirmed[p] ? Gold : color;
+                Color glass = active
+                    ? DuelUiArt.WithAlpha(Color.Lerp(new Color(.08f, .06f, .16f), accent, .34f), .86f)
+                    : new Color(.055f, .065f, .145f, .76f);
+                DuelUiArt.SkewGlowPanel(rect, glass, accent, p == 0 ? 11f : -11f, active ? .62f : .34f, active ? 2.2f : 1.6f, false);
                 string slotLabel = "P" + (p + 1) + (confirmed[p] ? "  READY ★" : "  SELECT");
-                Text(rect, slotLabel, 23, active ? Ink : (confirmed[p] ? Gold : color), technical, TextAnchor.MiddleCenter);
+                Color txtCol = confirmed[p] ? DuelUiArt.AnimeGoldHot : (active ? Paper : DuelUiArt.TeamLight(p));
+                Text(rect, slotLabel, 22, txtCol, technical, TextAnchor.MiddleCenter);
                 if (Hit(rect)) FocusPlayer(p);
             }
 
-            string next = (confirmed[0] || confirmed[1]) && !confirmed[activePlayer]
-                ? "确认 P" + (activePlayer + 1) + " 进入选场  →"
-                : "确认 P" + (activePlayer + 1) + " 角色   →";
-            var buttonRect = new Rect(792, 892, 336, 72);
-            DrawButton(buttonRect, next, activePlayer == 0 ? Pink : Cyan, true);
+            // Glossy 3D glowing confirm button — concise label, color glow denotes active player
+            var buttonRect = new Rect(789, 876, 342, 76);
+            DrawButton(buttonRect, "确认选择  →", activePlayer == 0 ? Pink : Cyan, true);
             if (Hit(buttonRect)) ConfirmSelection();
         }
 
@@ -499,28 +625,27 @@ namespace DollFight
             float change = DuelUiArt.EaseOut((now - selectionTime[player]) / .28f);
             float offset = (1 - change) * 32 * (left ? -1 : 1);
 
-            // Rotating arcane anime crest behind the fighter portrait
-            var haloCenter = new Vector2(left ? 355 : 1565, 565);
-            float haloSize = confirmed[player] ? 610 : 560;
-            DuelUiArt.Draw(new Rect(haloCenter.x - haloSize * .58f, haloCenter.y - haloSize * .58f, haloSize * 1.16f, haloSize * 1.16f),
-                DuelUiArt.Glow, DuelUiArt.WithAlpha(color, confirmed[player] ? .30f : .20f));
-            DuelUiArt.Rotated(new Rect(haloCenter.x - haloSize * .5f, haloCenter.y - haloSize * .5f, haloSize, haloSize),
-                DuelUiArt.Ring, DuelUiArt.WithAlpha(confirmed[player] ? Gold : color, confirmed[player] ? .52f : .30f),
-                now * (left ? 9f : -9f));
-            DuelUiArt.Rotated(new Rect(haloCenter.x - haloSize * .38f, haloCenter.y - haloSize * .38f, haloSize * .76f, haloSize * .76f),
-                DuelUiArt.Ring, DuelUiArt.WithAlpha(lightColor, .22f), now * (left ? -14f : 14f));
+            // Soft layered concentric neon halos behind the fighter portrait
+            var haloCenter = new Vector2(left ? 368 : 1552, 548);
+            float haloSize = confirmed[player] ? 640 : 590;
+            DuelUiArt.Draw(new Rect(haloCenter.x - haloSize * .66f, haloCenter.y - haloSize * .66f, haloSize * 1.32f, haloSize * 1.32f),
+                DuelUiArt.Glow, DuelUiArt.WithAlpha(color, confirmed[player] ? .34f : .24f));
+            DuelUiArt.Rotated(new Rect(haloCenter.x - haloSize * .52f, haloCenter.y - haloSize * .52f, haloSize * 1.04f, haloSize * 1.04f),
+                DuelUiArt.TechHalo, DuelUiArt.WithAlpha(confirmed[player] ? Gold : color, confirmed[player] ? .62f : .44f),
+                now * (left ? 7f : -7f));
+            DuelUiArt.Rotated(new Rect(haloCenter.x - haloSize * .36f, haloCenter.y - haloSize * .36f, haloSize * .72f, haloSize * .72f),
+                DuelUiArt.Ring, DuelUiArt.WithAlpha(lightColor, .30f), now * (left ? -12f : 12f));
 
-            var portraitRect = new Rect((left ? -2 : 1172) + offset, 232, 750, 825);
+            var portraitRect = new Rect((left ? -6 : 1176) + offset, 224, 750, 825);
             var texture = portraits != null ? portraits.Get(character.id, player) : null;
             if (texture != null)
             {
                 GUI.BeginGroup(new Rect(0, 0, CanvasWidth, 1012));
-                // Vivid anime cel offset silhouette + crisp ivory rim cut
-                var celShadow = portraitRect; celShadow.x += left ? -12 : 12; celShadow.y += 6;
-                GUI.color = DuelUiArt.WithAlpha(confirmed[player] ? Gold : color, .36f);
+                var celShadow = portraitRect; celShadow.x += left ? -10 : 10; celShadow.y += 4;
+                GUI.color = DuelUiArt.WithAlpha(confirmed[player] ? Gold : color, .28f);
                 GUI.DrawTexture(celShadow, texture, ScaleMode.ScaleToFit, true);
                 var rim = portraitRect; rim.x += left ? 3 : -3; rim.y -= 2;
-                GUI.color = new Color(1f, .98f, .94f, .22f);
+                GUI.color = new Color(1f, .98f, .96f, .18f);
                 GUI.DrawTexture(rim, texture, ScaleMode.ScaleToFit, true);
                 GUI.color = Color.white;
                 GUI.DrawTexture(portraitRect, texture, ScaleMode.ScaleToFit, true);
@@ -528,76 +653,154 @@ namespace DollFight
             }
             else
             {
-                Headline(new Rect(left ? 130 : 1290, 440, 500, 180), "D // F", 136, DuelUiArt.WithAlpha(lightColor, .45f), DuelUiArt.WithAlpha(color, .25f), 3f, TextAnchor.MiddleCenter);
+                GlowHeadline(new Rect(left ? 130 : 1290, 440, 500, 180), "D // F", 136,
+                    DuelUiArt.WithAlpha(lightColor, .55f), DuelUiArt.WithAlpha(color, .35f), color, 6f, .30f, TextAnchor.MiddleCenter);
                 string loading = !string.IsNullOrEmpty(PortraitError)
                     ? "角色立绘暂不可用"
                     : "角色模型渲染中  " + (portraits != null ? portraits.LoadedCount : 0) + " / " + catalog.Characters.Count;
                 Text(new Rect(left ? 130 : 1290, 625, 500, 40), loading, 22, Muted, fallback, TextAnchor.MiddleCenter);
             }
 
-            // Sleek slanted P1/P2 player header badge
-            var slot = new Rect(left ? 64 : 1416, 250, 440, 56);
-            DuelUiArt.SkewPanel(slot, new Color(.06f, .045f, .12f, .90f), color, left ? 16f : -16f, 2.5f, new Vector2(left ? 4 : -4, 4));
-            Text(new Rect(slot.x + 22, slot.y, slot.width - 44, slot.height),
-                left ? "P1   //   PLAYER ONE" : "PLAYER TWO   //   P2", 26, lightColor, technical,
+            // Glowing frosted-glass P1/P2 player header banner
+            var slot = new Rect(left ? 54 : 1406, 248, 460, 54);
+            DuelUiArt.SkewGlowPanel(slot, new Color(.05f, .055f, .14f, .76f), color, left ? 16f : -16f, .54f, 2f, true);
+            Text(new Rect(slot.x + 24, slot.y, slot.width - 48, slot.height),
+                left ? "P1   //   PLAYER ONE" : "PLAYER TWO   //   P2", 25, lightColor, technical,
                 left ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight);
 
             if (activePlayer == player && !confirmed[player])
             {
-                float blink = .72f + .28f * Mathf.Sin(now * 6.5f);
-                var editRect = new Rect(left ? 68 : 1648, 316, 200, 34);
-                DuelUiArt.SkewFill(editRect, DuelUiArt.WithAlpha(color, .24f * blink), left ? 10f : -10f);
-                DuelUiArt.SkewFill(new Rect(editRect.x, editRect.yMax - 2.5f, editRect.width, 2.5f), DuelUiArt.WithAlpha(color, blink), left ? 10f : -10f);
+                float blink = .74f + .26f * Mathf.Sin(now * 6.0f);
+                var editRect = new Rect(left ? 68 : 1648, 312, 204, 34);
+                DuelUiArt.SkewGlowPanel(editRect, DuelUiArt.WithAlpha(color, .22f * blink), DuelUiArt.WithAlpha(color, .85f * blink), left ? 10f : -10f, .32f * blink, 1.4f, false);
                 Text(editRect, "▶  正在选择角色", 19, Paper, fallback, TextAnchor.MiddleCenter);
             }
             if (confirmed[player])
             {
                 float pop = DuelUiArt.EaseOutBack(Mathf.Clamp01((now - confirmTime[player]) / .26f));
-                float w = 176 * Mathf.Lerp(.75f, 1f, pop), h = 42 * Mathf.Lerp(.75f, 1f, pop);
-                var readyRect = new Rect(left ? 68 : 1852 - w, 315, w, h);
-                DuelUiArt.SkewPanel(readyRect, Gold, Paper, left ? 12f : -12f, 2f, new Vector2(left ? 4 : -4, 4), 0f);
-                Text(readyRect, "★  READY!", 26, Ink, technical, TextAnchor.MiddleCenter);
+                float w = 178 * Mathf.Lerp(.75f, 1f, pop), h = 40 * Mathf.Lerp(.75f, 1f, pop);
+                var readyRect = new Rect(left ? 68 : 1852 - w, 312, w, h);
+                DuelUiArt.SkewGlowPanel(readyRect, DuelUiArt.WithAlpha(Gold, .92f), DuelUiArt.AnimeGoldHot, left ? 12f : -12f, .65f, 2f, false);
+                Text(readyRect, "★  READY!", 25, Ink, technical, TextAnchor.MiddleCenter);
             }
             if (Hit(new Rect(slot.x, slot.y, slot.width, 106))) FocusPlayer(player);
 
-            // Bottom ink falloff & anime character nameplate
+            // Subtle bottom contrast fade so portrait legs softly blend behind frosted HUD panel
+            GUI.color = new Color(1f, 1f, 1f, .46f);
+            GUI.DrawTexture(new Rect(left ? 0 : 1170, 815, 750, 197), fade, ScaleMode.StretchToFill, true);
             GUI.color = Color.white;
-            GUI.DrawTexture(new Rect(left ? 0 : 1170, 735, 750, 277), fade, ScaleMode.StretchToFill, true);
-            float nameX = left ? 66 : 1185;
+
+            // Independent glowing sci-fi HUD container panel
+            var panelRect = new Rect(left ? 46 : 1222, 876, 652, 114);
+            DuelUiArt.HudPanel(panelRect, new Color(.045f, .058f, .135f, .80f), color, .62f, 26f, true, .12f);
+            // Outer-edge glowing vertical energy accent bar
+            float edgeBarX = left ? panelRect.x - 1f : panelRect.xMax - 3.5f;
+            DuelUiArt.Draw(new Rect(edgeBarX - 10, panelRect.y + 18, 24, panelRect.height - 36), DuelUiArt.Glow, DuelUiArt.WithAlpha(color, .65f));
+            DuelUiArt.Fill(new Rect(edgeBarX, panelRect.y + 26, 4.5f, panelRect.height - 52), Color.Lerp(color, Color.white, .45f));
+
+            // Glowing gradient character nameplate perched cleanly along the HUD top edge
+            float nameX = left ? 68 : 1242;
             var align = left ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight;
-            int fontSize = character.displayName.Length > 9 ? 82 : 106;
-            Headline(new Rect(nameX, 804, 665, 124), character.displayName, fontSize,
-                Paper, lightColor, 4.0f, align, DuelUiArt.TeamDeep(player));
+            int fontSize = character.displayName.Length > 11 ? 68 : character.displayName.Length > 8 ? 82 : 96;
+            GlowHeadline(new Rect(nameX, 796, 610, 92), character.displayName, fontSize,
+                Paper, lightColor, color, 6f, .48f, align);
 
-            if (demo.LiveMode)
+            // Row 1 inside HUD box: Archetype badge + segmented Stamina & Mobility energy bars + Ultimate
+            var profile = character.combatProfile ?? new LiveCombatProfile();
+            int effectiveHp = demo.LiveMode && demo.LivePartyMode ? 100 : (profile.hp > 0 ? profile.hp : 100);
+            int staminaSegs = StaminaSegments(effectiveHp);
+            int mobilitySegs = MobilitySegments(profile.stepMultiplier);
+            string archetype = !string.IsNullOrWhiteSpace(profile.archetype) ? profile.archetype : Archetype(character.id);
+            string ultimateName = character.ultimate != null ? character.ultimate.displayName : "震地投";
+            string trait = PassiveTrait(character);
+
+            const float row1Y = 894f;
+            const float row1H = 36f;
+            if (left)
             {
-                var profile = character.combatProfile;
-                float badgeW = 158f;
-                var archRect = new Rect(left ? nameX : nameX + 665 - badgeW, 926, badgeW, 32);
-                DuelUiArt.SkewPanel(archRect, DuelUiArt.WithAlpha(color, .22f), color, left ? 10f : -10f, 1.5f, Vector2.zero, 0f);
-                Text(archRect, profile.archetype, 18, lightColor, fallback, TextAnchor.MiddleCenter);
-
-                string stats = $"HP {(!demo.LivePartyMode ? profile.hp : 100)}   ·   步法 {profile.stepMultiplier:0.00}×   ·   奥义 {character.ultimate.displayName}";
-                Text(new Rect(left ? nameX + badgeW + 16 : nameX, 926, 665 - badgeW - 16, 32), stats, 22, Gold, fallback, align);
-                Text(new Rect(nameX, 962, 665, 28), profile.passive, 18, Paper, fallback, align);
+                DrawArchetypeBadge(new Rect(70, row1Y + 2, 122, 32), archetype, color, lightColor, 8f);
+                DrawStatMeter(206, row1Y, row1H, DuelUiArt.IconHeart, "体力", staminaSegs, color, lightColor);
+                DrawStatMeter(362, row1Y, row1H, DuelUiArt.IconBoot, "机动", mobilitySegs, color, lightColor);
+                DrawUltimateTag(518, row1Y, row1H, 158, ultimateName, color);
             }
             else
             {
-                Text(new Rect(nameX, 938, 665, 36), $"NO. 0{picks[player] + 1}    //    {Archetype(character.id)}", 25, lightColor, technical, align);
+                DrawStatMeter(1246, row1Y, row1H, DuelUiArt.IconHeart, "体力", staminaSegs, color, lightColor);
+                DrawStatMeter(1402, row1Y, row1H, DuelUiArt.IconBoot, "机动", mobilitySegs, color, lightColor);
+                DrawUltimateTag(1558, row1Y, row1H, 160, ultimateName, color);
+                DrawArchetypeBadge(new Rect(1728, row1Y + 2, 122, 32), archetype, color, lightColor, -8f);
             }
-            DuelUiArt.SkewFill(new Rect(left ? 66 : 1466, 994, 385, 5), color, left ? 10f : -10f);
-            DuelUiArt.Draw(new Rect(left ? 444 : 1448, 985, 22, 22), DuelUiArt.Sparkle, Gold);
+
+            // Inner glass hairline & condensed 4-character trait line
+            DuelUiArt.Fill(new Rect(panelRect.x + 24, 939, panelRect.width - 48, 1f), DuelUiArt.WithAlpha(lightColor, .18f));
+            Text(new Rect(panelRect.x + 26, 945, panelRect.width - 52, 32), "特性：" + trait,
+                19, new Color(.86f, .90f, .98f, .96f), fallback, align);
+        }
+
+        void DrawArchetypeBadge(Rect rect, string label, Color accent, Color textColor, float cut)
+        {
+            DuelUiArt.SkewGlowPanel(rect, DuelUiArt.WithAlpha(Color.Lerp(Ink, accent, .28f), .76f), accent, cut, .30f, 1.4f, false);
+            Text(rect, label, 18, textColor, fallback, TextAnchor.MiddleCenter);
+        }
+
+        void DrawStatMeter(float x, float y, float h, Texture2D icon, string label, int segments, Color accent, Color highlight)
+        {
+            DuelUiArt.Draw(new Rect(x - 3, y + (h - 26f) * .5f, 26f, 26f), DuelUiArt.Glow, DuelUiArt.WithAlpha(accent, .38f));
+            DuelUiArt.Draw(new Rect(x, y + (h - 20f) * .5f, 20f, 20f), icon, highlight);
+            Text(new Rect(x + 23f, y, 42f, h), label, 19, Paper, fallback, TextAnchor.MiddleLeft);
+            DuelUiArt.SegmentedBar(new Rect(x + 68f, y + (h - 15f) * .5f, 72f, 15f), segments, 5, accent, highlight);
+        }
+
+        void DrawUltimateTag(float x, float y, float h, float w, string ultimateName, Color accent)
+        {
+            Color iconCol = Color.Lerp(accent, Gold, .32f);
+            DuelUiArt.Draw(new Rect(x - 3, y + (h - 26f) * .5f, 26f, 26f), DuelUiArt.Glow, DuelUiArt.WithAlpha(iconCol, .38f));
+            DuelUiArt.Draw(new Rect(x, y + (h - 20f) * .5f, 20f, 20f), DuelUiArt.IconFlame, iconCol);
+            Text(new Rect(x + 23f, y, w - 23f, h), "奥义：" + ultimateName, 19, Paper, fallback, TextAnchor.MiddleLeft);
+        }
+
+        static int StaminaSegments(int hp)
+        {
+            if (hp >= 120) return 5;
+            if (hp >= 110) return 4;
+            if (hp >= 98) return 3;
+            if (hp >= 85) return 2;
+            return 1;
+        }
+
+        static int MobilitySegments(float stepMultiplier)
+        {
+            if (stepMultiplier <= 0f) return 3;
+            if (stepMultiplier >= 1.54f) return 5;
+            if (stepMultiplier >= 1.43f) return 4;
+            if (stepMultiplier >= 1.33f) return 3;
+            if (stepMultiplier >= 1.20f) return 2;
+            return 1;
+        }
+
+        static string PassiveTrait(CharacterDefinition character)
+        {
+            if (!string.IsNullOrWhiteSpace(character.combatProfile?.trait))
+                return character.combatProfile.trait;
+            switch (character.id)
+            {
+                case "tripo-b9e9ce29": return "精准防反";
+                case "team": return "霸体抗击";
+                case "nozomi": return "强力击退";
+                case "mizore": return "连段强化";
+                default: return string.IsNullOrWhiteSpace(character.combatProfile?.passive) ? "均衡应对" : character.combatProfile.passive;
+            }
         }
 
         static string Archetype(string id)
         {
             switch (id)
             {
-                case "tripo-b9e9ce29": return "WILD CARD";
-                case "team": return "THE CHALLENGER";
-                case "nozomi": return "ASTRAL LANCER";
-                case "mizore": return "BLADE DANCER";
-                default: return "FIGHTER";
+                case "tripo-b9e9ce29": return "均衡反击型";
+                case "team": return "重装压制型";
+                case "nozomi": return "控距技巧型";
+                case "mizore": return "敏捷连击型";
+                default: return "全能格斗型";
             }
         }
 
@@ -606,46 +809,52 @@ namespace DollFight
             bool p1 = picks[0] == index, p2 = picks[1] == index;
             var character = catalog.Characters[index];
             bool hovered = rect.Contains(PointerPosition());
-            Color border = p1 ? Pink : p2 ? Cyan : hovered ? Paper : new Color(.44f, .36f, .60f, .85f);
+            bool selected = p1 || p2;
 
-            // Hard colored offset shadow on selected or hovered cards
-            if (p1 || p2 || hovered)
-                Box(new Rect(rect.x + 5, rect.y + 5, rect.width, rect.height), DuelUiArt.WithAlpha(p1 ? Pink : p2 ? Cyan : Gold, .36f));
+            Color accent = p1 ? Pink : p2 ? Cyan : hovered ? new Color(.78f, .84f, 1f, .95f) : new Color(.54f, .60f, .82f, .68f);
+            Color glassBody = selected
+                ? Color.Lerp(new Color(.07f, .08f, .18f, .86f), accent, .12f)
+                : hovered ? new Color(.11f, .125f, .25f, .84f) : new Color(.065f, .078f, .175f, .78f);
 
-            Box(rect, hovered ? new Color(.18f, .13f, .29f) : new Color(.09f, .07f, .16f));
-            DuelUiArt.Tiled(rect, DuelUiArt.Halftone, DuelUiArt.WithAlpha(border, .10f), 96f);
+            // Chamfered metallic / glowing HUD card frame
+            DuelUiArt.HudPanel(rect, glassBody, accent, selected ? .78f : hovered ? .38f : .18f, 18f, selected, selected ? .16f : .10f);
 
             var texture = portraits != null ? portraits.GetRoster(character.id) : null;
-            var imageRect = new Rect(rect.x + 4, rect.y + 4, rect.width - 8, rect.height - 36);
+            var imageRect = new Rect(rect.x + 6, rect.y + 6, rect.width - 12, rect.height - 42);
             if (texture != null)
             {
-                DuelUiArt.Draw(imageRect, DuelUiArt.Glow, DuelUiArt.WithAlpha(p1 ? Pink : p2 ? Cyan : Paper, p1 || p2 ? .28f : .08f));
+                DuelUiArt.Draw(imageRect, DuelUiArt.Glow, DuelUiArt.WithAlpha(p1 ? Pink : p2 ? Cyan : new Color(.72f, .80f, 1f), selected ? .36f : .12f));
                 GUI.DrawTexture(imageRect, texture, ScaleMode.ScaleAndCrop, true);
             }
             else
             {
-                Headline(imageRect, "0" + (index + 1), 72, Paper, Muted, 2.5f, TextAnchor.MiddleCenter);
+                GlowHeadline(imageRect, "0" + (index + 1), 68, Paper, Muted, accent, 4f, .25f, TextAnchor.MiddleCenter);
             }
 
-            // Glossy sheen on hover/selected (no matrix shear inside BeginGroup)
-            if (hovered || p1 || p2)
+            // Glossy sheen on hover or selected
+            if (hovered || selected)
             {
-                float sweep = Mathf.Repeat(Time.unscaledTime * .65f + index * .23f, 1.6f) - .3f;
+                float sweep = Mathf.Repeat(Time.unscaledTime * .62f + index * .23f, 1.8f) - .35f;
                 GUI.BeginGroup(imageRect);
-                DuelUiArt.Draw(new Rect(sweep * imageRect.width, 0, 56f, imageRect.height), DuelUiArt.Sheen, new Color(1f, 1f, 1f, .18f));
+                DuelUiArt.Draw(new Rect(sweep * imageRect.width, 0, 56f, imageRect.height), DuelUiArt.Sheen, new Color(1f, 1f, 1f, .20f));
                 GUI.EndGroup();
             }
 
-            Box(new Rect(rect.x, rect.yMax - 34, rect.width, 34), new Color(.045f, .032f, .088f, .96f));
-            DuelUiArt.Fill(new Rect(rect.x, rect.yMax - 34, rect.width, 1.5f), DuelUiArt.WithAlpha(border, .7f));
-            Text(new Rect(rect.x + 6, rect.yMax - 34, rect.width - 12, 34), character.displayName,
-                character.displayName.Length > 9 ? 18 : 22, p1 || p2 ? Gold : Paper, technical, TextAnchor.MiddleCenter);
+            // Frosted bottom nameplate inside card
+            var nameBand = new Rect(rect.x + 4, rect.yMax - 35, rect.width - 8, 31);
+            Box(nameBand, new Color(.035f, .045f, .11f, .88f));
+            DuelUiArt.Fill(new Rect(nameBand.x + 4, nameBand.y, nameBand.width - 8, 1.2f), DuelUiArt.WithAlpha(accent, selected ? .82f : .38f));
+            Text(new Rect(rect.x + 6, rect.yMax - 35, rect.width - 12, 31), character.displayName,
+                character.displayName.Length > 10 ? 16 : character.displayName.Length > 8 ? 18 : 21,
+                selected ? Paper : new Color(.84f, .88f, .96f, .92f), technical, TextAnchor.MiddleCenter);
 
-            Frame(rect, border, p1 || p2 ? 3.5f : 1.5f);
-            if (p1 && p2) Frame(new Rect(rect.x + 5, rect.y + 5, rect.width - 10, rect.height - 10), Cyan, 3f);
-            if (p1) Tag(new Rect(rect.x - 4, rect.y - 11, 54, 28), "P1", Pink, 8f);
-            if (p2) Tag(new Rect(rect.xMax - 50, rect.y - 11, 54, 28), "P2", Cyan, -8f);
-            if (p1 || p2) DuelUiArt.Draw(new Rect(rect.xMax - 22, rect.yMax - 52, 18, 18), DuelUiArt.Sparkle, Gold);
+            // Dual-pick inner cyan glow line when both P1 & P2 pick the same fighter
+            if (p1 && p2)
+                DuelUiArt.HudPanel(new Rect(rect.x + 5, rect.y + 5, rect.width - 10, rect.height - 10), Color.clear, Cyan, .45f, 14f, false, 0f);
+
+            // Luminous chamfered P1 / P2 corner badge tags
+            if (p1) Tag(new Rect(rect.x - 4, rect.y - 10, 52, 26), "P1", Pink, 8f);
+            if (p2) Tag(new Rect(rect.xMax - 48, rect.y - 10, 52, 26), "P2", Cyan, -8f);
             if (Hit(rect)) SelectCharacter(activePlayer, character.id);
         }
 
@@ -772,24 +981,33 @@ namespace DollFight
             bool hover = rect.Contains(PointerPosition());
             float lift = hover ? -2f : 0f;
             var drawRect = new Rect(rect.x, rect.y + lift, rect.width, rect.height);
-            DuelUiArt.SkewFill(new Rect(rect.x + 7, rect.y + 7, rect.width, rect.height), new Color(0, 0, 0, .52f), 14f);
-            Color fill = hover ? Color.Lerp(color, Color.white, .26f) : color;
-            DuelUiArt.SkewFill(drawRect, fill, 14f);
-            // Animated glossy anime sheen bar (no matrix shear inside BeginGroup)
-            float sweep = Mathf.Repeat(Time.unscaledTime * .75f, 1.8f) - .4f;
-            GUI.BeginGroup(drawRect);
-            DuelUiArt.Draw(new Rect(sweep * drawRect.width, 0, 84f, drawRect.height), DuelUiArt.Sheen, new Color(1f, 1f, 1f, hover ? .40f : .24f));
-            GUI.EndGroup();
-            DuelUiArt.SkewFill(new Rect(drawRect.x + 10, drawRect.y + 8, 5, drawRect.height - 16), Ink, 14f);
-            Text(new Rect(drawRect.x + 20, drawRect.y, drawRect.width - 36, drawRect.height), text,
-                chinese ? 27 : 42, Ink, chinese ? fallback : display, TextAnchor.MiddleCenter, true);
+            DuelUiArt.GlossyActionButton(drawRect, color, 14f, hover, Time.unscaledTime);
+            bool lightSurface = color.r > .85f && color.g > .70f;
+            Color textColor = lightSurface ? Ink : Paper;
+            if (!lightSurface)
+                Text(new Rect(drawRect.x + 12, drawRect.y + 2f, drawRect.width - 24, drawRect.height), text,
+                    chinese ? 28 : 42, new Color(.08f, .02f, .12f, .62f), chinese ? fallback : display, TextAnchor.MiddleCenter, true);
+            Text(new Rect(drawRect.x + 12, drawRect.y, drawRect.width - 24, drawRect.height), text,
+                chinese ? 28 : 42, textColor, chinese ? fallback : display, TextAnchor.MiddleCenter, true);
         }
 
         void Tag(Rect rect, string text, Color color, float cut = 8f)
         {
-            DuelUiArt.SkewFill(new Rect(rect.x + 3, rect.y + 3, rect.width, rect.height), new Color(0, 0, 0, .45f), cut);
+            DuelUiArt.Draw(new Rect(rect.x - 10, rect.y - 8, rect.width + 20, rect.height + 16), DuelUiArt.Glow, DuelUiArt.WithAlpha(color, .55f));
+            DuelUiArt.SkewFill(new Rect(rect.x + 2, rect.y + 3, rect.width, rect.height), new Color(0, 0, 0, .48f), cut);
             DuelUiArt.SkewFill(rect, color, cut);
-            Text(rect, text, 20, Ink, technical, TextAnchor.MiddleCenter, true);
+            DuelUiArt.SkewFill(new Rect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height * .38f), new Color(1f, 1f, 1f, .24f), cut);
+            Text(rect, text, 19, Ink, technical, TextAnchor.MiddleCenter, true);
+        }
+
+        void GlowHeadline(Rect rect, string text, int size, Color top, Color bottom, Color glow,
+            float glowRadius = 5.5f, float glowAlpha = .42f, TextAnchor alignment = TextAnchor.MiddleLeft, bool metallicBevel = false)
+        {
+            style.font = display;
+            style.fontSize = size;
+            style.fontStyle = FontStyle.Normal;
+            style.alignment = alignment;
+            DuelUiArt.GlowGradientLettering(rect, text, style, top, bottom, glow, glowRadius, glowAlpha, metallicBevel);
         }
 
         void Headline(Rect rect, string text, int size, Color top, Color bottom, float outline = 3f,
@@ -822,14 +1040,6 @@ namespace DollFight
         }
 
         static void Frame(Rect rect, Color color, float width) => DuelUiArt.Frame(rect, color, width);
-
-        static void Slash(Rect rect, float angle, Color color)
-        {
-            var matrix = GUI.matrix;
-            GUI.matrix = DuelUiArt.RotateLocal(matrix, rect.center, angle);
-            Box(rect, color);
-            GUI.matrix = matrix;
-        }
 
         static bool Hit(Rect rect)
         {

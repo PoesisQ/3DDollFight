@@ -39,10 +39,23 @@ namespace AstraUnity
         PoseRayFrame lastFusedRays;
         // The body clock is relative to the sender session. AgeSeconds is measured
         // locally from arrival, so the sender and Unity clocks need no shared epoch.
-        double poseTime;
+        const double DisplayStallGrace = .45, BodySwitchGrace = .45;
+        const float NearPelvisRadiusMm = 750f, NearPelvisVerticalMm = 550f;
+        const float PlayZoneMinZ = 1500f, PlayZoneMaxZ = 3400f, PlayZoneMaxXRatio = .45f;
+        double poseTime, lastSelectedSeenTime;
+        Vector3 lastSelectedHipMm;
+        bool hasSelectedHip;
 
-        public SkeletonBody SampleBody(bool displayLead) =>
-            IsReceiving ? poseEstimator.Sample(displayLead ? AgeSeconds : 0, displayLead) : null;
+        public SkeletonBody SampleBody(bool displayLead)
+        {
+            if (!IsReceiving) return null;
+            double age = displayLead
+                ? (AgeSeconds <= DisplayStallGrace ? Math.Min(AgeSeconds, AstraPoseEstimator.Horizon) : AgeSeconds)
+                : 0;
+            return poseEstimator.Sample(age, displayLead);
+        }
+
+        public bool IsJointRecovering(JointType type) => poseEstimator.IsRecovering(type);
 
         public bool TryPredictPosition(JointType type, out Vector3 millimeters) =>
             poseEstimator.TryPredictPosition(type, AgeSeconds, out millimeters);
@@ -103,6 +116,7 @@ namespace AstraUnity
             if (RaySource == null) RaySource = GetComponent<AstraHandReceiver>();
             poseEstimator.Reset();
             LatestFrame = null; AcceptedFrames = 0; LastError = null; lastAcceptedTicks = 0; SelectedBodyId = 0;
+            lastSelectedSeenTime = double.NegativeInfinity; hasSelectedHip = false;
             FramesWithBody = 0; SessionsSeen = 0; sessionSeen = null; lastAcceptedHadBody = false;
             lock (gate) { pending = null; workerError = null; }
             TryBind(true);
@@ -163,6 +177,8 @@ namespace AstraUnity
             poseEstimator.Reset();
             LatestFrame = null;
             SelectedBodyId = 0;
+            lastSelectedSeenTime = double.NegativeInfinity;
+            hasSelectedHip = false;
             AstraSkeletonReceiver owner;
             if (owners.TryGetValue(port, out owner) && owner == this) owners.Remove(port);
             nextBindAttempt = 0f;
@@ -211,6 +227,8 @@ namespace AstraUnity
                 if (newSession)
                 {
                     SelectedBodyId = 0;
+                    lastSelectedSeenTime = double.NegativeInfinity;
+                    hasSelectedHip = false;
                     poseEstimator.Reset();
                     poseTime = 0;
                 }
@@ -273,15 +291,107 @@ namespace AstraUnity
         {
             SkeletonBody selected = null;
             foreach (var body in frame.bodies)
-                if (body.IsTracked && body.id == SelectedBodyId) { selected = body; break; }
+                if (body != null && body.IsTracked && body.id == SelectedBodyId) { selected = body; break; }
 
-            // Select deterministically only when the previous person is no longer tracked.
+            if (selected == null && SelectedBodyId != 0)
+            {
+                // Adopt a mid-spin SDK ID reassignment within 0.75 m horizontal pelvis radius immediately.
+                if (hasSelectedHip)
+                {
+                    float bestDistSq = NearPelvisRadiusMm * NearPelvisRadiusMm;
+                    foreach (var body in frame.bodies)
+                    {
+                        if (body == null || !body.IsTracked || !TryGetTorsoMm(body, out var hip)) continue;
+                        float dx = hip.x - lastSelectedHipMm.x, dz = hip.z - lastSelectedHipMm.z;
+                        float horizSq = dx * dx + dz * dz;
+                        if (horizSq <= bestDistSq && Mathf.Abs(hip.y - lastSelectedHipMm.y) <= NearPelvisVerticalMm)
+                        {
+                            bestDistSq = horizSq;
+                            selected = body;
+                        }
+                    }
+                }
+                // Hold the pinned ID across short blinks instead of jumping onto a foreground bystander.
+                if (selected == null && poseTime - lastSelectedSeenTime < BodySwitchGrace)
+                {
+                    frame.bodies = Array.Empty<SkeletonBody>();
+                    return;
+                }
+            }
+
             if (selected == null)
+            {
                 foreach (var body in frame.bodies)
-                    if (body.IsTracked && (selected == null || body.id < selected.id)) selected = body;
+                {
+                    if (body == null || !body.IsTracked) continue;
+                    if (selected == null || IsBetterCandidate(body, selected)) selected = body;
+                }
+            }
 
-            SelectedBodyId = selected == null ? 0 : selected.id;
-            frame.bodies = selected == null ? Array.Empty<SkeletonBody>() : new[] { selected };
+            if (selected != null)
+            {
+                SelectedBodyId = selected.id;
+                lastSelectedSeenTime = poseTime;
+                if (TryGetTorsoMm(selected, out var hip))
+                {
+                    lastSelectedHipMm = hip;
+                    hasSelectedHip = true;
+                }
+                frame.bodies = new[] { selected };
+            }
+            else
+            {
+                SelectedBodyId = 0;
+                if (poseTime - lastSelectedSeenTime >= 3.5) hasSelectedHip = false;
+                frame.bodies = Array.Empty<SkeletonBody>();
+            }
+        }
+
+        private static bool TryGetTorsoMm(SkeletonBody body, out Vector3 position)
+        {
+            foreach (var kind in new[] { JointType.BaseSpine, JointType.MidSpine, JointType.ShoulderSpine })
+            {
+                var joint = body.Joint(kind);
+                if (joint != null && joint.status > 0 && float.IsFinite(joint.position.z) && joint.position.z > 100f)
+                {
+                    position = joint.position;
+                    return true;
+                }
+            }
+            position = Vector3.zero;
+            return false;
+        }
+
+        private bool IsNearLastPelvis(SkeletonBody body)
+        {
+            if (!hasSelectedHip || !TryGetTorsoMm(body, out var hip)) return false;
+            float dx = hip.x - lastSelectedHipMm.x, dz = hip.z - lastSelectedHipMm.z;
+            return dx * dx + dz * dz <= NearPelvisRadiusMm * NearPelvisRadiusMm &&
+                   Mathf.Abs(hip.y - lastSelectedHipMm.y) <= NearPelvisVerticalMm;
+        }
+
+        private static int PlayZoneRank(SkeletonBody body, out int confidentJoints)
+        {
+            confidentJoints = 0;
+            if (body.joints != null)
+                foreach (var j in body.joints)
+                    if (j != null && j.status >= 2) confidentJoints++;
+            if (!TryGetTorsoMm(body, out var hip)) return 0;
+            bool depthOk = hip.z >= PlayZoneMinZ && hip.z <= PlayZoneMaxZ;
+            bool centerOk = Mathf.Abs(hip.x) <= PlayZoneMaxXRatio * hip.z;
+            return depthOk && centerOk ? 2 : depthOk ? 1 : 0;
+        }
+
+        private bool IsBetterCandidate(SkeletonBody candidate, SkeletonBody current)
+        {
+            bool candNear = IsNearLastPelvis(candidate);
+            bool currNear = IsNearLastPelvis(current);
+            if (candNear != currNear) return candNear;
+            int candZone = PlayZoneRank(candidate, out int candSure);
+            int currZone = PlayZoneRank(current, out int currSure);
+            if (candZone != currZone) return candZone > currZone;
+            if (candSure != currSure) return candSure > currSure;
+            return candidate.id < current.id;
         }
 
         public Vector3 ToLocalPosition(Vector3 millimeters)
@@ -311,6 +421,7 @@ namespace AstraUnity
             CloseSocket();
             poseEstimator.Reset();
             LatestFrame = null; SelectedBodyId = 0;
+            lastSelectedSeenTime = double.NegativeInfinity; hasSelectedHip = false;
             lock (gate) pending = null;
         }
 

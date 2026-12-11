@@ -14,6 +14,14 @@ namespace AstraUnity
         readonly Quaternion[] liveBind = new Quaternion[23];
         readonly RotationOneEuro[] rotations = new RotationOneEuro[23];
         Quaternion pelvisReference, chestReference, pelvisDelta, chestDelta;
+        Quaternion pendingPelvisDelta, pendingChestDelta;
+        int pelvisFlipCount, chestFlipCount;
+        bool visualAligning;
+        float visualAlignStartedAt;
+        Vector3 alignFromRight, alignToRight;
+        Quaternion alignFromPelvisRef, alignFromChestRef, alignToRef;
+        const float VisualAlignDuration = .35f;
+        const float MaxTorsoDegreesPerSecond = 540f;
         Vector3 headReference;
         float legScale = 1f;
 
@@ -46,9 +54,13 @@ namespace AstraUnity
                 if (delta.w < 0f) delta = new Quaternion(-delta.x, -delta.y, -delta.z, -delta.w);
                 Vector3 axis = new Vector3(delta.x, delta.y, delta.z);
                 float sinHalf = axis.magnitude;
-                Vector3 speed = sinHalf > 1e-6f
-                    ? axis * (2f * Mathf.Atan2(sinHalf, delta.w) / (sinHalf * dt)) : Vector3.zero;
-                angularVelocity = Vector3.Lerp(angularVelocity, speed, Alpha(8f, dt));
+                float stepRad = sinHalf > 1e-6f ? 2f * Mathf.Atan2(sinHalf, delta.w) : 0f;
+                Vector3 speed = sinHalf > 1e-6f ? axis * (stepRad / (sinHalf * dt)) : Vector3.zero;
+                // Cap angular speed driving One-Euro cutoff at 18 rad/s (preserving fast 30 deg/frame turns)
+                // and damp single-frame >75 deg cross-product inversions so topological flips cannot blow cutoffHz open.
+                Vector3 cutoffDrive = Vector3.ClampMagnitude(speed, 18f);
+                if (stepRad > 75f * Mathf.Deg2Rad && dt < .1f) cutoffDrive *= .2f;
+                angularVelocity = Vector3.Lerp(angularVelocity, cutoffDrive, Alpha(8f, dt));
                 // beta in Hz per rad/s. Opposite directions cancel in the derivative
                 // low-pass, so alternating stationary jitter barely lifts the cutoff.
                 float cutoffHz = restingHz + 1.8f * angularVelocity.magnitude;
@@ -99,26 +111,39 @@ namespace AstraUnity
 
         void ResetVisualOrientation()
         {
-            hasVisualOrientation = visualBackFacing = sidesSwapped = calibratedWithVisual = false;
+            hasVisualOrientation = visualBackFacing = sidesSwapped = calibratedWithVisual = visualAligning = false;
             visualConfidence = visualChestYaw = visualPelvisYaw = visualHeadYaw = 0f;
+            pelvisFlipCount = chestFlipCount = 0;
             lastVisualOrientationAt = -100f;
             visualOrientationSession = null;
         }
 
-        void AlignCalibrationToVisualCamera()
+        void AlignCalibrationToVisualCamera(float now)
         {
             if (!Calibrated || !hasVisualOrientation || calibratedWithVisual ||
                 receiver == null || modelDepth.sqrMagnitude < .5f) return;
             Vector3 cameraRight = receiver.ToWorldPosition(Vector3.right * 1000f) - receiver.ToWorldPosition(Vector3.zero);
             cameraRight.y = 0f;
-            if (cameraRight.sqrMagnitude >= .0001f)
-            {
-                sourceRight = cameraRight.normalized;
-                sourceDepth = Vector3.Cross(sourceRight, Vector3.up);
-            }
-            Quaternion neutral = Quaternion.LookRotation(modelDepth, Vector3.up);
-            pelvisReference = chestReference = neutral;
+            alignFromRight = sourceRight.sqrMagnitude > .5f ? sourceRight : Vector3.right;
+            alignToRight = cameraRight.sqrMagnitude >= .0001f ? cameraRight.normalized : alignFromRight;
+            alignFromPelvisRef = pelvisReference;
+            alignFromChestRef = chestReference;
+            alignToRef = Quaternion.LookRotation(modelDepth, Vector3.up);
+            visualAlignStartedAt = now;
+            visualAligning = true;
             calibratedWithVisual = true;
+        }
+
+        void StepVisualCalibrationAlignment(float now)
+        {
+            if (!visualAligning || !Calibrated) return;
+            float duration = Application.isPlaying ? VisualAlignDuration : 0f;
+            float t = duration > 1e-4f ? Mathf.Clamp01((now - visualAlignStartedAt) / duration) : 1f;
+            float smooth = t * t * (3f - 2f * t);
+            RebuildSourceBasis(Vector3.Slerp(alignFromRight, alignToRight, smooth), cameraPitchRad);
+            pelvisReference = Quaternion.Slerp(alignFromPelvisRef, alignToRef, smooth);
+            chestReference = Quaternion.Slerp(alignFromChestRef, alignToRef, smooth);
+            if (t >= 1f) visualAligning = false;
         }
 
         void RefreshVisualOrientation(float now)
@@ -134,9 +159,11 @@ namespace AstraUnity
                 visualHeadYaw = frame.headYaw;
                 lastVisualOrientationAt = now - (float)handReceiver.AgeSeconds;
                 visualOrientationSession = frame.session;
-                AlignCalibrationToVisualCamera();
+                AlignCalibrationToVisualCamera(now);
+                StepVisualCalibrationAlignment(now);
                 return;
             }
+            StepVisualCalibrationAlignment(now);
             if (frame != null && !frame.hasBodyOrientation && frame.session != visualOrientationSession)
             {
                 hasVisualOrientation = sidesSwapped = false;
@@ -255,9 +282,11 @@ namespace AstraUnity
             }
             Quaternion neutral = Quaternion.LookRotation(modelDepth, Vector3.up);
             calibratedWithVisual = hasVisualOrientation;
+            visualAligning = false;
             if (hasVisualOrientation || !tPose || !TorsoFrame(body, true, out pelvisReference)) pelvisReference = neutral;
             if (hasVisualOrientation || !tPose || !TorsoFrame(body, false, out chestReference)) chestReference = neutral;
             pelvisDelta = chestDelta = Quaternion.identity;
+            pelvisFlipCount = chestFlipCount = 0;
             if (!tPose || !Direction(body, (int)JointType.Neck, (int)JointType.Head, out headReference))
                 headReference = Vector3.up;
             // SDK deltas are relative to the person's calibration pose. Only
@@ -347,6 +376,17 @@ namespace AstraUnity
                 if (orthoForward.sqrMagnitude < .01f) orthoForward = forward;
                 return RetargetRotation.TryFrame(orthoForward, up, out frame);
             }
+            // Without visual orientation, freeze cross-product yaw in the side-on degeneracy zone (< 110 mm span)
+            // so depth speckle on nearly overlapping shoulders/hips cannot invert torso heading.
+            var leftFallback = body.Joint(pelvis ? JointType.LeftHip : JointType.LeftShoulder);
+            var rightFallback = body.Joint(pelvis ? JointType.RightHip : JointType.RightShoulder);
+            if (leftFallback == null || rightFallback == null || leftFallback.status < 1 || rightFallback.status < 1)
+                return false;
+            Vector3 horizontalSpan = MapSensorOffset(
+                receiver.ToWorldPosition(rightFallback.position) - receiver.ToWorldPosition(leftFallback.position));
+            horizontalSpan.y = 0f;
+            if (horizontalSpan.magnitude < .11f) return false;
+
             if (!Direction(body, pelvis ? (int)JointType.LeftHip : (int)JointType.LeftShoulder,
                     pelvis ? (int)JointType.RightHip : (int)JointType.RightShoulder, out var right) ||
                 !Direction(body, pelvis ? (int)JointType.BaseSpine : (int)JointType.MidSpine,
@@ -355,16 +395,51 @@ namespace AstraUnity
             return crossForward.sqrMagnitude > .01f && RetargetRotation.TryFrame(crossForward, spineUp, out frame);
         }
 
-        Quaternion TorsoDelta(SkeletonBody body, bool pelvis, Quaternion reference, Quaternion previous)
+        Quaternion TorsoDelta(SkeletonBody body, bool pelvis, Quaternion reference, Quaternion previous, float deltaTime)
         {
-            if (TorsoFrame(body, pelvis, out var frame)) return frame * Quaternion.Inverse(reference);
-            // A desk can hide both hips while the lower spine still measures lean.
+            if (TorsoFrame(body, pelvis, out var frame))
+            {
+                Quaternion candidate = frame * Quaternion.Inverse(reference);
+                // Require 2-frame confirmation on >75 deg single-frame jumps when RGB visual yaw is absent.
+                if (!hasVisualOrientation && Quaternion.Angle(previous, candidate) > 75f)
+                {
+                    int count = pelvis ? pelvisFlipCount : chestFlipCount;
+                    Quaternion pending = pelvis ? pendingPelvisDelta : pendingChestDelta;
+                    if (count > 0 && Quaternion.Angle(pending, candidate) < 45f)
+                    {
+                        if (pelvis) pelvisFlipCount = 0; else chestFlipCount = 0;
+                    }
+                    else
+                    {
+                        if (pelvis) { pendingPelvisDelta = candidate; pelvisFlipCount = 1; }
+                        else { pendingChestDelta = candidate; chestFlipCount = 1; }
+                        return previous;
+                    }
+                }
+                else
+                {
+                    if (pelvis) pelvisFlipCount = 0; else chestFlipCount = 0;
+                }
+                if (Application.isPlaying && deltaTime > 0f)
+                {
+                    float maxStep = MaxTorsoDegreesPerSecond * Mathf.Clamp(deltaTime, .005f, .1f);
+                    candidate = Quaternion.RotateTowards(previous, candidate, maxStep);
+                }
+                return candidate;
+            }
+            // A desk or side-on stance (< 110 mm span) hides the lateral axis while the spine still measures lean.
             // Keep the last heading and fit the surviving vertical segment.
             if (!Direction(body, pelvis ? (int)JointType.BaseSpine : (int)JointType.MidSpine,
                     pelvis ? (int)JointType.MidSpine : (int)JointType.ShoulderSpine, out var up)) return previous;
-            Vector3 right = previous * (reference * Vector3.right);
-            return RetargetRotation.TryFrame(Vector3.Cross(right, up), up, out frame)
-                ? frame * Quaternion.Inverse(reference) : previous;
+            Vector3 heldRight = previous * (reference * Vector3.right);
+            if (!RetargetRotation.TryFrame(Vector3.Cross(heldRight, up), up, out frame)) return previous;
+            Quaternion leanCandidate = frame * Quaternion.Inverse(reference);
+            if (Application.isPlaying && deltaTime > 0f)
+            {
+                float maxStep = MaxTorsoDegreesPerSecond * Mathf.Clamp(deltaTime, .005f, .1f);
+                leanCandidate = Quaternion.RotateTowards(previous, leanCandidate, maxStep);
+            }
+            return leanCandidate;
         }
 
         bool JointFrame(SkeletonBody body, JointType kind, out Quaternion frame)
@@ -398,8 +473,8 @@ namespace AstraUnity
             foreach (int i in driven)
                 if (liveBones[i] != null) liveBones[i].localRotation = rotations[i].value;
 
-            pelvisDelta = TorsoDelta(body, true, pelvisReference, pelvisDelta);
-            chestDelta = TorsoDelta(body, false, chestReference, chestDelta);
+            pelvisDelta = TorsoDelta(body, true, pelvisReference, pelvisDelta, deltaTime);
+            chestDelta = TorsoDelta(body, false, chestReference, chestDelta, deltaTime);
             Drive(0, pelvisDelta);
             bool upperChest = liveBones[UpperChest] != null;
             Drive(1, Quaternion.Slerp(pelvisDelta, chestDelta, upperChest ? .25f : .25f / .60f));
@@ -602,13 +677,14 @@ namespace AstraUnity
             var shoulder = body.Joint(limb.start);
             var wrist = body.Joint(limb.end);
             int wristStatus = wrist?.status ?? 0;
-            if (shoulder == null || shoulder.status == 0 || now - lastBodyAt > .3f) return false;
+            if (shoulder == null || shoulder.status == 0 || now - lastBodyAt > .45f) return false;
 
             Vector3 target;
             bool sdkWrist = wristStatus == 2, measured = sdkWrist;
+            bool elbowTracked = elbowSeen && body.Joint(limb.middle).status == 2;
             if (sdkWrist)
             {
-                if (shoulder.status != 2 || (elbowSeen && body.Joint(limb.middle).status == 2)) return false;
+                if (shoulder.status != 2) return false;
                 target = wrist.position;
                 if (target.z < 200f || target.z > 8000f || shoulder.position.z < 200f || shoulder.position.z > 8000f)
                     return false;
@@ -623,7 +699,17 @@ namespace AstraUnity
             float a = limb.upperLength, b = limb.lowerLength, distance = span.magnitude;
             if (distance < .0001f || a <= .001f || b <= .001f) return false;
             if (sdkWrist && distance > 1.3f * (a + b)) return false;
-            if (elbowSeen)
+            if (sdkWrist && elbowTracked)
+            {
+                // During a straight forward punch toward the lens, the forearm/fist occludes the elbow
+                // and the SDK biases elbow depth toward the torso even while reporting status == 2.
+                // Override with wrist-driven IK only when that bias shortens forward punch reach by > 6%.
+                float rawLen = delta.magnitude;
+                bool forwardPunch = rawLen > 1f && -delta.z >= .62f * rawLen && distance >= .68f * (a + b);
+                float posedReach = (upper * a + lower * b).magnitude;
+                if (!forwardPunch || posedReach >= Mathf.Min(distance, a + b) * .94f) return false;
+            }
+            else if (elbowSeen)
             {
                 Vector3 toWrist = span - upper * a;
                 // A low-confidence elbow can still be the previous dangling elbow.

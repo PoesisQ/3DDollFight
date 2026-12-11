@@ -1,4 +1,5 @@
 {
+  "model": "DCT-Manifold-siMLPe",
   "clips": {
     "train": [
       "cmu_boxing",
@@ -20,16 +21,17 @@
     ]
   },
   "windows": {
-    "train": 2890,
-    "validation": 391
+    "train": 8670,
+    "validation": 782
   },
   "test_windows": {
     "P1": 219,
     "P2": 442
   },
-  "selected_epoch": 48,
-  "parameters": 11810,
-  "numpy_forward_ms": 0.03231390001019463,
+  "selected_epoch": 53,
+  "cmu_validation_mpjpe_mm": 93.53,
+  "parameters": 1056,
+  "numpy_forward_ms": 0.5745013999985531,
   "test_sha256": {
     "P1-joints.csv": "7bae2a97cca28402666a9116afdf26419859aa4540fd05e80de22d800fe725df",
     "P2-joints.csv": "50660c99c63098c9dbe0536dfcaef12849baab14ca20ffc6a70d83185b919cf0"
@@ -37,61 +39,73 @@
   "results": {
     "body": {
       "2": {
-        "scored": 11239,
+        "scored": 11480,
         "eligible": 11480,
         "mpjpe_mm": {
-          "hold": 15.78,
-          "kalman": 22.23,
-          "mlp": 28.64
+          "hold": 16.26,
+          "tree_hold": 16.14,
+          "kalman": 23.06,
+          "legacy_mlp": 29.2,
+          "mlp": 18.81
         }
       },
       "3": {
-        "scored": 11185,
+        "scored": 11463,
         "eligible": 11463,
         "mpjpe_mm": {
-          "hold": 19.71,
-          "kalman": 27.19,
-          "mlp": 36.01
+          "hold": 20.57,
+          "tree_hold": 20.4,
+          "kalman": 27.78,
+          "legacy_mlp": 36.95,
+          "mlp": 22.7
         }
       }
     },
     "masked_limb": {
       "2": {
-        "scored": 1077,
+        "scored": 1293,
         "eligible": 1293,
         "mpjpe_mm": {
-          "hold": 39.49,
-          "kalman": 52.31,
-          "mlp": 55.86
+          "hold": 37.62,
+          "tree_hold": 36.7,
+          "kalman": 43.56,
+          "legacy_mlp": 54.96,
+          "mlp": 37.11
         }
       },
       "3": {
-        "scored": 1055,
+        "scored": 1283,
         "eligible": 1283,
         "mpjpe_mm": {
-          "hold": 44.53,
-          "kalman": 58.35,
-          "mlp": 64.92
+          "hold": 43.86,
+          "tree_hold": 42.53,
+          "kalman": 49.42,
+          "legacy_mlp": 65.72,
+          "mlp": 42.92
         }
       }
     },
     "fast_masked_joint": {
       "2": {
-        "scored": 118,
+        "scored": 119,
         "eligible": 119,
         "mpjpe_mm": {
-          "hold": 114.1,
-          "kalman": 173.48,
-          "mlp": 131.68
+          "hold": 113.73,
+          "tree_hold": 122.9,
+          "kalman": 139.45,
+          "legacy_mlp": 131.3,
+          "mlp": 121.92
         }
       },
       "3": {
-        "scored": 105,
+        "scored": 116,
         "eligible": 116,
         "mpjpe_mm": {
-          "hold": 125.2,
-          "kalman": 191.51,
-          "mlp": 146.32
+          "hold": 134.93,
+          "tree_hold": 140.18,
+          "kalman": 161.25,
+          "legacy_mlp": 155.25,
+          "mlp": 140.25
         }
       }
     }
@@ -109,11 +123,13 @@
       "body_during_occlusion": {
         "2": {
           "eligible": 400,
-          "scored": 362,
+          "scored": 378,
           "mpjpe_mm": {
-            "hold": 15.17,
-            "kalman": 13.9,
-            "mlp": 25.16
+            "hold": 19.27,
+            "tree_hold": 19.76,
+            "kalman": 16.01,
+            "legacy_mlp": 29.1,
+            "mlp": 14.28
           },
           "per_method": {
             "hold": {
@@ -121,25 +137,37 @@
               "abstained": 22,
               "available_mpjpe_mm": 19.27
             },
+            "tree_hold": {
+              "predicted": 378,
+              "abstained": 22,
+              "available_mpjpe_mm": 19.76
+            },
             "kalman": {
-              "predicted": 362,
-              "abstained": 38,
-              "available_mpjpe_mm": 13.9
+              "predicted": 378,
+              "abstained": 22,
+              "available_mpjpe_mm": 16.01
+            },
+            "legacy_mlp": {
+              "predicted": 400,
+              "abstained": 0,
+              "available_mpjpe_mm": 61.69
             },
             "mlp": {
               "predicted": 400,
               "abstained": 0,
-              "available_mpjpe_mm": 61.69
+              "available_mpjpe_mm": 31.11
             }
           }
         },
         "3": {
           "eligible": 400,
-          "scored": 358,
+          "scored": 378,
           "mpjpe_mm": {
-            "hold": 16.15,
-            "kalman": 14.53,
-            "mlp": 29.81
+            "hold": 21.45,
+            "tree_hold": 21.95,
+            "kalman": 17.88,
+            "legacy_mlp": 35.03,
+            "mlp": 16.63
           },
           "per_method": {
             "hold": {
@@ -147,15 +175,25 @@
               "abstained": 22,
               "available_mpjpe_mm": 21.45
             },
+            "tree_hold": {
+              "predicted": 378,
+              "abstained": 22,
+              "available_mpjpe_mm": 21.95
+            },
             "kalman": {
-              "predicted": 358,
-              "abstained": 42,
-              "available_mpjpe_mm": 14.53
+              "predicted": 378,
+              "abstained": 22,
+              "available_mpjpe_mm": 17.88
+            },
+            "legacy_mlp": {
+              "predicted": 400,
+              "abstained": 0,
+              "available_mpjpe_mm": 66.86
             },
             "mlp": {
               "predicted": 400,
               "abstained": 0,
-              "available_mpjpe_mm": 66.86
+              "available_mpjpe_mm": 33.29
             }
           }
         }
@@ -163,11 +201,13 @@
       "masked_at_anchor_and_target": {
         "2": {
           "eligible": 42,
-          "scored": 12,
+          "scored": 26,
           "mpjpe_mm": {
-            "hold": 61.21,
-            "kalman": 37.73,
-            "mlp": 68.73
+            "hold": 96.75,
+            "tree_hold": 103.52,
+            "kalman": 97.68,
+            "legacy_mlp": 102.84,
+            "mlp": 101.39
           },
           "per_method": {
             "hold": {
@@ -175,25 +215,37 @@
               "abstained": 16,
               "available_mpjpe_mm": 96.75
             },
+            "tree_hold": {
+              "predicted": 26,
+              "abstained": 16,
+              "available_mpjpe_mm": 103.52
+            },
             "kalman": {
-              "predicted": 12,
-              "abstained": 30,
-              "available_mpjpe_mm": 37.73
+              "predicted": 26,
+              "abstained": 16,
+              "available_mpjpe_mm": 97.68
+            },
+            "legacy_mlp": {
+              "predicted": 42,
+              "abstained": 0,
+              "available_mpjpe_mm": 299.46
             },
             "mlp": {
               "predicted": 42,
               "abstained": 0,
-              "available_mpjpe_mm": 299.46
+              "available_mpjpe_mm": 196.23
             }
           }
         },
         "3": {
           "eligible": 38,
-          "scored": 8,
+          "scored": 24,
           "mpjpe_mm": {
-            "hold": 69.12,
-            "kalman": 37.93,
-            "mlp": 71.92
+            "hold": 118.87,
+            "tree_hold": 125.52,
+            "kalman": 117.84,
+            "legacy_mlp": 126.43,
+            "mlp": 122.96
           },
           "per_method": {
             "hold": {
@@ -201,15 +253,25 @@
               "abstained": 14,
               "available_mpjpe_mm": 118.87
             },
+            "tree_hold": {
+              "predicted": 24,
+              "abstained": 14,
+              "available_mpjpe_mm": 125.52
+            },
             "kalman": {
-              "predicted": 8,
-              "abstained": 30,
-              "available_mpjpe_mm": 37.93
+              "predicted": 24,
+              "abstained": 14,
+              "available_mpjpe_mm": 117.84
+            },
+            "legacy_mlp": {
+              "predicted": 38,
+              "abstained": 0,
+              "available_mpjpe_mm": 304.84
             },
             "mlp": {
               "predicted": 38,
               "abstained": 0,
-              "available_mpjpe_mm": 304.84
+              "available_mpjpe_mm": 207.25
             }
           }
         }
@@ -217,11 +279,13 @@
       "masked_beyond_180ms": {
         "2": {
           "eligible": 30,
-          "scored": 0,
+          "scored": 14,
           "mpjpe_mm": {
-            "hold": null,
-            "kalman": null,
-            "mlp": null
+            "hold": 127.21,
+            "tree_hold": 135.22,
+            "kalman": 133.22,
+            "legacy_mlp": 132.08,
+            "mlp": 133.78
           },
           "per_method": {
             "hold": {
@@ -229,25 +293,37 @@
               "abstained": 16,
               "available_mpjpe_mm": 127.21
             },
+            "tree_hold": {
+              "predicted": 14,
+              "abstained": 16,
+              "available_mpjpe_mm": 135.22
+            },
             "kalman": {
-              "predicted": 0,
-              "abstained": 30,
-              "available_mpjpe_mm": null
+              "predicted": 14,
+              "abstained": 16,
+              "available_mpjpe_mm": 133.22
+            },
+            "legacy_mlp": {
+              "predicted": 30,
+              "abstained": 0,
+              "available_mpjpe_mm": 391.75
             },
             "mlp": {
               "predicted": 30,
               "abstained": 0,
-              "available_mpjpe_mm": 391.75
+              "available_mpjpe_mm": 249.29
             }
           }
         },
         "3": {
           "eligible": 30,
-          "scored": 0,
+          "scored": 16,
           "mpjpe_mm": {
-            "hold": null,
-            "kalman": null,
-            "mlp": null
+            "hold": 143.75,
+            "tree_hold": 151.36,
+            "kalman": 146.81,
+            "legacy_mlp": 153.69,
+            "mlp": 148.58
           },
           "per_method": {
             "hold": {
@@ -255,16 +331,106 @@
               "abstained": 14,
               "available_mpjpe_mm": 143.75
             },
+            "tree_hold": {
+              "predicted": 16,
+              "abstained": 14,
+              "available_mpjpe_mm": 151.36
+            },
             "kalman": {
-              "predicted": 0,
-              "abstained": 30,
-              "available_mpjpe_mm": null
+              "predicted": 16,
+              "abstained": 14,
+              "available_mpjpe_mm": 146.81
+            },
+            "legacy_mlp": {
+              "predicted": 30,
+              "abstained": 0,
+              "available_mpjpe_mm": 366.95
             },
             "mlp": {
               "predicted": 30,
               "abstained": 0,
-              "available_mpjpe_mm": 366.95
+              "available_mpjpe_mm": 243.4
             }
+          }
+        }
+      }
+    }
+  },
+  "dual_capture_20261210": {
+    "windows": {
+      "P1": 1976,
+      "P2": 2193
+    },
+    "results": {
+      "body": {
+        "2": {
+          "scored": 72715,
+          "eligible": 72715,
+          "mpjpe_mm": {
+            "hold": 25.15,
+            "tree_hold": 24.5,
+            "kalman": 28.11,
+            "legacy_mlp": 31.84,
+            "mlp": 25.29
+          }
+        },
+        "3": {
+          "scored": 72430,
+          "eligible": 72430,
+          "mpjpe_mm": {
+            "hold": 34.28,
+            "tree_hold": 33.62,
+            "kalman": 35.55,
+            "legacy_mlp": 43.04,
+            "mlp": 33.19
+          }
+        }
+      },
+      "masked_limb": {
+        "2": {
+          "scored": 8201,
+          "eligible": 8201,
+          "mpjpe_mm": {
+            "hold": 57.88,
+            "tree_hold": 52.08,
+            "kalman": 53.41,
+            "legacy_mlp": 67.25,
+            "mlp": 49.35
+          }
+        },
+        "3": {
+          "scored": 8148,
+          "eligible": 8148,
+          "mpjpe_mm": {
+            "hold": 70.32,
+            "tree_hold": 64.75,
+            "kalman": 64.79,
+            "legacy_mlp": 83.13,
+            "mlp": 61.45
+          }
+        }
+      },
+      "fast_masked_joint": {
+        "2": {
+          "scored": 978,
+          "eligible": 978,
+          "mpjpe_mm": {
+            "hold": 211.22,
+            "tree_hold": 183.45,
+            "kalman": 157.02,
+            "legacy_mlp": 199.09,
+            "mlp": 154.94
+          }
+        },
+        "3": {
+          "scored": 947,
+          "eligible": 947,
+          "mpjpe_mm": {
+            "hold": 249.74,
+            "tree_hold": 223.27,
+            "kalman": 190.44,
+            "legacy_mlp": 235.49,
+            "mlp": 191.38
           }
         }
       }

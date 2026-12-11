@@ -1,6 +1,6 @@
-^H:\3DDOLLFIGHT\INTEGRATIONS\ASTRA-UNITY-BRIDGE\NATIVE\CMAKELISTS.TXT
+^D:\KEYAN\3DDOLLFIGHT\INTEGRATIONS\ASTRA-UNITY-BRIDGE\NATIVE\CMAKELISTS.TXT
 setlocal
-"C:\Program Files\CMake\bin\cmake.exe" -SH:/3DDollFight/integrations/astra-unity-bridge/native -BH:/3DDollFight/integrations/astra-unity-bridge/build --check-stamp-file H:/3DDollFight/integrations/astra-unity-bridge/build/CMakeFiles/generate.stamp
+"D:\visual studio tools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -SD:/keyan/3DDollFight/integrations/astra-unity-bridge/native -BD:/keyan/3DDollFight/integrations/astra-unity-bridge/build --check-stamp-file D:/keyan/3DDollFight/integrations/astra-unity-bridge/build/CMakeFiles/generate.stamp
 if %errorlevel% neq 0 goto :cmEnd
 :cmEnd
 endlocal & call :cmErrorLevel %errorlevel% & goto :cmDone

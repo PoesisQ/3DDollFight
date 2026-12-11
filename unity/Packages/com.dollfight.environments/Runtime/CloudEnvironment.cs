@@ -1,7 +1,6 @@
 using System.Collections;
 using GaussianSplatting.Runtime;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace DollFight.Environments
 {
@@ -46,7 +45,6 @@ namespace DollFight.Environments
             {
                 duel.GetComponent<DuelArtDirection>().BuildScenery("cloud", !fallback);
                 if (!fallback) ScanCombatEffects.Bind(scan, duel);
-                BuildCloudLighting();
                 var camera = duel.MainCamera;
                 Vector3 eye = fallback ? new Vector3(.13f, 1.66f, -4.71f) : duelCameraPosition;
                 camera.transform.SetPositionAndRotation(eye,
@@ -54,7 +52,7 @@ namespace DollFight.Environments
                 camera.fieldOfView = duelCameraFieldOfView;
                 camera.farClipPlane = 160;
                 camera.allowMSAA = false;
-                camera.backgroundColor = fallback ? new Color(.51f, .61f, .70f) : new Color(0.35f, 0.31f, 0.36f);
+                camera.backgroundColor = RenderSettings.fogColor;
                 duel.Seek(0);
                 // The demo owns playback, including menu and scene transition state.
                 duel.MarkEnvironmentReady();
@@ -64,26 +62,6 @@ namespace DollFight.Environments
             Debug.Log($"CLOUD_READY {status} bounds={scan.localBounds} " +
                 $"scanPosition={scan.transform.position} scanRotation={scan.transform.rotation} " +
                 $"scanScale={scan.transform.localScale}");
-        }
-
-        void BuildCloudLighting()
-        {
-            // Match the bright warm clouds while keeping the inherited key and cool rim.
-            // Run after the demo's shared lighting setup, which otherwise supplies the
-            // darker church ambient. Gaussian scan colours are already baked in the PLY.
-            RenderSettings.ambientMode = AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.48f, 0.47f, 0.48f);
-            RenderSettings.ambientEquatorColor = new Color(0.31f, 0.30f, 0.34f);
-            RenderSettings.ambientGroundColor = new Color(0.19f, 0.18f, 0.21f);
-            var fill = new GameObject("Cloud warm camera-side character fill").AddComponent<Light>();
-            fill.transform.SetParent(transform, false);
-            fill.transform.localRotation = Quaternion.Euler(12, 0, 0);
-            fill.type = LightType.Directional;
-            fill.color = new Color(1, 0.91f, 0.79f);
-            fill.intensity = 0.62f;
-            fill.shadows = LightShadows.None;
-            fill.renderMode = LightRenderMode.ForcePixel;
-            fill.cullingMask = (1 << 8) | (1 << 10) | (1 << 12) | (1 << 13);
         }
 
         void OnGUI()

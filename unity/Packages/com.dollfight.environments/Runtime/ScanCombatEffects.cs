@@ -47,7 +47,7 @@ namespace DollFight.Environments
             else if (hit.contact.action == "ultimate") radius = 3;
             else if (hit.heavy) radius = 2.1f;
             else return;
-            scan.AddImpact(hit.world, radius, hit.contact.attacker == 0 ? DuelUiArt.P1Rose : DuelUiArt.P2Cyan);
+            scan.AddImpact(hit.world, radius, DuelUiArt.TeamPrimary(hit.contact.attacker));
         }
     }
 }

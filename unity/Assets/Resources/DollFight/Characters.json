@@ -11,7 +11,7 @@
       "resourcePath": "DollFight/Characters/TripoB9E9",
       "firstPersonShoulderOffset": { "x": 0, "y": 0 },
       "combatProfile": {
-        "archetype": "均衡反击型", "passive": "拨挡窗口 +0.05 秒，反击倍率 +0.10",
+        "archetype": "均衡反击型", "passive": "拨挡窗口 +0.05 秒，反击倍率 +0.10", "trait": "精准防反",
         "hp": 100, "stepMultiplier": 1.45, "parryBonus": 0.05, "counterBonus": 0.1,
         "heavyGuardMultiplier": 1, "pushKickKnockMultiplier": 1
       }
@@ -27,7 +27,7 @@
       "resourcePath": "TeamCharacter",
       "firstPersonShoulderOffset": { "x": 0.16, "y": 0.12 },
       "combatProfile": {
-        "archetype": "重装压制型", "passive": "重拳释放时可承受轻拳",
+        "archetype": "重装压制型", "passive": "重拳释放时可承受轻拳", "trait": "霸体抗击",
         "hp": 115, "stepMultiplier": 1.25, "heavyArmor": true,
         "heavyGuardMultiplier": 1.25, "pushKickKnockMultiplier": 1
       }
@@ -42,7 +42,7 @@
       "modelKind": "vrm",
       "modelFile": "Darkness_Shibu.vrm",
       "combatProfile": {
-        "archetype": "控距技巧型", "passive": "推掌和前踢击退 +20%",
+        "archetype": "控距技巧型", "passive": "推掌和前踢击退 +20%", "trait": "强力击退",
         "hp": 100, "stepMultiplier": 1.40,
         "heavyGuardMultiplier": 1, "pushKickKnockMultiplier": 1.2
       }
@@ -57,7 +57,7 @@
       "modelKind": "vrm",
       "modelFile": "Sendagaya_Shino.vrm",
       "combatProfile": {
-        "archetype": "敏捷连击型", "passive": "第三击起连击倍率 0.95",
+        "archetype": "敏捷连击型", "passive": "第三击起连击倍率 0.95", "trait": "连段强化",
         "hp": 90, "stepMultiplier": 1.6, "lateComboMultiplier": 0.95,
         "heavyGuardMultiplier": 1, "pushKickKnockMultiplier": 1
       }

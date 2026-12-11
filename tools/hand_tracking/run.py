@@ -344,20 +344,16 @@ def _screen_x(hand: dict) -> float:
     return float(np.mean(screen[:, 0]))
 
 
-# The colour lens' focal length in the 640x480 grid the joints are drawn in,
-# and the numbers the HUD already predicts the torso pixel with. Checked
-# against the sensor rather than trusted: fitting them to the 4944 tracked
-# joints of the 11-29 P1 capture returns 491.80 x 655.60 with the principal
-# point on 320, 240 to two decimals, and reprojecting every one of those
-# joints from its own (u, v, z) lands on the SDK's (x, y) with a median error
-# of 0.14 mm - the rounding in the trace. A pixel and a millimetre therefore
-# mean the same thing here as they do in the body packet.
-FOCAL_X = 491.8
-FOCAL_Y = 655.6
+# Square-pixel 640x480 focal length fitted to live P1/P2 Astra sensors
+# (579.9 and 579.0 px). When factory RGB/IR calibration arrives on the local
+# depth channel, wrist_millimetres back-projects through calibration.world_at
+# directly so baseline translation and lens intrinsics are exact.
+FOCAL_X = 579.5
+FOCAL_Y = 579.5
 WRIST_GRID = (640.0, 480.0)
 
 
-def wrist_millimetres(hand: dict, body, side: str, swapped: bool = False):
+def wrist_millimetres(hand: dict, body, side: str, swapped: bool = False, calibration=None):
     """Where this hand is, in the sensor's millimetres.
 
     The hand packet says how the palm is turned but never where it is, and the
@@ -396,6 +392,10 @@ def wrist_millimetres(hand: dict, body, side: str, swapped: bool = False):
     v = float(screen[skeleton.WRIST][1]) * height
     if not (0.0 <= u <= width and 0.0 <= v <= height):
         return None
+    if calibration is not None:
+        world = calibration.world_at((u, v), depth)
+        if world is not None and np.isfinite(world).all():
+            return (float(world[0]), float(world[1]), float(world[2]))
     x = (u - width * 0.5) * depth / FOCAL_X
     y = (height * 0.5 - v) * depth / FOCAL_Y
     return (x, y, depth)
@@ -1304,12 +1304,8 @@ def main() -> int:
                 for row in body.summary():
                     torso = row.get("torso") or {}
                     z = torso.get("z") or 0.0
-                    # 491.8 / 655.6 are the colour lens numbers --project-world
-                    # projects with; reproducing them here means the log says
-                    # exactly what the bridge drew, and any disagreement between
-                    # u and pred_u is the projection, not the picture.
-                    pred_u = 320.0 + torso.get("x", 0.0) * 491.8 / z if z > 1.0 else 0.0
-                    pred_v = 240.0 - torso.get("y", 0.0) * 655.6 / z if z > 1.0 else 0.0
+                    pred_u = 320.0 + torso.get("x", 0.0) * FOCAL_X / z if z > 1.0 else 0.0
+                    pred_v = 240.0 - torso.get("y", 0.0) * FOCAL_Y / z if z > 1.0 else 0.0
                     u, v = torso.get("u"), torso.get("v")
                     trace.write(
                         f"{now - started:.3f},"
@@ -1400,7 +1396,13 @@ def main() -> int:
                     basis=wire_axes(axes),
                     wrist=surface
                     if surface is not None
-                    else wrist_millimetres(hand, body, side, swapped=astra_swapped),
+                    else wrist_millimetres(
+                        hand,
+                        body,
+                        side,
+                        swapped=astra_swapped,
+                        calibration=depth_frame.calibration if depth_frame is not None else None,
+                    ),
                 )
                 if surface is not None and "wrist" in entry:
                     entry.update(

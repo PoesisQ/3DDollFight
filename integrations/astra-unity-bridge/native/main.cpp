@@ -178,12 +178,67 @@ int g_colorHold = 0;
 // loaded - which is why the skeleton sits a hundred pixels off the player on the
 // two-camera rig and perfectly on him in the single-camera one.
 bool g_projectWorld = false;
-// Astra colour lens, 66.10 x 40.19 degrees, which is what the UVC picture shows
-// too - same lens, same 640x480 frame. The depth lens is 57.85 x 45.03, so
-// projecting with the depth numbers instead puts a correctly placed skeleton at
-// the wrong size: 15% too tall, 18% too wide. Both cameras report the same pair,
-// and the values are used for --project-world unless the stream overrides them.
-float g_focalX = 491.8f, g_focalY = 655.6f;
+// Square-pixel 640x480 pinhole fallback fitted to live Astra P1/P2 depth grids
+// (579.9 and 579.0 px). When factory RGB/IR calibration is readable from the
+// live sensor, projectWorldPixel uses the exact IR->RGB baseline and RGB lens.
+float g_focalX = 579.5f, g_focalY = 579.5f;
+
+struct CameraProjection {
+    bool hasFactory = false;
+    bool depthMirrored = true;
+    orbbec_camera_params params{};
+
+    void reset() {
+        hasFactory = false;
+        depthMirrored = true;
+        params = {};
+    }
+
+    void configure(astra_streamsetconnection_t camera, astra_depthstream_t depth) {
+        reset();
+        if (!camera || !depth) return;
+        bool mirrored = true;
+        if (astra_imagestream_get_mirroring(reinterpret_cast<astra_imagestream_t>(depth), &mirrored) == ASTRA_STATUS_SUCCESS)
+            depthMirrored = mirrored;
+        orbbec_camera_params p{};
+        if (astra_get_orbbec_camera_params(camera, &p) != ASTRA_STATUS_SUCCESS) return;
+        const float fx = p.r_intr_p[0], fy = p.r_intr_p[1], cx = p.r_intr_p[2], cy = p.r_intr_p[3];
+        if (!std::isfinite(fx) || !std::isfinite(fy) || !std::isfinite(cx) || !std::isfinite(cy)) return;
+        if (fx < 200.f || fx > 1500.f || fy < 200.f || fy > 1500.f) return;
+        for (float v : p.r2l_r) if (!std::isfinite(v)) return;
+        for (float v : p.r2l_t) if (!std::isfinite(v) || std::abs(v) > 200.f) return;
+        const float det = p.r2l_r[0] * (p.r2l_r[4] * p.r2l_r[8] - p.r2l_r[5] * p.r2l_r[7])
+                        - p.r2l_r[1] * (p.r2l_r[3] * p.r2l_r[8] - p.r2l_r[5] * p.r2l_r[6])
+                        + p.r2l_r[2] * (p.r2l_r[3] * p.r2l_r[7] - p.r2l_r[4] * p.r2l_r[6]);
+        if (std::abs(det - 1.f) > 0.05f) return;
+        params = p;
+        hasFactory = true;
+    }
+
+    void project(astra_vector3f_t world, float& sx, float& sy) const {
+        const float z = world.z > 1.f ? world.z : 1.f;
+        if (hasFactory) {
+            const float irX = depthMirrored ? -world.x : world.x;
+            const float irY = -world.y;
+            const float irZ = z;
+            const auto& r = params.r2l_r;
+            const auto& t = params.r2l_t;
+            const float rgbX = r[0] * irX + r[1] * irY + r[2] * irZ + t[0];
+            const float rgbY = r[3] * irX + r[4] * irY + r[5] * irZ + t[1];
+            const float rgbZ = r[6] * irX + r[7] * irY + r[8] * irZ + t[2];
+            if (rgbZ > 1.f) {
+                const float u = params.r_intr_p[2] + params.r_intr_p[0] * (rgbX / rgbZ);
+                const float v = params.r_intr_p[3] + params.r_intr_p[1] * (rgbY / rgbZ);
+                sx = (ASTRA_TEMP_IMAGE_WIDTH - 1.f) - u;
+                sy = v;
+                return;
+            }
+        }
+        sx = ASTRA_TEMP_IMAGE_WIDTH * 0.5f + world.x * g_focalX / z;
+        sy = ASTRA_TEMP_IMAGE_HEIGHT * 0.5f - world.y * g_focalY / z;
+    }
+};
+CameraProjection g_projection;
 
 struct Sensor {
     bool initialized = false;
@@ -257,6 +312,7 @@ struct Sensor {
         // After the stream is up, not before: set first, the mode negotiation
         // overwrites it and registration comes back on (the log says so).
         if (!withColor) check(astra_depthstream_set_registration(depth, false), "set_registration");
+        g_projection.configure(sensor, depth);
     }
     // Colour is started separately, after every camera is open. Starting
     // sensor0's colour first and opening sensor1 afterwards left sensor0
@@ -475,28 +531,20 @@ void vec(std::ostream& o, astra_vector3f_t p) {
 // for a moment instead, and only accept the guess once it lands close enough
 // to be plausible. The status the SDK reported still travels with the joint,
 // so a consumer that does care can still tell a held point from a live one.
+// Filter out implausible low-confidence body-model teleports without freezing
+// lost joints in place. Freezing a lost joint for 1.2 s and upgrading status 0
+// to status 1 fed downstream filters dozens of fake zero-velocity observations
+// followed by a 300-580 mm single-frame snap, and blocked optical wrist
+// handoff. Untracked joints now travel as status 0 immediately; low-confidence
+// guesses that teleport away from the last tracked joint are also dropped to 0.
 struct JointHold {
     astra_vector3f_t p{};
     long long atMs = 0;
     bool valid = false;
 };
-constexpr long long kHoldMs = 250;       // how long a lost joint keeps its last real point
-constexpr long long kLimbHoldMs = 1200;  // ... and how long a lost arm keeps it
-constexpr float kRigidMm = 80.f;     // head, spine, hips: a guess this far off is a teleport
-constexpr float kLimbMm = 200.f;     // arms and legs keep moving while untracked, so only
-                                     // a jump this large can be a guess rather than motion
-// The guess a lost arm joint is parked at is not noise, it is a default. In the
-// 16:12 P2 recording the left wrist sat for a whole second at (-63, -130, 2155)
-// - the shoulder's own x and z, at knee height - with status "not tracked", then
-// jumped back to the hand. Holding the last real point for the length of the
-// loss reads as an arm that stopped; accepting the guess reads as the hand
-// teleporting into the hip and back, which is what that recording shows.
-//
-// Arms are therefore held six times longer than the torso, and a held point is
-// reported as low-confidence instead of as the not-tracked the SDK sent: it is
-// where the joint was a moment ago, which is worth more to a consumer than
-// where the tracker guessed it went - Unity refuses a not-tracked joint
-// outright, which is also how a held T-pose ended up unable to bind.
+constexpr long long kLowConfWindowMs = 300;
+constexpr float kRigidMm = 90.f;     // head, spine, hips
+constexpr float kLimbMm = 200.f;     // arms and legs
 astra_vector3f_t steadyJoint(int bodyId, int joint, astra_vector3f_t p, int& status, long long nowMs) {
     static std::unordered_map<int, JointHold> holds;   // one bridge process, one thread
     auto& h = holds[bodyId * 64 + joint];
@@ -504,23 +552,19 @@ astra_vector3f_t steadyJoint(int bodyId, int joint, astra_vector3f_t p, int& sta
         h.p = p; h.atMs = nowMs; h.valid = true;
         return p;
     }
-    // The six arm joints are the ones a hand can genuinely throw a long way in
-    // one 15 fps frame; everything else is held to the body and cannot.
+    if (status <= ASTRA_JOINT_STATUS_NOT_TRACKED) {
+        status = 0;
+        return astra_vector3f_t{};
+    }
     const bool limb = joint == 3 || joint == 4 || joint == 6 || joint == 7
-                   || joint == 16 || joint == 17;
+                   || joint == 16 || joint == 17
+                   || joint == 11 || joint == 12 || joint == 14 || joint == 15;
     const float limit = limb ? kLimbMm : kRigidMm;
-    const long long hold = limb ? kLimbHoldMs : kHoldMs;
-    if (h.valid && nowMs - h.atMs <= hold) {
+    if (h.valid && nowMs - h.atMs <= kLowConfWindowMs) {
         const float dx = p.x - h.p.x, dy = p.y - h.p.y, dz = p.z - h.p.z;
-        const bool jumped = dx * dx + dy * dy + dz * dz > limit * limit;
-        // Only a jump is replaced. Holding a limb merely because the sensor is
-        // unsure freezes it for the length of the hold while the hand moves on,
-        // and the hand then catches up in one step - reported as "the arm goes
-        // stiff and then jumps" on a hand waved up and down. A guess that is
-        // plausible is a guess worth drawing.
-        if (jumped) {
-            if (status < ASTRA_JOINT_STATUS_LOW_CONFIDENCE) status = ASTRA_JOINT_STATUS_LOW_CONFIDENCE;
-            return h.p;
+        if (dx * dx + dy * dy + dz * dz > limit * limit) {
+            status = 0;
+            return astra_vector3f_t{};
         }
     }
     return p;
@@ -552,32 +596,17 @@ std::string packet(const astra_body_list_t& list, long long sequence, int source
             // low-confidence, not as the not-tracked the sensor sent.
             int status = valid ? int(joint.status) : 0;
             const astra_vector3f_t p = valid
-                ? steadyJoint(int(b.id), j, raw, status, timestamp) : raw;
-            // The SDK already projected this joint into the depth image. Sending
-            // it saves every consumer from re-deriving a projection from the
-            // world position, which is where a mirrored or mis-scaled skeleton
-            // comes from: the intrinsics are not exposed, so that projection can
-            // only be guessed. "ok" is false for an untracked joint or one the
-            // SDK left at the origin, so a real (0,0) cannot be mistaken for it.
+                ? steadyJoint(int(b.id), j, raw, status, timestamp) : astra_vector3f_t{};
+            const bool reportJoint = valid && status > 0;
             const auto s = joint.depthPosition;
-            // The depth camera's own pinhole: focal length from the field of
-            // view it reports, principal point at the centre. Astra's world
-            // frame is x right, y up, z into the scene, so v is flipped.
             float sx = s.x, sy = s.y;
-            if (g_projectWorld && valid) {
-                const float z = p.z > 1.f ? p.z : 1.f;
-                sx = ASTRA_TEMP_IMAGE_WIDTH * 0.5f + p.x * g_focalX / z;
-                sy = ASTRA_TEMP_IMAGE_HEIGHT * 0.5f - p.y * g_focalY / z;
+            if (g_projectWorld && reportJoint) {
+                g_projection.project(p, sx, sy);
             }
-            const bool onScreen = valid && std::isfinite(sx) && std::isfinite(sy) && (sx > 0.f || sy > 0.f);
-            // The SDK's own pixel, always, even when --project-world replaces
-            // the one that gets drawn. Two opinions about the same joint in the
-            // same packet turns "the head keeps jumping" from an argument into
-            // arithmetic: if depth is steady while screen jumps, the world
-            // position is what moved. Costs about 40 bytes per joint.
-            const bool depthOk = valid && std::isfinite(s.x) && std::isfinite(s.y) && (s.x > 0.f || s.y > 0.f);
-            o << "{\"type\":" << j << ",\"status\":" << (valid ? status : 0) << ",\"position\":";
-            vec(o, valid ? p : astra_vector3f_t{});
+            const bool onScreen = reportJoint && std::isfinite(sx) && std::isfinite(sy) && (sx > 0.f || sy > 0.f);
+            const bool depthOk = reportJoint && std::isfinite(s.x) && std::isfinite(s.y) && (s.x > 0.f || s.y > 0.f);
+            o << "{\"type\":" << j << ",\"status\":" << (reportJoint ? status : 0) << ",\"position\":";
+            vec(o, reportJoint ? p : astra_vector3f_t{});
             o << ",\"screen\":{\"ok\":" << (onScreen ? "true" : "false")
               << ",\"x\":" << finite(onScreen ? sx : 0.f) << ",\"y\":" << finite(onScreen ? sy : 0.f) << '}';
             o << ",\"depth\":{\"ok\":" << (depthOk ? "true" : "false")

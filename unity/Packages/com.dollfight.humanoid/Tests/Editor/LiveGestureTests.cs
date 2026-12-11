@@ -707,5 +707,75 @@ namespace DollFight.Tests
             input.Sample(pose, .40f);
             Assert.That(input.Strikes, Is.Empty);
         }
+
+        [Test]
+        public void UsbStallAround330MsPreservesChargeAndRecoveryEaseDoesNotManufactureStrike()
+        {
+            // A 335 ms USB packet stall (observed on P2 in dual-camera captures) must preserve charge.
+            input.ObserveHand(1, .85f, 0);
+            Reach(1, .035f);
+            input.Sample(pose, 0);
+            input.Sample(pose, .24f);
+            Assert.That(input.Chambering(1), Is.True);
+            input.ObserveHand(1, .85f, .575f);
+            input.Sample(pose, .575f); // dt = 0.335 s <= MaxSampleGap (0.42 s)
+            Assert.That(input.Chambering(1), Is.True);
+
+            // 1. Post-occlusion estimator recovery ease (wristRecovering = true) shifts reach without firing.
+            input.ObserveHand(0, .85f, .58f);
+            Reach(0, .12f);
+            input.Sample(pose, .58f);
+            pose.wristRecovering[0] = true;
+            Reach(0, .28f);
+            input.Sample(pose, .61f);
+            Reach(0, .44f);
+            input.Sample(pose, .64f);
+            Assert.That(input.Strikes, Is.Empty);
+            pose.wristRecovering[0] = false;
+
+            // 2. Returning from status < 2 (wristDepthEstimated: true -> false) isolates the first 2 frames (~66 ms).
+            Reach(0, .12f);
+            pose.wristDepthEstimated[0] = true;
+            input.Sample(pose, .70f);
+            pose.wristDepthEstimated[0] = false;
+            Reach(0, .28f);
+            input.Sample(pose, .733f); // Frame 1 after status < 2 recovery
+            Reach(0, .44f);
+            input.Sample(pose, .766f); // Frame 2 after status < 2 recovery
+            Assert.That(input.Strikes, Is.Empty);
+
+            // 3. Single-frame 30 Hz depth spike from rest cannot trigger a false punch; 2nd coherent frame commits.
+            Reach(0, .12f);
+            input.Sample(pose, .85f);
+            Reach(0, .43f); // +310 mm single-frame depth glitch in 33 ms (~9.4 m/s)
+            input.Sample(pose, .883f);
+            Assert.That(input.Strikes, Is.Empty);
+            Reach(0, .51f); // 2nd coherent 33 ms frame confirms real forward punch
+            input.Sample(pose, .916f);
+            Strike(LiveMove.Jab, 0);
+        }
+
+        [Test]
+        public void AngledPunchWithBlurredTransitionHandAndHighBoxingGuardCommitsAndRearms()
+        {
+            // Half-curled/foreshortened knuckles (Transition, grip = 0.46) during a 45-deg angled punch toward a shared screen.
+            input.ObserveHand(0, .46f, 0);
+            Assert.That(input.Shape(0, 0), Is.EqualTo(LiveHandShape.Transition));
+            Reach(0, .28f, -.04f, -.06f); // High boxing guard at 0.50 * armLength (previously > 0.48 * armLength)
+            input.Sample(pose, 0);
+            Reach(0, .38f, -.14f, -.05f);
+            input.Sample(pose, .08f);
+            Reach(0, .48f, -.24f, -.04f); // 45-deg diagonal forward-outward stroke (vx = -1.25, vz = +1.25, speed = 1.77 m/s)
+            input.Sample(pose, .16f);
+            Strike(LiveMove.Jab, 0);
+
+            // Retract back to high chin guard (0.29 m = 0.52 * armLength < 0.56 * armLength) and punch again.
+            input.EndStrike(0, .18f);
+            Reach(0, .29f, -.05f, -.06f);
+            input.Sample(pose, .36f);
+            Reach(0, .54f, -.05f, -.05f);
+            input.Sample(pose, .46f);
+            Strike(LiveMove.Jab, 0);
+        }
     }
 }

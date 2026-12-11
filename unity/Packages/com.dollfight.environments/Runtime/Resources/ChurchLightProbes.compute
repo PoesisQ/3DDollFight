@@ -1,0 +1,114 @@
+#pragma kernel Gather
+#pragma kernel Fit
+
+#include "Packages/org.nesnausk.gaussian-splatting/Shaders/Resources/GaussianSplatting.hlsl"
+#include "UnityCG.cginc"
+
+uint _SplatCount, _SHOrder, _SampleStride, _GroupCount;
+float4x4 _MatrixObjectToWorld, _MatrixWorldToObject;
+float4 _ProbeFeet[2], _ProbeChest[2]; // xyz = world position, w = inverse squared radius
+RWStructuredBuffer<float4> _Partials;
+RWTexture2D<float4> _ProbeAtlas;
+
+// Six cosine-weighted irradiance measurements (+X,-X,+Y,-Y,+Z,-Z).
+// Each carries its own weight so dense patches of floor don't dim the other lobes.
+#define LANES 64
+groupshared float4 lobes[6][LANES];
+
+float Weight(float3 delta, float inverseRadiusSq)
+{
+    float d2 = dot(delta, delta);
+    float falloff = saturate(1 - d2 * inverseRadiusSq);
+    return falloff * falloff / (1 + d2);
+}
+
+void Observe(inout float4 sums[6], SplatData splat, float3 delta, float weight)
+{
+    float d2 = dot(delta, delta);
+    if (weight <= 0 || d2 < 1e-6) return;
+    float3 incoming = delta * rsqrt(d2); // probe to splat, in world space
+    float3 toProbe = normalize(mul((float3x3)_MatrixWorldToObject, -incoming));
+    float3 rgb = GammaToLinearSpace(ShadeSH(splat.sh, toProbe, _SHOrder, false));
+    float4 contribution = float4(rgb, 1) * weight;
+    [unroll] for (uint axis = 0; axis < 3; ++axis)
+    {
+        sums[axis * 2] += contribution * max(0, incoming[axis]);
+        sums[axis * 2 + 1] += contribution * max(0, -incoming[axis]);
+    }
+}
+
+void Reduce(float4 sums[6], uint lane)
+{
+    [unroll] for (uint l = 0; l < 6; ++l) lobes[l][lane] = sums[l];
+    GroupMemoryBarrierWithGroupSync();
+    for (uint stride = LANES / 2; stride > 0; stride >>= 1)
+    {
+        if (lane < stride)
+            [unroll] for (uint l = 0; l < 6; ++l) lobes[l][lane] += lobes[l][lane + stride];
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+[numthreads(LANES, 1, 1)]
+void Gather(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    float4 sums[6];
+    [unroll] for (uint i = 0; i < 6; ++i) sums[i] = 0;
+    float4 feet = _ProbeFeet[group.y], chest = _ProbeChest[group.y];
+    if (chest.w > 0)
+    {
+        for (uint stratum = group.x * LANES + lane; stratum * _SampleStride < _SplatCount;
+             stratum += _GroupCount * LANES)
+        {
+            // Stable stratified sampling in file order, including the last partial stratum.
+            uint start = stratum * _SampleStride;
+            uint hash = (stratum ^ (stratum >> 16)) * 2654435761u;
+            uint idx = start + ((hash ^ (hash >> 16)) % min(_SampleStride, _SplatCount - start));
+            float3 world = mul(_MatrixObjectToWorld, float4(LoadSplatPos(idx), 1)).xyz;
+            float3 df = world - feet.xyz, dc = world - chest.xyz;
+            float wf = .5 * Weight(df, feet.w), wc = Weight(dc, chest.w);
+            if (wf + wc <= 0) continue;
+            float opacity = saturate(f16tof32(_SplatOther.Load(idx * 12 + 8) >> 16));
+            if (opacity <= .01) continue;
+            SplatData splat = (SplatData)0;
+            LoadSplatColor(idx, _SHOrder, splat);
+            Observe(sums, splat, df, wf * opacity);
+            Observe(sums, splat, dc, wc * opacity);
+        }
+    }
+    Reduce(sums, lane);
+    if (lane < 6) _Partials[(group.y * _GroupCount + group.x) * 6 + lane] = lobes[lane][0];
+}
+
+[numthreads(LANES, 1, 1)]
+void Fit(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    float4 sums[6];
+    uint lobe;
+    [unroll] for (lobe = 0; lobe < 6; ++lobe) sums[lobe] = 0;
+    for (uint i = lane; i < _GroupCount; i += LANES)
+        [unroll] for (lobe = 0; lobe < 6; ++lobe) sums[lobe] += _Partials[(group.y * _GroupCount + i) * 6 + lobe];
+    Reduce(sums, lane);
+    if (lane != 0) return;
+
+    float4 total = 0;
+    [unroll] for (lobe = 0; lobe < 6; ++lobe) total += lobes[lobe][0];
+    float3 mean = total.rgb / max(total.w, 1e-6);
+    float prior = max(.015 * total.w, 1e-6);
+    float3 e[6];
+    [unroll] for (lobe = 0; lobe < 6; ++lobe)
+        e[lobe] = (lobes[lobe][0].rgb + prior * mean) / (lobes[lobe][0].w + prior);
+
+    // Least-squares L0/L1 fit to the six axis measurements: E(n) = ambient + gradient.n.
+    float3 ambient = (e[0] + e[1] + e[2] + e[3] + e[4] + e[5]) / 6;
+    float3 x = .5 * (e[0] - e[1]), y = .5 * (e[2] - e[3]), z = .5 * (e[4] - e[5]);
+    [unroll] for (uint c = 0; c < 3; ++c)
+        _ProbeAtlas[uint2(c, group.y)] = float4(x[c], y[c], z[c], ambient[c]);
+
+    const float3 luma = float3(.2126, .7152, .0722);
+    float3 gradient = float3(dot(x, luma), dot(y, luma), dot(z, luma));
+    // Shadow travel in XZ per metre above the floor, bounded for grazing/isotropic light.
+    float vertical = max(max(gradient.y, length(gradient.xz) / .8), .25 * dot(ambient, luma) + 1e-5);
+    float confidence = saturate(total.w);
+    _ProbeAtlas[uint2(3, group.y)] = float4(-gradient.xz * confidence / vertical, 0, confidence);
+}

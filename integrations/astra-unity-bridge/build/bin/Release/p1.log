@@ -2,123 +2,20 @@ Log: P1.log
 Body mirror -> 127.0.0.1:7012
 [P1] Opening camera (device/sensor0)...
 Using the SDK built-in trial.
-[P1] camera identity: serial=AS3DA23000R depthGrid=640x480 depthFov=1.00845x0.784781 registration=off d2cMode=-256
-Wrist depth calibration: mirrored=1 SDK fx/fy=579.917/-579.917 RGB fx/fy=546.05/546.05 translation=-25.285,0.280917,-0.909801
-[P1] LIVE ASTRA -> 127.0.0.1:7001 (device/sensor0). Ctrl+C stops.
-[P1] Frame 0, bodies: 0
-[P1] Frame 68, bodies: 1
-[P1] Frame 150, bodies: 1
-[P1] Frame 233, bodies: 0
-[P1] Frame 300, bodies: 0
-[P1] Frame 450, bodies: 0
-[P1] Frame 600, bodies: 0
-[P1] Frame 625, bodies: 1
-[P1] Frame 750, bodies: 1
-[P1] Frame 868, bodies: 2
-[P1] Frame 900, bodies: 2
-[P1] Frame 1050, bodies: 2
-[P1] Frame 1091, bodies: 1
-[P1] Frame 1200, bodies: 1
-[P1] Frame 1350, bodies: 1
-[P1] Frame 1500, bodies: 1
-[P1] Frame 1650, bodies: 1
-[P1] Frame 1800, bodies: 1
-[P1] Frame 1950, bodies: 1
-[P1] Frame 2100, bodies: 1
-[P1] Frame 2250, bodies: 1
-[P1] Frame 2400, bodies: 1
-[P1] Frame 2550, bodies: 1
-[P1] Frame 2700, bodies: 1
-[P1] Frame 2850, bodies: 1
-[P1] Frame 3000, bodies: 1
-[P1] Frame 3109, bodies: 0
-[P1] Frame 3110, bodies: 1
-[P1] Frame 3150, bodies: 1
-[P1] Frame 3300, bodies: 1
-[P1] Frame 3405, bodies: 0
-[P1] Frame 3408, bodies: 1
-[P1] Frame 3450, bodies: 1
-[P1] Frame 3519, bodies: 0
-[P1] Frame 3528, bodies: 1
-[P1] Frame 3592, bodies: 0
-[P1] Frame 3598, bodies: 1
-[P1] Frame 3600, bodies: 1
-[P1] Frame 3750, bodies: 1
-[P1] Frame 3900, bodies: 1
-[P1] Frame 4032, bodies: 0
-[P1] Frame 4048, bodies: 1
-[P1] Frame 4050, bodies: 1
-[P1] Frame 4089, bodies: 0
-[P1] Frame 4105, bodies: 1
-[P1] Frame 4200, bodies: 1
-[P1] Frame 4350, bodies: 1
-[P1] Frame 4500, bodies: 1
-[P1] Frame 4650, bodies: 1
-[P1] Frame 4659, bodies: 2
-[P1] Frame 4715, bodies: 1
-[P1] Frame 4800, bodies: 1
-[P1] Frame 4950, bodies: 1
-[P1] Frame 5100, bodies: 1
-[P1] Frame 5250, bodies: 1
-[P1] Frame 5400, bodies: 1
-[P1] Frame 5550, bodies: 1
-[P1] Frame 5700, bodies: 1
-[P1] Frame 5850, bodies: 1
-[P1] Frame 6000, bodies: 1
-[P1] Frame 6150, bodies: 1
-[P1] Frame 6300, bodies: 1
-[P1] Frame 6319, bodies: 0
-[P1] Frame 6321, bodies: 1
-[P1] Frame 6450, bodies: 1
-[P1] Frame 6483, bodies: 0
-[P1] Frame 6497, bodies: 1
-[P1] Frame 6600, bodies: 1
-[P1] Frame 6750, bodies: 1
-[P1] Frame 6900, bodies: 1
-[P1] Frame 7050, bodies: 1
-[P1] Frame 7140, bodies: 0
-[P1] Frame 7200, bodies: 0
-[P1] Frame 7304, bodies: 1
-[P1] Frame 7350, bodies: 1
-[P1] Frame 7500, bodies: 1
-[P1] Frame 7650, bodies: 1
-[P1] Frame 7800, bodies: 1
-[P1] Frame 7950, bodies: 1
-[P1] Frame 8100, bodies: 1
-[P1] Frame 8250, bodies: 1
-[P1] Frame 8400, bodies: 1
-[P1] Frame 8455, bodies: 0
-[P1] Frame 8456, bodies: 1
-[P1] Frame 8550, bodies: 1
-[P1] Frame 8700, bodies: 1
-[P1] Frame 8850, bodies: 1
-[P1] Frame 9000, bodies: 1
-[P1] Frame 9150, bodies: 1
-[P1] Frame 9300, bodies: 1
-[P1] Frame 9450, bodies: 1
-[P1] Frame 9600, bodies: 1
-[P1] Frame 9750, bodies: 1
-[P1] Frame 9900, bodies: 1
-[P1] Frame 10050, bodies: 1
-[P1] Frame 10200, bodies: 1
-[P1] Frame 10350, bodies: 1
-[P1] Frame 10411, bodies: 0
-[P1] Frame 10500, bodies: 0
-[P1] Frame 10650, bodies: 0
-[P1] Frame 10685, bodies: 1
-[P1] Frame 10717, bodies: 0
-[P1] Frame 10800, bodies: 0
-[P1] Frame 10950, bodies: 0
-[P1] Frame 11100, bodies: 0
-[P1] Frame 11250, bodies: 0
-[P1] Frame 11400, bodies: 0
-[P1] Frame 11550, bodies: 0
-[P1] Frame 11700, bodies: 0
-[P1] Frame 11850, bodies: 0
-[P1] Frame 12000, bodies: 0
-[P1] Frame 12150, bodies: 0
-[P1] Frame 12300, bodies: 0
-[P1] WARNING: no frames for 6 s, reopening the camera (1/3)...
+[P1] WARNING: camera did not open: Camera device/sensor0 is unavailable. Connect the Astra camera and close other viewers.
+[P1] WARNING: retrying in 1s - the camera may still be releasing USB from the previous run.
+[P1] Opening camera (device/sensor0) - attempt 2/5...
 Using the SDK built-in trial.
-[P1] WARNING: reopen failed: Camera device/sensor0 is unavailable. Connect the Astra camera and close other viewers.
-ERROR: reader_open_frame failed (Astra status 5)
+[P1] WARNING: camera did not open: Camera device/sensor0 is unavailable. Connect the Astra camera and close other viewers.
+[P1] WARNING: retrying in 1s - the camera may still be releasing USB from the previous run.
+[P1] Opening camera (device/sensor0) - attempt 3/5...
+Using the SDK built-in trial.
+[P1] WARNING: camera did not open: Camera device/sensor0 is unavailable. Connect the Astra camera and close other viewers.
+[P1] WARNING: retrying in 2s - the camera may still be releasing USB from the previous run.
+[P1] Opening camera (device/sensor0) - attempt 4/5...
+Using the SDK built-in trial.
+[P1] WARNING: camera did not open: Camera device/sensor0 is unavailable. Connect the Astra camera and close other viewers.
+[P1] WARNING: retrying in 2s - the camera may still be releasing USB from the previous run.
+[P1] Opening camera (device/sensor0) - attempt 5/5...
+Using the SDK built-in trial.
+ERROR: camera failed: Camera device/sensor0 is unavailable. Connect the Astra camera and close other viewers. [if two cameras share one hub, move one to a rear port on the motherboard]

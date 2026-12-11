@@ -80,7 +80,7 @@ namespace DollFight.Environments
             {
                 Physics.SyncTransforms();
                 var cover = new LiveStageCover(root.scene.GetPhysicsScene());
-                cover.WaveAbsorbed += (owner, point) => scan.AddImpact(point, 1.5f, owner == 0 ? DuelUiArt.P1Rose : DuelUiArt.P2Cyan);
+                cover.WaveAbsorbed += (owner, point) => scan.AddImpact(point, 1.5f, DuelUiArt.TeamPrimary(owner));
                 live.SetCover(cover);
             }
             Debug.Log($"Saint Maurice cover: {count} fitted colliders, court offset {shift}");

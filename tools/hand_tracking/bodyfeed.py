@@ -25,6 +25,10 @@ RIGHT_WRIST = 17
 # for a single frame and picking back moves the whole skeleton onto them and
 # back, which reads as a second arm appearing beside the first.
 BODY_GRACE = 0.45
+NEAR_PELVIS_MM = 750.0
+NEAR_PELVIS_Y_MM = 550.0
+PLAY_ZONE_Z = (1500.0, 3400.0)
+PLAY_ZONE_X_RATIO = 0.45
 
 
 class BodyFeed:
@@ -52,6 +56,7 @@ class BodyFeed:
         # exactly what an extra limb looks like.
         self.switched = False
         self._last_seen = 0.0
+        self._last_torso_mm: tuple[float, float, float] | None = None
         # How many people the SDK reported as tracked in the last frame. Shown
         # in the preview: with two people in shot, a skeleton that moves to the
         # other one is a selection problem, not a coordinate problem.
@@ -88,6 +93,7 @@ class BodyFeed:
                 self.session = message.get("session")
                 self.body_id = 0
                 self.body = None
+                self._last_torso_mm = None
             self.frame = message
             self.body = self._select_body(message)
             self.updated_at = time.perf_counter()
@@ -122,12 +128,17 @@ class BodyFeed:
             for body in tracked:
                 if self._id_of(body) == self.body_id:
                     self._last_seen = now
+                    torso = self._torso_mm(body)
+                    if torso is not None:
+                        self._last_torso_mm = torso
                     return body
             if self.body is not None and now - self._last_seen < BODY_GRACE:
                 return self.body
         if not tracked:
             self.body_id = 0
             self.body = None
+            if now - self._last_seen >= 3.5:
+                self._last_torso_mm = None
             return None
         chosen = max(tracked, key=self._presence)
         previous = self.body_id
@@ -135,23 +146,56 @@ class BodyFeed:
         if previous and previous != self.body_id:
             self.switched = True
         self._last_seen = now
+        torso = self._torso_mm(chosen)
+        if torso is not None:
+            self._last_torso_mm = torso
         return chosen
 
-    def _presence(self, body) -> tuple[int, float, int]:
-        """Prefer the person with the most confirmed joints, then the nearest.
+    def _presence(self, body) -> tuple[int, int, int, float, int]:
+        """Rank candidates: 0.75 m pelvis proximity -> play-zone -> sure joints.
 
-        The player stands in front of the camera; a flatmate behind them is
-        smaller, more occluded and further away, so this picks the player when
-        the id that was being followed disappears. The id is the last key only
-        so that two identical candidates do not depend on the order the SDK
-        happened to list them in.
+        Matches Unity AstraSkeletonReceiver's three-tier selection so foreground
+        passers-by (e.g. 1.35 m) or off-axis bystanders cannot steal focus, and
+        a mid-spin SDK ID reassignment stays locked onto the active fighter.
         """
         joints = [j for j in body.get("joints") or [] if isinstance(j, dict)]
         sure = sum(1 for j in joints if int(j.get("status") or 0) >= 2)
         depths = [float((j.get("position") or {}).get("z") or 0.0) for j in joints]
         depths = [z for z in depths if z > 1.0]
         mean_z = sum(depths) / len(depths) if depths else float("inf")
-        return sure, -mean_z, -self._id_of(body)
+        near = 0
+        zone = 0
+        torso = self._torso_mm(body)
+        if torso is not None:
+            tx, ty, tz = torso
+            if self._last_torso_mm is not None:
+                lx, ly, lz = self._last_torso_mm
+                horiz_sq = (tx - lx) ** 2 + (tz - lz) ** 2
+                if horiz_sq <= NEAR_PELVIS_MM**2 and abs(ty - ly) <= NEAR_PELVIS_Y_MM:
+                    near = 1
+            if PLAY_ZONE_Z[0] <= tz <= PLAY_ZONE_Z[1]:
+                zone = 2 if abs(tx) <= PLAY_ZONE_X_RATIO * tz else 1
+        return near, zone, sure, -mean_z, -self._id_of(body)
+
+    @staticmethod
+    def _torso_mm(body) -> tuple[float, float, float] | None:
+        by_type = {}
+        for j in body.get("joints") or []:
+            if isinstance(j, dict) and int(j.get("status") or 0) > 0:
+                try:
+                    by_type[int(j.get("type"))] = j.get("position") or {}
+                except (TypeError, ValueError):
+                    continue
+        for kind in (9, 8, 1):
+            pos = by_type.get(kind)
+            if isinstance(pos, dict):
+                try:
+                    x, y, z = float(pos["x"]), float(pos["y"]), float(pos["z"])
+                    if z > 100.0:
+                        return (x, y, z)
+                except (KeyError, TypeError, ValueError):
+                    continue
+        return None
 
     @staticmethod
     def _id_of(body) -> int:

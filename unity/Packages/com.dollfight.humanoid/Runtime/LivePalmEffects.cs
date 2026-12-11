@@ -14,7 +14,8 @@ namespace DollFight
         readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
         readonly List<MeshRenderer> meshes = new List<MeshRenderer>(8);
         readonly List<CrystalShot> crystals = new List<CrystalShot>(6);
-        static readonly int Tint = Shader.PropertyToID("_Tint"), Shield = Shader.PropertyToID("_Shield");
+        const int TailSegments = 10;
+        static readonly int Tint = Shader.PropertyToID("_Tint"), Shield = Shader.PropertyToID("_Shield"), Charge = Shader.PropertyToID("_Charge");
         static readonly int MainTex = Shader.PropertyToID("_MainTex"), ColorId = Shader.PropertyToID("_Color");
         int used, crystalsUsed;
 
@@ -68,6 +69,7 @@ namespace DollFight
             properties.Clear();
             properties.SetColor(Tint, PlayerTint(owner));
             properties.SetFloat(Shield, shield ? 1 : 0);
+            properties.SetFloat(Charge, Mathf.Clamp01(radius / .20f) * 1.25f);
             mesh.SetPropertyBlock(properties);
         }
 
@@ -97,14 +99,24 @@ namespace DollFight
 
             var trail = shot.trail;
             if (trail == null) return;
-            float length = Mathf.Min(.48f, wave.Velocity.magnitude * (wave.lastTime - wave.launchTime));
+            float flightAge = wave.lastTime - wave.launchTime;
+            float length = Mathf.Min(.62f, wave.Velocity.magnitude * flightAge);
             trail.enabled = length > .01f;
             if (!trail.enabled) return;
-            Vector3 start = wave.Position - forward * wave.Radius;
-            trail.SetPosition(0, start);
-            trail.SetPosition(1, start - forward * length);
+            Vector3 start = wave.Position - forward * (wave.Radius * .75f);
+            Vector3 refUp = Mathf.Abs(forward.y) < .9f ? Vector3.up : Vector3.right;
+            Vector3 right = Vector3.Cross(refUp, forward).normalized;
+            Vector3 up = Vector3.Cross(forward, right);
+            for (int k = 0; k < TailSegments; k++)
+            {
+                float u = k / (float)(TailSegments - 1);
+                float phase = flightAge * 16f - u * 5.2f;
+                float helixR = wave.Radius * .32f * u * (1f - u * .45f);
+                Vector3 swirl = (right * Mathf.Cos(phase) + up * Mathf.Sin(phase)) * helixR;
+                trail.SetPosition(k, start - forward * (length * u) + swirl);
+            }
             properties.Clear();
-            properties.SetColor(ColorId, tint);
+            properties.SetColor(ColorId, new Color(tint.r * 1.35f, tint.g * 1.35f, tint.b * 1.35f, 1f));
             trail.SetPropertyBlock(properties);
         }
 
@@ -126,10 +138,11 @@ namespace DollFight
             trail.shadowCastingMode = ShadowCastingMode.Off;
             trail.receiveShadows = false;
             trail.useWorldSpace = true;
-            trail.positionCount = 2;
-            trail.startWidth = .074f;
+            trail.positionCount = TailSegments;
+            trail.startWidth = .082f;
             trail.endWidth = .004f;
-            trail.startColor = new Color(1, 1, 1, .78f);
+            trail.numCapVertices = 3;
+            trail.startColor = new Color(1, 1, 1, .86f);
             trail.endColor = new Color(1, 1, 1, 0);
             return new CrystalShot { body = renderer, trail = trail };
         }

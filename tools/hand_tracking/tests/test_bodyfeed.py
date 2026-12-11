@@ -249,6 +249,42 @@ class BodyFeedTests(unittest.TestCase):
         self.assertTrue(self.send(several_bodies(bodies)))
         self.assertEqual(self.feed.tracked_count, 2, "status 1 is not a tracked body")
 
+    def test_play_zone_prefers_fighter_over_close_foreground_passerby(self):
+        passerby = one_body(2, -100.0)
+        for j in passerby["joints"]:
+            j["position"]["z"] = 1350.0
+            j["status"] = 2
+        fighter = one_body(9, 150.0)
+        for j in fighter["joints"]:
+            j["position"]["z"] = 2200.0
+            j["status"] = 1
+        self.assertTrue(self.send(several_bodies([passerby, fighter])))
+        self.assertEqual(self.feed.body_id, 9)
+
+    def test_pelvis_proximity_beats_bystander_on_id_reassignment(self):
+        # Active fighter stands near edge (x=1700, z=3200 -> |x/z|=0.53 > 0.45, zone=1).
+        fighter = one_body(5, 1700.0)
+        for j in fighter["joints"]:
+            j["position"]["x"] = 1700.0
+            j["position"]["z"] = 3200.0
+        self.assertTrue(self.send(several_bodies([fighter])))
+        self.assertEqual(self.feed.body_id, 5)
+
+        # Spin causes ID change (5 -> 15) within 0.75 m horizontal radius while a bystander (id=2)
+        # stands dead-center in zone=2 (x=0, z=2200). Proximity tier (0.75 m) keeps the fighter.
+        self.feed._last_seen -= BODY_GRACE + 0.01
+        spun_fighter = one_body(15, 1740.0)
+        for j in spun_fighter["joints"]:
+            j["position"]["x"] = 1740.0
+            j["position"]["z"] = 3250.0
+        bystander = one_body(2, 0.0)
+        for j in bystander["joints"]:
+            j["position"]["x"] = 0.0
+            j["position"]["z"] = 2200.0
+            j["status"] = 2
+        self.assertTrue(self.send(several_bodies([bystander, spun_fighter])))
+        self.assertEqual(self.feed.body_id, 15)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -86,7 +86,11 @@ namespace AstraUnity
         // was placed with its shoes on the floor, so keeping the ankles there is
         // a usable ground reference when the shoe surface cannot be measured.
         private float initialAnkleY;
-        private Vector3 sourceRight, sourceDepth, modelRight, modelDepth;
+        private float cameraPitchRad;
+        private float uprightStillDuration;
+        private Vector3 previousHipWorldForZero;
+        private bool hasPreviousHipWorldForZero;
+        private Vector3 sourceRight, sourceUp = Vector3.up, sourceDepth, modelRight, modelDepth;
         /// <summary>Yaw applied to the whole model so it faces the opponent.</summary>
         private Quaternion liveFacing = Quaternion.identity;
         private static readonly int[,] segments = {
@@ -419,11 +423,17 @@ namespace AstraUnity
             int gen = previewGeneration;
             yield return StartCoroutine(StartPreviewWhenLive(0, first, () => p1Live, gen));
             if (gen != previewGeneration) yield break;
-            // Six seconds apart: the second window has to wait until the first
-            // one has finished its MediaPipe warm-up. Opening both while the
-            // depth streams are still settling is what left a window black or
-            // killed it on the spot.
-            yield return new WaitForSeconds(6f);
+            // Start P2 as soon as P1's hand/orientation stream begins publishing (minimum 2 s
+            // USB settle, capped at 5 s) so P2 acquires visual 360-degree orientation before
+            // the 6-second stance-bind fallback fires.
+            float waitStart = Time.realtimeSinceStartup;
+            while (Time.realtimeSinceStartup - waitStart < 5f)
+            {
+                if (gen != previewGeneration) yield break;
+                if (Time.realtimeSinceStartup - waitStart >= 2f && handReceiver != null && handReceiver.IsReceiving)
+                    break;
+                yield return null;
+            }
             if (gen != previewGeneration) yield break;
             yield return StartCoroutine(StartPreviewWhenLive(1, second, () => p2Live, gen));
         }
@@ -1037,6 +1047,9 @@ namespace AstraUnity
                 hasLastSensorHipWorld = false;
                 ResetVisualOrientation();
                 sourceRight = sourceDepth = modelRight = modelDepth = Vector3.zero;
+                sourceUp = Vector3.up;
+                cameraPitchRad = uprightStillDuration = 0f;
+                hasPreviousHipWorldForZero = false;
                 liveFacing = Quaternion.identity;
                 lastHandApplyAt = lastLeftHandAt = lastRightHandAt = -100f;
                 initialHip = actor.Bones[0].position;
@@ -1097,6 +1110,13 @@ namespace AstraUnity
                 if (CanAdoptSpunBody(body))
                 {
                     CalibratedBodyId = body.id;
+                    var adoptedHip = body.Joint(JointType.BaseSpine);
+                    if (adoptedHip != null && adoptedHip.status > 0)
+                    {
+                        Vector3 adoptedWorld = receiver.ToWorldPosition(adoptedHip.position);
+                        if (Mathf.Abs(adoptedWorld.y - sensorHip.y) > .18f)
+                            sensorHip.y = Mathf.Lerp(sensorHip.y, adoptedWorld.y, .65f);
+                    }
                     lastRawBody = body;
                     lastBody = OrientedBody(body);
                 }
@@ -1282,8 +1302,11 @@ namespace AstraUnity
                 status = "Calibration needs separated shoulders"; return false;
             }
             sourceRight.Normalize(); modelRight.Normalize();
-            sourceDepth = Vector3.Cross(sourceRight, Vector3.up);
+            cameraPitchRad = EstimateCameraPitchRadians(rawBody, sourceRight, useRestPose);
+            RebuildSourceBasis(sourceRight, cameraPitchRad);
             modelDepth = Vector3.Cross(modelRight, Vector3.up);
+            uprightStillDuration = 0f;
+            hasPreviousHipWorldForZero = false;
             liveFacing = Quaternion.identity;
             if (hasVisualOrientation) body = OrientedBody(rawBody);
             CalibratedBodyId = body.id; calibratedSession = receiver.LatestFrame.session;
@@ -1609,6 +1632,93 @@ namespace AstraUnity
             PlantFeet(actor.Bones);
         }
 
+        void RebuildSourceBasis(Vector3 horizontalRight, float pitchRadians)
+        {
+            horizontalRight.y = 0f;
+            if (horizontalRight.sqrMagnitude < 1e-6f) return;
+            sourceRight = horizontalRight.normalized;
+            Vector3 flatDepth = Vector3.Cross(sourceRight, Vector3.up);
+            float c = Mathf.Cos(pitchRadians), s = Mathf.Sin(pitchRadians);
+            sourceUp = (c * Vector3.up + s * flatDepth).normalized;
+            sourceDepth = (-s * Vector3.up + c * flatDepth).normalized;
+        }
+
+        float EstimateCameraPitchRadians(SkeletonBody rawBody, Vector3 horizontalRight, bool tPose)
+        {
+            // Estimate physical camera pitch (+/-25 deg) from the measured upright torso axis
+            // (fused with symmetric planted ankles when available) so the station basis is truly orthogonal to gravity.
+            if (receiver == null || receiver.transform.up.y < .999f || rawBody == null || horizontalRight.sqrMagnitude < 1e-6f)
+                return 0f;
+            var baseSpine = rawBody.Joint(JointType.BaseSpine);
+            var shoulderSpine = rawBody.Joint(JointType.ShoulderSpine);
+            int minStatus = tPose ? 1 : 2;
+            if (baseSpine == null || shoulderSpine == null || baseSpine.status < minStatus || shoulderSpine.status < minStatus)
+                return 0f;
+            Vector3 hipW = receiver.ToWorldPosition(baseSpine.position);
+            Vector3 spine = receiver.ToWorldPosition(shoulderSpine.position) - hipW;
+            if (spine.y < .20f) return 0f;
+            Vector3 flatDepth = Vector3.Cross(horizontalRight.normalized, Vector3.up);
+            Vector3 verticalAxis = spine.normalized;
+            var leftFoot = rawBody.Joint(JointType.LeftFoot);
+            var rightFoot = rawBody.Joint(JointType.RightFoot);
+            if (leftFoot != null && rightFoot != null && leftFoot.status == 2 && rightFoot.status == 2)
+            {
+                Vector3 lf = receiver.ToWorldPosition(leftFoot.position);
+                Vector3 rf = receiver.ToWorldPosition(rightFoot.position);
+                if (Mathf.Abs(lf.y - rf.y) < .08f && Mathf.Abs(Vector3.Dot(lf - rf, flatDepth)) < .12f)
+                {
+                    Vector3 legAxis = hipW - .5f * (lf + rf);
+                    if (legAxis.y > .55f)
+                        verticalAxis = (.65f * verticalAxis + .35f * legAxis.normalized).normalized;
+                }
+            }
+            float angleDeg = Mathf.Atan2(Vector3.Dot(verticalAxis, flatDepth), verticalAxis.y) * Mathf.Rad2Deg;
+            if (Mathf.Abs(angleDeg) <= 1.8f) return 0f;
+            float maxDeg = tPose ? 25f : 18f;
+            float adjustedDeg = Mathf.Clamp(angleDeg - Mathf.Sign(angleDeg) * 1.8f, -maxDeg, maxDeg);
+            return adjustedDeg * Mathf.Deg2Rad;
+        }
+
+        void UpdateStandingHipZeroPoint(SkeletonBody body, float deltaTime)
+        {
+            if (deltaTime <= 0f || deltaTime > .25f || body == null || receiver == null) return;
+            var hip = body.Joint(JointType.BaseSpine);
+            if (hip == null || hip.status < 2) { uprightStillDuration = 0f; hasPreviousHipWorldForZero = false; return; }
+            Vector3 hipWorld = receiver.ToWorldPosition(hip.position);
+            float hipSpeed = hasPreviousHipWorldForZero ? (hipWorld - previousHipWorldForZero).magnitude / deltaTime : 0f;
+            previousHipWorldForZero = hipWorld;
+            hasPreviousHipWorldForZero = true;
+
+            Vector3 upAxis = sourceUp.sqrMagnitude > .5f ? sourceUp : Vector3.up;
+            float heightError = Vector3.Dot(hipWorld - sensorHip, upAxis);
+            bool feetGrounded = !soleAirLeft && !soleAirRight;
+            bool notCrouching = !Gestures.Crouching && !Gestures.Dodging && !Gestures.KickStartup &&
+                Mathf.Abs(heightError) < .16f;
+            bool torsoUpright = Direction(body, (int)JointType.BaseSpine, (int)JointType.ShoulderSpine, out var spineUp) &&
+                Vector3.Angle(spineUp, Vector3.up) < 16f;
+            if (feetGrounded && notCrouching && torsoUpright && hipSpeed < .18f)
+            {
+                uprightStillDuration += deltaTime;
+                if (uprightStillDuration >= 1.5f)
+                {
+                    float alpha = 1f - Mathf.Exp(-deltaTime / 8f);
+                    sensorHip += upAxis * (alpha * heightError);
+                    // If the player backed away from the lens (> 10 cm) to stay comfortably in frame
+                    // and is standing idle, gently re-zero backward depth drift without eroding forward steps.
+                    float stationZ = Vector3.Dot(hipWorld - sensorHip, sourceDepth) * (flipArmDepth ? 1f : -1f);
+                    if (stationZ < -.10f && !Gestures.WindingUp)
+                    {
+                        float depthAlpha = 1f - Mathf.Exp(-deltaTime / 3.5f);
+                        sensorHip += sourceDepth * (depthAlpha * Vector3.Dot(hipWorld - sensorHip, sourceDepth));
+                    }
+                }
+            }
+            else
+            {
+                uprightStillDuration = 0f;
+            }
+        }
+
         void ApplyBodyPose(SkeletonBody body, float deltaTime)
         {
             var bones = actor.Bones;
@@ -1633,6 +1743,7 @@ namespace AstraUnity
             float restingHz = Mathf.Max(.01f, smoothing) / (2f * Mathf.PI);
             PoseLiveSkeleton(body, facing, restingHz, Time.unscaledTime, deltaTime);
             PlantFeet(bones);
+            UpdateStandingHipZeroPoint(body, deltaTime);
             if (!game.LiveMode) UpdatePlayerView(body);
         }
 
@@ -2113,8 +2224,9 @@ namespace AstraUnity
         /// </summary>
         float FrameYawDegrees()
         {
-            if (sourceDepth.sqrMagnitude < 1e-6f || modelDepth.sqrMagnitude < 1e-6f) return 0f;
-            return Vector3.SignedAngle(sourceDepth, modelDepth, Vector3.up);
+            Vector3 flatSourceDepth = Vector3.ProjectOnPlane(sourceDepth, Vector3.up);
+            if (flatSourceDepth.sqrMagnitude < 1e-6f || modelDepth.sqrMagnitude < 1e-6f) return 0f;
+            return Vector3.SignedAngle(flatSourceDepth.normalized, modelDepth, Vector3.up);
         }
 
         /// <summary>
@@ -2307,14 +2419,9 @@ namespace AstraUnity
 
         void OnGUI()
         {
-            // Only ever shown while the body is not being driven. The hands work
-            // without a calibration, so a session that never bound still looked
-            // alive - the fingers moved - while the avatar was standing in the
-            // replay clip and its shoes were the clip's. Saying it out loud is
-            // the difference between "Astra is broken" and "hold your arms out".
-            if ((Event.current == null || Event.current.type == EventType.Repaint) && ShowBareStatus) DrawBindingBadge();
-            // Off by default: this panel is 590 px wide and sits on top of the
-            // fight. F1 brings it back when something needs diagnosing.
+            // Calibration readiness is surfaced diegetically via the central holographic
+            // HUD status dots and 3D floor calibration rings; keep verbose bridge text
+            // inside the F1 diagnostic panel so the arena stays uncluttered.
             if (!showDebugPanel) return;
             if (Slot != 0) { DrawPeerPanel(); return; }
             if (receiver == null)

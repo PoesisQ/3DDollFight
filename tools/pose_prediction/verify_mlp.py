@@ -1,4 +1,4 @@
-"""Compare the exported C# residual MLP with the training code on recorded Astra windows."""
+"""Compare the exported C# DCT-Manifold-siMLPe predictor with NumPy on recorded Astra windows."""
 
 import argparse
 import csv
@@ -7,7 +7,16 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
-from evaluate import HIDDEN, INPUT, OUTPUT, ROOT, ROOT_JOINT, astra_windows, features, forward
+from evaluate import (
+    CTX_DIM,
+    HIDDEN,
+    MOT_DIM,
+    OUT_HORIZONS,
+    ROOT,
+    ROOT_JOINT,
+    astra_windows,
+    manifold_predict_single,
+)
 
 
 def main():
@@ -15,8 +24,15 @@ def main():
     parser.add_argument("--model", type=Path, default=ROOT / "outputs/pose-prediction/pose-mlp.bin")
     args = parser.parse_args()
     data = np.fromfile(args.model, dtype="<f4")
-    w, b, v, c = np.split(data, np.cumsum([INPUT * HIDDEN, HIDDEN, HIDDEN * OUTPUT]))
-    weights = (w.reshape(INPUT, HIDDEN), b, v.reshape(HIDDEN, OUTPUT), c.reshape(OUTPUT))
+    w_mot, w_ctx, b_ctx, v_out = np.split(
+        data, np.cumsum([MOT_DIM * HIDDEN, CTX_DIM * HIDDEN, HIDDEN])
+    )
+    weights = (
+        w_mot.reshape(MOT_DIM, HIDDEN),
+        w_ctx.reshape(CTX_DIM, HIDDEN),
+        b_ctx,
+        v_out.reshape(HIDDEN, OUT_HORIZONS),
+    )
     windows = [(history, ts) for _, history, ts, _, _ in astra_windows()]
     if not windows:
         raise ValueError("No recorded Astra windows")
@@ -37,9 +53,8 @@ def main():
                     for xyz in joints:
                         row.extend((2 if np.isfinite(xyz).all() else 0, *(xyz * 1000)))
                     writer.writerow(row)
-                x, anchor = features(history, times)
-                y = anchor + forward(x, weights)[1].reshape(2, 19, 3)
-                expected.append((y - y[:, ROOT_JOINT : ROOT_JOINT + 1]) * 1000)
+                pred_m = manifold_predict_single(history, times, weights)
+                expected.append((pred_m * np.float32(1000.0)).astype(np.float32))
         subprocess.run(
             [
                 "powershell",
@@ -64,8 +79,9 @@ def main():
     )
     np.testing.assert_array_equal(output[:, :, 1], np.broadcast_to([2, 3], output.shape[:2]))
     actual = output[:, :, 2:].reshape(-1, 2, 19, 3)
-    np.testing.assert_allclose(actual, expected, rtol=0, atol=0.002)
-    error_mm = np.abs(actual - expected).max()
+    expected_arr = np.asarray(expected, dtype=np.float64)
+    np.testing.assert_allclose(actual, expected_arr, rtol=0, atol=0.002)
+    error_mm = np.abs(actual - expected_arr).max()
     print(f"{len(windows)} windows; maximum C#/NumPy coordinate difference: {error_mm:.6f} mm")
 
 

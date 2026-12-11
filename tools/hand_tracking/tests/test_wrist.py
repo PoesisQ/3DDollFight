@@ -76,6 +76,15 @@ class WristPositionTests(unittest.TestCase):
         body = FakeBody({16: (0.0, 0.0, 1500.0)})
         self.assertIsNone(run.wrist_millimetres(hand(-4, 240), body, "Left"))
 
+    def test_factory_calibration_overrides_pinhole_fallback(self):
+        class FakeCalibration:
+            def world_at(self, pixel, depth_mm):
+                return np.array([pixel[0] - 318.0, 242.0 - pixel[1], depth_mm], dtype=float)
+
+        body = FakeBody({16: (0.0, 0.0, 1600.0)})
+        wrist = run.wrist_millimetres(hand(330, 230), body, "Left", calibration=FakeCalibration())
+        self.assertEqual(wrist, (12.0, 12.0, 1600.0))
+
 
 if __name__ == "__main__":
     unittest.main()

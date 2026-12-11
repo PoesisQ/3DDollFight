@@ -131,5 +131,103 @@ namespace AstraUnity.Editor
             for (int i = 9; i <= 13; i++) filter.Observe(body, i / 30.0, rays);
             Assert.That(filter.TryPredictPosition(JointType.LeftElbow, 0, out _), Is.False);
         }
+
+        [Test]
+        public void FrozenLowConfidenceRepeatsAndDistantStretchStayBoundedWithoutSnappingArmPlane()
+        {
+            var filter = History(step: 0);
+            float expectedForearm = (Offsets[Wrist] - Offsets[Elbow]).magnitude;
+
+            // 1. Distant status==2 depth stretch (+180 mm) is clamped within +/-5% physiological bone length.
+            var stretched = Body(0);
+            stretched.joints[Wrist].position += (Offsets[Wrist] - Offsets[Elbow]).normalized * 180f;
+            filter.Observe(stretched, 8 / 30.0);
+            var clampedJoints = filter.Sample(0).joints;
+            float clampedForearm = (clampedJoints[Wrist].position - clampedJoints[Elbow].position).magnitude;
+            Assert.That(clampedForearm, Is.LessThanOrEqualTo(expectedForearm * 1.051f));
+
+            // 2. Repeated exact-zero low-confidence hold from legacy bridge recordings is treated as missing:
+            // held via parent-following up to Horizon (0.38 s), then expires cleanly past 0.38 s.
+            var frozen = Body(0);
+            frozen.joints[Wrist].status = 1;
+            frozen.joints[Wrist].position = Offsets[Wrist] + new Vector3(-40, 20, 2200);
+            filter.Observe(frozen, 9 / 30.0);
+            for (int i = 10; i <= 19; i++) filter.Observe(frozen, i / 30.0); // 10/30 = 0.333 s <= 0.38 s
+            Assert.That(filter.Sample(0).joints[Wrist].status, Is.EqualTo(1));
+            for (int i = 20; i <= 22; i++) filter.Observe(frozen, i / 30.0); // 13/30 = 0.433 s > 0.38 s
+            Assert.That(filter.Sample(0).joints[Wrist].status, Is.EqualTo(0));
+
+            // 3. Re-establish arm and verify opposite elbow bend plane on status==1 wrist does not snap flex to 0.
+            filter = History(step: 0);
+            var rotated = Body(0);
+            rotated.joints[Wrist].status = 1;
+            Vector3 upper = (Offsets[Elbow] - Offsets[Shoulder]).normalized;
+            Vector3 oldLower = (Offsets[Wrist] - Offsets[Elbow]).normalized;
+            Vector3 flippedLower = Vector3.Reflect(oldLower, upper);
+            rotated.joints[Wrist].position = rotated.joints[Elbow].position + flippedLower * expectedForearm;
+            filter.Observe(rotated, 8 / 30.0);
+            var posed = filter.Sample(0).joints;
+            float flexDeg = Vector3.Angle(posed[Elbow].position - posed[Shoulder].position,
+                posed[Wrist].position - posed[Elbow].position);
+            Assert.That(flexDeg, Is.GreaterThan(8f));
+
+            // 4. Anisotropic Z-axis scaling at 3.6 m crushes structured-light depth noise more strongly than lateral X/Y.
+            filter = new AstraPoseEstimator();
+            for (int i = 0; i < 16; i++)
+            {
+                var far = Body(0);
+                float sign = i % 2 == 0 ? 1f : -1f;
+                for (int j = 0; j < 19; j++) far.joints[j].position += new Vector3(sign * 20f, 0f, 1400f + sign * 20f);
+                filter.Observe(far, i / 30.0);
+            }
+            Vector3 a = filter.Sample(0).joints[Wrist].position;
+            var nextFar = Body(0);
+            for (int j = 0; j < 19; j++) nextFar.joints[j].position += new Vector3(20f, 0f, 1400f + 20f);
+            filter.Observe(nextFar, 16 / 30.0);
+            Vector3 b = filter.Sample(0).joints[Wrist].position;
+            Assert.That(Mathf.Abs(b.z - a.z), Is.LessThan(Mathf.Abs(b.x - a.x)));
+            Assert.That(Mathf.Abs(b.z - a.z), Is.LessThan(6f));
+
+            // 5. A 3-frame fast forward snap-jab at 2.8 m preserves > 88% of full wrist reach without lag collapse.
+            filter = new AstraPoseEstimator();
+            Vector3 guardElbow = new Vector3(-90f, -220f, -150f); // |upper| = 281 mm
+            Vector3 guardFore = new Vector3(30f, 110f, -235f);    // |lower| = 261 mm (total arm = 542 mm)
+            for (int i = 0; i < 6; i++)
+            {
+                var guard = Body(0);
+                for (int j = 0; j < 19; j++) guard.joints[j].position.z += 600f; // z ~ 2.8 m
+                guard.joints[Elbow].position = guard.joints[Shoulder].position + guardElbow;
+                guard.joints[Wrist].position = guard.joints[Elbow].position + guardFore;
+                filter.Observe(guard, i / 30.0);
+            }
+            float startZ = filter.Sample(0).joints[Wrist].position.z;
+            // Extend from z_rel = -385 mm out to -530 mm (+145 mm) or from retracted chamber (-195 mm) to -525 mm (+330 mm):
+            // start from a chambered guard (z_rel = -195 mm) with the same 542 mm bone lengths.
+            Vector3 chamberElbow = new Vector3(-110f, -235f, -110f); // 281.5 mm
+            Vector3 chamberFore = new Vector3(40f, 242f, -85f);      // 259.6 mm (wrist z_rel = -195 mm)
+            for (int i = 6; i < 10; i++)
+            {
+                var chamber = Body(0);
+                for (int j = 0; j < 19; j++) chamber.joints[j].position.z += 600f;
+                chamber.joints[Elbow].position = chamber.joints[Shoulder].position + chamberElbow;
+                chamber.joints[Wrist].position = chamber.joints[Elbow].position + chamberFore;
+                filter.Observe(chamber, i / 30.0);
+            }
+            startZ = filter.Sample(0).joints[Wrist].position.z;
+            float[] jabSteps = { -110f, -220f, -330f };
+            for (int k = 0; k < jabSteps.Length; k++)
+            {
+                var punch = Body(0);
+                for (int j = 0; j < 19; j++) punch.joints[j].position.z += 600f;
+                float frac = (k + 1) / 3f;
+                punch.joints[Elbow].position = punch.joints[Shoulder].position +
+                    Vector3.Lerp(chamberElbow, new Vector3(-40f, -20f, -275f), frac);
+                punch.joints[Wrist].position = punch.joints[Shoulder].position +
+                    new Vector3(Mathf.Lerp(-70f, -40f, frac), Mathf.Lerp(7f, -15f, frac), -195f + jabSteps[k]);
+                filter.Observe(punch, (10 + k) / 30.0);
+            }
+            float peakExtension = startZ - filter.Sample(0).joints[Wrist].position.z;
+            Assert.That(peakExtension, Is.GreaterThan(290f));
+        }
     }
 }

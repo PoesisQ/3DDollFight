@@ -94,7 +94,7 @@ namespace DollFight
             float claimed = Mathf.Min(advanceEarned[player], recovered);
             advanceEarned[player] -= claimed;
             anchors[player] = Mathf.Clamp(anchors[player] + (player == 0 ? claimed : -claimed), -HalfWidth, HalfWidth);
-            assisting[player] = strikingAndLeaning && (assisting[player] || (Gap >= MinimumGap && Gap <= 1.35f));
+            assisting[player] = strikingAndLeaning && (assisting[player] || (Gap >= MinimumGap && Gap <= 1.48f));
             lunge[player] = Mathf.MoveTowards(lunge[player], assisting[player] ? .12f : 0, dt * (assisting[player] ? 1.5f : .6f));
         }
 

@@ -51,6 +51,62 @@ float3x3 CalcMatrixFromRotationScale(float4 rot, float3 scale)
     return mul(mr, ms);
 }
 
+int _ContactCasterCount;
+float4 _ContactFeet[4], _ContactChest[2]; // world xyz, radius in metres
+Texture2D<float4> _ContactProbes;
+
+float SoleShadow(float2 receiver, float4 sole, float2 travel, float gap)
+{
+    float radius = sole.w + .18 * gap;
+    float2 offset = receiver - (sole.xz + travel * gap);
+    return .52 * (1 - smoothstep(.02, .55, gap)) *
+        (1 - smoothstep(0, radius * radius, dot(offset, offset)));
+}
+
+float SplatContactVisibility(float3 world, float3x3 localAxes, float3x3 objectToWorld)
+{
+    // The church combat floor is at world y=0, including after scan alignment.
+    if (_ContactCasterCount == 0 || abs(world.y) >= .22) return 1;
+    float occlusion = 0;
+    for (int i = 0; i < _ContactCasterCount; ++i)
+    {
+        float4 chest = _ContactChest[i];
+        if (chest.w <= 0 || any(abs(world.xz - chest.xz) > 2.8)) continue;
+        float4 left = _ContactFeet[i * 2], right = _ContactFeet[i * 2 + 1];
+        float2 gap = max(float2(left.y, right.y) - world.y, 0);
+        float groundGap = min(gap.x, gap.y);
+        if (groundGap >= .95) continue;
+        float2 travel = _ContactProbes.Load(int3(3, i, 0)).xy;
+        float soles = max(SoleShadow(world.xz, left, travel, gap.x), SoleShadow(world.xz, right, travel, gap.y));
+        // Project the supporting stance and torso as a soft capsule. A lifted foot
+        // loses both its sole imprint and its influence on the capsule's base.
+        float rightWeight = (gap.x + .06) / (gap.x + gap.y + .12);
+        float2 base = lerp(left.xz, right.xz, rightWeight) + travel * groundGap;
+        float2 axis = chest.xz + travel * max(chest.y - world.y, 0) - base;
+        float t = saturate(dot(world.xz - base, axis) / max(dot(axis, axis), 1e-6));
+        float2 offset = world.xz - (base + t * axis);
+        float radius = chest.w + .13 * groundGap;
+        float body = .32 * (1 - smoothstep(.04, .95, groundGap)) *
+            (1 - smoothstep(0, radius * radius, dot(offset, offset)));
+        occlusion = max(occlusion, 1 - (1 - soles) * (1 - body));
+    }
+    if (occlusion <= 0) return 1;
+
+    // A flattened splat has a meaningful surface normal. Reject vertical walls
+    // at floor level. Round splats use height alone. Cross products account for
+    // reflections and nonuniform scale of the scan.
+    float3x3 axes = transpose(mul(objectToWorld, localAxes));
+    float3 sizeSq = float3(dot(axes[0], axes[0]), dot(axes[1], axes[1]), dot(axes[2], axes[2]));
+    float3 normal = sizeSq.x <= min(sizeSq.y, sizeSq.z) ? cross(axes[1], axes[2]) :
+        sizeSq.y <= sizeSq.z ? cross(axes[2], axes[0]) : cross(axes[0], axes[1]);
+    float smallest = min(sizeSq.x, min(sizeSq.y, sizeSq.z));
+    float middle = max(min(sizeSq.x, sizeSq.y), min(max(sizeSq.x, sizeSq.y), sizeSq.z));
+    float flatness = 1 - smoothstep(.12, .65, smallest / max(middle, 1e-20));
+    float upSq = normal.y * normal.y / max(dot(normal, normal), 1e-30);
+    float floorWeight = lerp(1, smoothstep(.20, .65, upSq), flatness) * (1 - smoothstep(.07, .22, abs(world.y)));
+    return 1 - occlusion * floorWeight;
+}
+
 void CalcCovariance3D(float3x3 rotMat, out float3 sigma0, out float3 sigma1)
 {
     float3x3 sig = mul(rotMat, transpose(rotMat));

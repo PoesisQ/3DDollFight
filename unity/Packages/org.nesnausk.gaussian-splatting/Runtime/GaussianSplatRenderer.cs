@@ -559,6 +559,31 @@ namespace GaussianSplatting.Runtime
         static readonly int ImpactCount = Shader.PropertyToID("_ImpactCount"), ImpactClock = Shader.PropertyToID("_ImpactClock"),
             ImpactCenters = Shader.PropertyToID("_ImpactCenters"), ImpactTints = Shader.PropertyToID("_ImpactTints");
 
+        static readonly int ContactProbes = Shader.PropertyToID("_ContactProbes"), ContactCasterCount = Shader.PropertyToID("_ContactCasterCount"),
+            ContactFeet = Shader.PropertyToID("_ContactFeet"), ContactChest = Shader.PropertyToID("_ContactChest");
+        readonly Vector4[] m_ContactFeet = new Vector4[4], m_ContactChest = new Vector4[2];
+        Texture m_ContactProbes;
+
+        // Two sole centres and one torso per fighter. A zero torso radius disables that caster.
+        public void SetContactShadows(Texture probes, Vector4[] feet, Vector4[] chest)
+        {
+            bool changed = m_ContactProbes != probes;
+            for (int i = 0; i < m_ContactFeet.Length; i++) changed |= m_ContactFeet[i] != feet[i];
+            for (int i = 0; i < m_ContactChest.Length; i++) changed |= m_ContactChest[i] != chest[i];
+            if (!changed) return;
+            m_ContactProbes = probes;
+            Array.Copy(feet, m_ContactFeet, m_ContactFeet.Length);
+            Array.Copy(chest, m_ContactChest, m_ContactChest.Length);
+            InvalidateTemporalHistory();
+        }
+
+        public void ClearContactShadows()
+        {
+            if (m_ContactProbes == null) return;
+            m_ContactProbes = null;
+            InvalidateTemporalHistory();
+        }
+
         public void AddImpact(Vector3 world, float radius, Color team)
         {
             if (!isActiveAndEnabled || !float.IsFinite(world.sqrMagnitude) || !float.IsFinite(radius)) return;
@@ -596,6 +621,16 @@ namespace GaussianSplatting.Runtime
             shader.SetBuffer(kernel, Props.SplatPos, m_GpuPosData);
             shader.SetBuffer(kernel, Props.SplatOther, m_GpuOtherData);
             shader.SetMatrix(Props.MatrixObjectToWorld, transform.localToWorldMatrix);
+        }
+
+        public void BindRadiance(ComputeShader shader, int kernel)
+        {
+            BindGeometry(shader, kernel);
+            shader.SetBuffer(kernel, Props.SplatSH, m_GpuSHData);
+            shader.SetBuffer(kernel, Props.SplatColor, m_GpuColorData);
+            shader.SetInt(Props.SHCoefficients, m_SHCoefficients);
+            shader.SetInt(Props.SHOrder, sourceSHDegree);
+            shader.SetMatrix(Props.MatrixWorldToObject, transform.worldToLocalMatrix);
         }
 
         const int kKernelCalcViewData = 0;
@@ -694,6 +729,13 @@ namespace GaussianSplatting.Runtime
 
             cmb.SetComputeIntParam(cs, Props.SHCoefficients, m_SHCoefficients);
             cmb.SetComputeIntParam(cs, Props.SplatCount, m_SplatCount);
+            cmb.SetComputeIntParam(cs, ContactCasterCount, m_ContactProbes != null ? m_ContactChest.Length : 0);
+            cmb.SetComputeTextureParam(cs, kernelIndex, ContactProbes, m_ContactProbes != null ? m_ContactProbes : Texture2D.blackTexture);
+            if (m_ContactProbes != null)
+            {
+                cmb.SetComputeVectorArrayParam(cs, ContactFeet, m_ContactFeet);
+                cmb.SetComputeVectorArrayParam(cs, ContactChest, m_ContactChest);
+            }
             float now = Time.unscaledTime;
             TrimImpacts(now);
             cmb.SetComputeIntParam(cs, ImpactCount, m_ImpactCount);
@@ -712,6 +754,13 @@ namespace GaussianSplatting.Runtime
             mat.SetBuffer(Props.SplatSH, m_GpuSHData);
             mat.SetBuffer(Props.SplatColor, m_GpuColorData);
             mat.SetInteger(Props.SHCoefficients, m_SHCoefficients);
+            mat.SetInteger(ContactCasterCount, m_ContactProbes != null ? m_ContactChest.Length : 0);
+            mat.SetTexture(ContactProbes, m_ContactProbes != null ? m_ContactProbes : Texture2D.blackTexture);
+            if (m_ContactProbes != null)
+            {
+                mat.SetVectorArray(ContactFeet, m_ContactFeet);
+                mat.SetVectorArray(ContactChest, m_ContactChest);
+            }
             float now = Time.unscaledTime;
             TrimImpacts(now);
             mat.SetInteger(ImpactCount, m_ImpactCount);
@@ -732,6 +781,7 @@ namespace GaussianSplatting.Runtime
         void DisposeResources()
         {
             ClearImpacts();
+            ClearContactShadows();
             DisposeBuffer(ref m_GpuColorData);
 
             DisposeBuffer(ref m_GpuPosData);

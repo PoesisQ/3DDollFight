@@ -18,6 +18,7 @@ namespace DollFight
         public readonly float[] wristTime = { float.NaN, float.NaN };
         public readonly Vector3[] palmOffset = new Vector3[2], palmNormal = new Vector3[2];
         public readonly bool[] wristDepthEstimated = new bool[2];
+        public readonly bool[] wristRecovering = new bool[2];
         public readonly float[] palmTime = { float.NegativeInfinity, float.NegativeInfinity };
         public Quaternion stationRotation = Quaternion.identity;
         public bool HasPalm(int side, float now) => visible[7 + 3 * side] && !wristDepthEstimated[side] &&
@@ -48,7 +49,7 @@ namespace DollFight
     public sealed class LiveGestureInput
     {
         const float HandGrace = 1.5f;
-        const float MaxSampleGap = .32f;
+        const float MaxSampleGap = .42f;
         const float PalmSync = .14f;
         const float Never = float.NegativeInfinity;
 
@@ -79,8 +80,10 @@ namespace DollFight
             public bool tracked, armed, guard, parryGesture, winding, charged;
             public float parriedAt = Never, pushingAt = Never, palmPulseAt = Never;
             public Vector3 reach, velocity;
+            Vector3 strikeVelocity;
             bool retracted, fastConsumed, parryFast, pushing, palmFast, chargeBlocked, glancing;
-            bool opticalWrist, verifiedOpticalWrist;
+            bool opticalWrist, verifiedOpticalWrist, wasDepthEstimated;
+            int recoveryHoldFrames;
             Vector3 pathOrigin, pathTangent, committedReach, committedDirection;
             float pathLength, lastMotionAt, committedAt, activeUntil, retractDistance, chargeBegan, chargeReleased;
             float wristAt, palmStartZ, extendedRestAt;
@@ -99,7 +102,9 @@ namespace DollFight
                 tracked = armed = retracted = guard = parryGesture = parryFast = false;
                 fastConsumed = pushing = palmFast = chargeBlocked = false;
                 parriedAt = pushingAt = palmPulseAt = Never;
-                reach = velocity = Vector3.zero;
+                reach = velocity = strikeVelocity = Vector3.zero;
+                wasDepthEstimated = false;
+                recoveryHoldFrames = 0;
                 wristAt = extendedRestAt = Never;
                 ClearCharge();
             }
@@ -156,7 +161,8 @@ namespace DollFight
                 glancing = move == LiveMove.Glancing;
                 committedReach = reach;
                 // The earlier palm may already be stationary when its partner arrives.
-                committedDirection = palm ? Vector3.forward : velocity.normalized;
+                Vector3 dirSource = strikeVelocity.sqrMagnitude > 1e-4f ? strikeVelocity : velocity;
+                committedDirection = palm ? Vector3.forward : dirSource.normalized;
                 float excursion = palm ? Mathf.Abs(reach.z - palmStartZ) : (reach - pathOrigin).magnitude;
                 retractDistance = glancing || palm
                     ? Mathf.Clamp(excursion * .60f, .06f * armLength, .22f * armLength)
@@ -198,10 +204,22 @@ namespace DollFight
                 float observationDelta = stamp - wristAt;
                 bool measuredHandoff = tracked && optical != opticalWrist && dt <= .15f &&
                     (optical ? !pose.wristDepthEstimated[side] : verifiedOpticalWrist);
-                if (measuredHandoff)
+                if (!optical && tracked && dt <= MaxSampleGap)
                 {
-                    // The two sensors can disagree about the exact wrist centre. Keep
-                    // the accumulated sweep, but do not count their offset as motion.
+                    if (pose.wristRecovering[side])
+                        recoveryHoldFrames = Mathf.Max(recoveryHoldFrames, 2);
+                    else if (wasDepthEstimated && !pose.wristDepthEstimated[side])
+                        recoveryHoldFrames = 2;
+                }
+                wasDepthEstimated = !optical && pose.wristDepthEstimated[side];
+                bool recoveryRebase = tracked && !optical && dt <= MaxSampleGap &&
+                    (pose.wristRecovering[side] || recoveryHoldFrames > 0);
+                if (measuredHandoff || recoveryRebase)
+                {
+                    // Neither a sensor-to-optical handoff nor the first 2 frames (~66 ms) after
+                    // recovering from status < 2 / gate rejection may manufacture a strike burst.
+                    if (recoveryRebase && !pose.wristRecovering[side] && observationDelta > 0 && recoveryHoldFrames > 0)
+                        recoveryHoldFrames--;
                     var nextReach = pose.joints[wrist] - pose.joints[shoulder];
                     var shift = nextReach - reach;
                     pathOrigin += shift;
@@ -209,6 +227,7 @@ namespace DollFight
                     palmStartZ += shift.z;
                     reach = nextReach;
                     velocity = Vector3.zero;
+                    if (recoveryRebase) strikeVelocity = Vector3.zero;
                     parryGesture = false;
                     opticalWrist = optical;
                     verifiedOpticalWrist = optical && !pose.wristDepthEstimated[side];
@@ -239,10 +258,19 @@ namespace DollFight
                 wristAt = stamp;
                 Vector3 delta = reach - previous;
                 velocity = continuous ? delta / observationDelta : Vector3.zero;
-                bool ready = reach.z < .48f * armLength;
+                if (continuous)
+                {
+                    Vector3 priorStrikeVel = Vector3.Dot(velocity, strikeVelocity) > 0f ? strikeVelocity : Vector3.zero;
+                    float maxAccelStep = 39.5f * observationDelta;
+                    Vector3 clampedVel = priorStrikeVel + Vector3.ClampMagnitude(velocity - priorStrikeVel, maxAccelStep);
+                    float velAlpha = 1f - Mathf.Exp(-observationDelta / .012f);
+                    strikeVelocity = Vector3.Lerp(priorStrikeVel, clampedVel, velAlpha);
+                }
+                else strikeVelocity = Vector3.zero;
+                bool ready = reach.z < .56f * armLength;
                 if (!armed && ready && (committedAt == Never ||
                     Vector3.Dot(committedReach - reach, committedDirection) >= retractDistance)) retracted = true;
-                if (!armed && retracted && (ready || previous.z < .48f * armLength) &&
+                if (!armed && retracted && (ready || previous.z < .56f * armLength) &&
                     now >= activeUntil && now - committedAt >= .16f)
                 {
                     armed = true;
@@ -275,17 +303,18 @@ namespace DollFight
                 if (!open || velocity.z < .50f) palmFast = false;
                 if (!open || velocity.z < -.25f) { palmPulseAt = pushingAt = Never; }
 
-                bool canPunch = shape == LiveHandShape.Fist || inferred;
+                bool canCharge = shape == LiveHandShape.Fist || inferred;
+                bool canPunch = shape != LiveHandShape.Open;
                 bool chamberPose = Mathf.Abs(reach.x) > .35f * armLength ||
                     reach.z < .08f * scale || reach.y < -.22f * scale;
-                UpdateCharge(armed && canPunch && !weakened && !(inferred && guard), chamberPose, scale, now);
+                UpdateCharge(armed && canCharge && !weakened && !(inferred && guard), chamberPose, scale, now);
                 float speed = velocity.magnitude;
                 if (ready || speed > .40f || winding) extendedRestAt = Never;
                 else if (extendedRestAt == Never) extendedRestAt = now;
                 bool parked = extendedRestAt != Never && now - extendedRestAt >= .10f;
                 bool reversing = velocity.z < -.40f && pathTangent.z > .25f;
                 bool waitingForPalm = open && now - palmPulseAt < PalmSync;
-                if (armed && !ready && previous.z >= .48f * armLength && !winding && !waitingForPalm && (parked || reversing))
+                if (armed && !ready && previous.z >= .56f * armLength && !winding && !waitingForPalm && (parked || reversing))
                 {
                     // A slow extension can end without committing a move. Flicks
                     // made from that parked hand still need a glancing contact.
@@ -296,31 +325,34 @@ namespace DollFight
                 if (!canPunch) { ResetPath(reach); fastConsumed = false; return; }
                 if (!continuous) return;
                 Path(previous, delta, scale, now);
-                float horizontal = Mathf.Abs(velocity.x), vertical = Mathf.Abs(velocity.y);
-                float oldDirection = Vector3.Dot(velocity, committedDirection);
-                if (speed < .70f || oldDirection < -.45f) fastConsumed = false;
+                float strikeSpeed = strikeVelocity.magnitude;
+                float horizontal = Mathf.Abs(strikeVelocity.x), vertical = Mathf.Abs(strikeVelocity.y);
+                float strikeOutward = (side == 0 ? -1 : 1) * strikeVelocity.x;
+                float oldDirection = Vector3.Dot(strikeVelocity, committedDirection);
+                if (strikeSpeed < .70f || oldDirection < -.45f) fastConsumed = false;
                 if (weakened || !armed)
                 {
                     // A distinct fast sweep can graze even while the previous full
                     // attack is recovering. A stationary overlap or its follow-through
                     // cannot repeatedly register new contacts.
-                    bool outwardSweep = velocity.z > 0 || horizontal > Mathf.Abs(velocity.z) || velocity.y > Mathf.Abs(velocity.z);
-                    if (!fastConsumed && speed >= 1.35f && outwardSweep)
+                    bool outwardSweep = strikeVelocity.z > 0 || horizontal > Mathf.Abs(strikeVelocity.z) || strikeVelocity.y > Mathf.Abs(strikeVelocity.z);
+                    if (!fastConsumed && strikeSpeed >= 1.35f && outwardSweep)
                     {
                         strikes.Add(new LiveGestureStrike(LiveMove.Glancing, side));
                         Commit(now, LiveMove.Glancing, armLength);
                     }
                     return;
                 }
-                bool forward = (velocity.z >= 1.35f && velocity.z >= horizontal && velocity.z >= vertical) ||
-                    (velocity.y > 0 && speed >= 1.35f && velocity.z >= .65f * speed && velocity.z >= horizontal);
-                bool across = horizontal > 1.50f && horizontal >= Mathf.Abs(velocity.z) && horizontal >= vertical &&
-                    (outward < 0 || reach.z > .15f * scale);
-                bool up = velocity.y > 1.45f && velocity.y >= horizontal && velocity.y >= Mathf.Abs(velocity.z) &&
+                bool forward = (strikeVelocity.z >= 1.30f && strikeVelocity.z >= horizontal && strikeVelocity.z >= vertical) ||
+                    (strikeSpeed >= 1.30f && strikeVelocity.z >= .55f * strikeSpeed &&
+                     horizontal <= 1.50f && (strikeVelocity.z >= vertical || (strikeVelocity.y > 0 && strikeVelocity.z >= .60f * strikeSpeed)));
+                bool across = horizontal > 1.50f && horizontal >= Mathf.Abs(strikeVelocity.z) && horizontal >= vertical &&
+                    (strikeOutward < 0 || reach.z > .15f * scale);
+                bool up = strikeVelocity.y > 1.45f && strikeVelocity.y >= horizontal && strikeVelocity.y >= Mathf.Abs(strikeVelocity.z) &&
                     pathOrigin.y < -.15f * scale;
-                bool heavy = charged && speed >= 1.75f && velocity.z > .5f * speed;
+                bool heavy = charged && strikeSpeed >= 1.70f && strikeVelocity.z > .5f * strikeSpeed;
                 if (!(forward || across || up || heavy)) return;
-                float required = (heavy ? .28f : across ? .34f : up ? .30f : .28f) * scale;
+                float required = (heavy ? .26f : across ? .32f : up ? .28f : .24f) * scale;
                 // The endpoint also has to move. This rules out repeatedly tracing a
                 // tight loop in the air, while admitting a curved hook.
                 if (pathLength < required || (reach - pathOrigin).magnitude < required * .65f) return;

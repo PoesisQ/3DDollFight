@@ -6,37 +6,45 @@ namespace AstraUnity
     /// <summary>One filter per camera/person. Observe once per sensor packet, then sample at any render rate.</summary>
     public sealed class AstraPoseEstimator
     {
-        public const float Horizon = .18f;
-        const float Recovery = .08f, DisplayDelay = .032f;
+        public const float Horizon = .38f;
+        const float EmptyBodyHorizon = .18f, ContradictedDepthHorizon = .18f;
+        const float Recovery = .09f, DisplayDelay = .032f;
+        const float SoftBoneTolerance = .05f, AnatomyOutlierRatio = .22f;
+        const float MaxDerivativeSpeed = 7f;
+        const float Fc0Lateral = 2.6f, Fc0Depth = 1.10f, BetaLateral = 4.5f, BetaDepth = 3.5f, DerivCutoffHz = 9f;
         const int Count = 19;
         const float MaxFlex = 145f * Mathf.Deg2Rad;
 
-        // Indexed by protocol joint type. Iterate from the pelvis out when projecting a prediction.
+        // Indexed by protocol joint type. Iterate from the pelvis out when observing or projecting.
         static readonly int[] Parent = { 18, 8, 1, 2, 16, 1, 5, 17, 9, -1, 9, 10, 11, 9, 13, 14, 3, 6, 1 };
+        static readonly int[] RootFirstOrder = { 9, 8, 1, 18, 0, 2, 3, 16, 4, 5, 6, 17, 7, 10, 11, 12, 13, 14, 15 };
+        static readonly int[] HierarchyOrder = { 8, 1, 18, 0, 2, 3, 16, 4, 5, 6, 17, 7, 10, 11, 12, 13, 14, 15 };
         static readonly int[] Trunk = { 8, 1, 18, 0, 2, 5, 10, 13 };
         static readonly int[] Middle = { 3, 6, 11, 14 };
         static readonly int[] Tip = { 16, 17, 12, 15 };
         readonly Track[] tracks = new Track[Count];
         readonly float[] lengths = new float[Count];
-        readonly Vector3[] directions = new Vector3[Count], bendNormals = new Vector3[4];
+        readonly Vector3[] directions = new Vector3[Count], bendNormals = new Vector3[4], upperAxes = new Vector3[4];
         readonly SkeletonBody combat = NewBody(), display = NewBody();
         double packetTime, lastBodyTime;
         float sampleInterval;
         bool hasInterval;
         int id, bodyStatus;
 
-        // The three spatial axes share the same scalar covariance for [p, v, a].
-        // Position, velocity and acceleration are in SI units inside the filter.
+        // Positions and velocities are stored in sensor metres inside the filter.
         sealed class Track
         {
-            public Vector3 p, v, a, measurement, recoveryOffset, candidate, previousStep;
+            public Vector3 p, v, localV, filteredDeriv, measurement, parentAtSeen;
+            public Vector3 recoveryOffset, candidate, previousStep, lastRaw;
             public float motionWeight;
-            public float pp, pv, pa, vv, va, aa;
             public double seen, depthSeen, recovered, candidateTime;
             public int status, reliableRun;
-            public bool ready, missing, hasCandidate;
+            public bool ready, missing, hasCandidate, hasLastRaw, hasParentAtSeen, depthContradicted;
             public float[] orientation;
         }
+
+        public bool IsRecovering(JointType type) =>
+            (uint)type < Count && tracks[(int)type].ready && packetTime - tracks[(int)type].recovered < Recovery;
 
         public AstraPoseEstimator() { Reset(); }
 
@@ -46,6 +54,7 @@ namespace AstraUnity
             Array.Clear(lengths, 0, Count);
             Array.Clear(directions, 0, Count);
             Array.Clear(bendNormals, 0, bendNormals.Length);
+            Array.Clear(upperAxes, 0, upperAxes.Length);
             packetTime = lastBodyTime = double.NegativeInfinity;
             sampleInterval = 1f / 30f;
             hasInterval = false;
@@ -85,9 +94,11 @@ namespace AstraUnity
                 bodyStatus = body.status;
                 lastBodyTime = sampleSeconds;
             }
-            for (int i = 0; i < Count; i++)
+            foreach (int i in RootFirstOrder)
             {
                 Track s = tracks[i];
+                int pIdx = Parent[i];
+                Track parent = pIdx >= 0 ? tracks[pIdx] : null;
                 var joint = body?.Joint((JointType)i);
                 if (joint != null && joint.status > 0)
                 {
@@ -95,7 +106,7 @@ namespace AstraUnity
                     if (joint.status == 1 && s.ready && rays != null)
                         foreach (var candidate in rays)
                             if (candidate != null && candidate.type == i) { ray = candidate; break; }
-                    if (Assimilate(s, joint, sampleSeconds, ray, sampleInterval)) continue;
+                    if (Assimilate(i, s, parent, joint, sampleSeconds, ray, sampleInterval)) continue;
                 }
                 s.missing = true;
                 s.reliableRun = 0;
@@ -103,47 +114,66 @@ namespace AstraUnity
             if (body != null) LearnAnatomy();
         }
 
-        static void Initialise(Track s, Vector3 z, bool tracked)
+        static void Initialise(Track s, Track parent, Vector3 z)
         {
             s.p = z;
-            s.v = s.a = s.recoveryOffset = Vector3.zero;
-            s.pp = tracked ? .000196f : .0064f;
-            s.vv = 4f;
-            s.aa = 300f;
-            s.pv = s.pa = s.va = 0f;
+            s.v = s.localV = s.filteredDeriv = s.recoveryOffset = Vector3.zero;
             s.previousStep = Vector3.zero;
             s.motionWeight = 0f;
             s.recovered = double.NegativeInfinity;
             s.reliableRun = 0;
+            s.depthContradicted = false;
+            if (parent != null && parent.ready)
+            {
+                s.parentAtSeen = parent.p;
+                s.hasParentAtSeen = true;
+            }
+            else s.hasParentAtSeen = false;
             s.ready = true;
         }
 
-        static bool Assimilate(Track s, SkeletonJoint joint, double now, PoseRayJoint ray, float cadence)
+        bool Assimilate(int jointIndex, Track s, Track parent, SkeletonJoint joint, double now, PoseRayJoint ray, float cadence)
         {
             Vector3 z = joint.position * .001f;
             if (!float.IsFinite(z.x) || !float.IsFinite(z.y) || !float.IsFinite(z.z)) return false;
             bool tracked = joint.status == 2, depthObserved = true;
+            // Older bridge recordings repeated the last tracked coordinate verbatim with status=1
+            // for up to 1.2 s during occlusion. Treat exact bit-for-bit repeats on unassisted
+            // low-confidence frames as missing so frozen holds never corrupt velocity or block decay.
+            if (!tracked && ray == null && s.ready && s.hasLastRaw && (z - s.lastRaw).sqrMagnitude == 0f)
+                return false;
+            s.lastRaw = z;
+            s.hasLastRaw = true;
             float dt = (float)(now - s.seen);
             if (!s.ready || dt > Horizon)
             {
                 // A lost joint can initialise again at a new location. An inferred flying
                 // point by itself cannot relocate an already established track.
-                if (s.ready && !tracked && (z - Extrapolate(s, Horizon)).sqrMagnitude > .16f * .16f)
+                Vector3 priorPos = s.ready ? PredictHierarchy(jointIndex, Mathf.Min(dt, Horizon)) : z;
+                if (s.ready && !tracked && (z - priorPos).sqrMagnitude > .16f * .16f)
                     return false;
                 bool reconnect = s.ready && dt < .45f;
-                Vector3 before = s.ready ? Extrapolate(s, dt) : z;
-                Initialise(s, z, tracked);
+                Vector3 before = s.ready ? priorPos : z;
+                Initialise(s, parent, z);
                 if (reconnect) { s.recoveryOffset = before - z; s.recovered = now; }
             }
             else
             {
-                // Integrate the damped-acceleration transition exactly. Missing observations
-                // also apply velocity drag, so successive empty packets cannot compound drift.
                 bool recovering = s.missing || dt > Mathf.Max(.09f, 2.25f * cadence);
-                Transition(dt, recovering || ray != null, out float vDecay, out float aDecay,
-                    out float pvStep, out float vaStep, out float paStep);
-                if (recovering || ray != null) { pvStep *= s.motionWeight; paStep *= s.motionWeight; }
-                Vector3 predicted = s.p + pvStep * s.v + paStep * s.a;
+                // Hierarchical prediction: carry coherent parent translation automatically,
+                // then advance by the joint's own coherent parent-relative velocity (zero 3rd-order overshoot).
+                Vector3 parentCarry = Vector3.zero;
+                if (parent != null && parent.ready && s.hasParentAtSeen)
+                {
+                    Vector3 parentDelta = parent.p - s.parentAtSeen;
+                    float parentTrust = !parent.missing && parent.status == 2
+                        ? (recovering ? 1f : parent.motionWeight)
+                        : parent.motionWeight;
+                    parentCarry = parentTrust * parentDelta;
+                }
+                float localLead = recovering || ray != null ? DecayedHorizon(dt) : dt;
+                Vector3 predicted = s.p + parentCarry + s.motionWeight * localLead * s.localV;
+
                 if (ray != null)
                 {
                     Vector3 rgb = RayAtDepth(ray, predicted.z);
@@ -152,14 +182,15 @@ namespace AstraUnity
                     // RGB measures lateral position at a hypothesised depth. Disagreement
                     // gets a bounded lateral update and no SDK depth correction.
                     depthObserved = (sdkRay - z).sqrMagnitude <= .09f * .09f && Mathf.Abs(z.z - predicted.z) <= .14f;
-                    if (!depthObserved && now - s.depthSeen > Horizon) return false;
+                    if (!depthObserved && now - s.depthSeen > ContradictedDepthHorizon) return false;
                     Vector3 lateral = rgb - predicted;
                     if (lateral.sqrMagnitude > .25f * .25f) return false;
                     rgb = predicted + Vector3.ClampMagnitude(lateral, .10f);
                     z = depthObserved ? Vector3.Lerp(z, rgb, .5f) : rgb;
                 }
+
                 Vector3 residual = z - predicted;
-                float gate = tracked ? .25f : .14f;
+                float gate = tracked ? (recovering ? Mathf.Min(.55f, .25f + 1.2f * dt) : .25f) : .14f;
                 if (residual.sqrMagnitude > gate * gate)
                 {
                     // A genuine abrupt displacement can be confirmed by the next tracked
@@ -171,49 +202,163 @@ namespace AstraUnity
                     s.hasCandidate = tracked;
                     if (!confirmed) return false;
                     // Reacquire at the confirmed location without interpreting the jump as speed.
-                    Vector3 prior = Extrapolate(s, dt) + RecoveryOffset(s, now);
-                    Initialise(s, z, tracked);
+                    Vector3 prior = PredictHierarchy(jointIndex, dt) + RecoveryOffset(s, now);
+                    Initialise(s, parent, z);
                     s.recoveryOffset = prior - z;
                     s.recovered = now;
-                    AcceptMeasurement(s, joint, z, now, true);
+                    AcceptMeasurement(s, parent, joint, z, now, true);
                     return true;
                 }
-                Vector3 before = Extrapolate(s, dt) + RecoveryOffset(s, now);
-                Vector3 priorVelocity = vDecay * s.v + vaStep * s.a;
-                Vector3 priorAcceleration = aDecay * s.a;
-                // F P F' for a triangular position/velocity/acceleration transition.
-                float pv = s.pv + pvStep * s.vv + paStep * s.va;
-                float pa = s.pa + pvStep * s.va + paStep * s.aa;
-                float pp = s.pp + pvStep * s.pv + paStep * s.pa + pvStep * pv + paStep * pa;
-                pv = vDecay * pv + vaStep * pa;
-                pa *= aDecay;
-                float vv = vDecay * vDecay * s.vv + 2f * vDecay * vaStep * s.va + vaStep * vaStep * s.aa;
-                float va = aDecay * (vDecay * s.va + vaStep * s.aa);
-                float aa = aDecay * aDecay * s.aa;
-                // A discrete acceleration disturbance G = [dt²/2, dt, 1]. Fast motion
-                // permits larger manoeuvres, while static depth noise receives less gain.
-                float q = dt * (450f + 1500f * Mathf.Min(6f, s.v.magnitude + residual.magnitude / Mathf.Max(dt, .004f)));
-                float h = .5f * dt * dt;
-                pp += q * h * h; pv += q * h * dt; pa += q * h;
-                vv += q * dt * dt; va += q * dt; aa += q;
-                float variance = tracked ? .000196f : .0064f;
-                float inv = 1f / (pp + variance);
-                float kp = pp * inv, kv = pv * inv, ka = pa * inv;
-                s.p = predicted + kp * residual;
-                s.v = Vector3.ClampMagnitude(priorVelocity + kv * residual, 12f);
-                s.a = Vector3.ClampMagnitude(priorAcceleration + ka * residual, 65f);
-                s.pp = kp * variance; s.pv = kv * variance; s.pa = ka * variance;
-                s.vv = Mathf.Max(0f, vv - kv * pv);
-                s.va = va - kv * pa;
-                s.aa = Mathf.Max(0f, aa - ka * pa);
+
+                Vector3 before = PredictHierarchy(jointIndex, dt) + RecoveryOffset(s, now);
+                float safeDt = Mathf.Max(dt, .008f);
+                Vector3 stepNow = z - s.measurement;
+                // 7 m/s hard limit on derivative channel prevents fly points from blowing open cutoff frequencies.
+                Vector3 rawStepVel = Vector3.ClampMagnitude(stepNow / safeDt, MaxDerivativeSpeed);
+                float currentMotion = s.motionWeight;
+                if (tracked && !recovering && s.reliableRun >= 1)
+                {
+                    float instantCoherence = 0f;
+                    if (s.previousStep.sqrMagnitude > 1e-6f && stepNow.sqrMagnitude > 1e-6f)
+                    {
+                        float dirAgree = Vector3.Dot(stepNow.normalized, s.previousStep.normalized);
+                        float twoStepTravel = (stepNow + s.previousStep).magnitude;
+                        instantCoherence = Mathf.InverseLerp(.35f, .85f, dirAgree) *
+                                           Mathf.InverseLerp(.014f, .04f, twoStepTravel);
+                    }
+                    // Fast punch onset (> 55 mm non-reversing tracked displacement in one packet) opens the
+                    // cutoff on frame 1 so 3-frame snap jabs reach full extension instead of lagging 2 frames.
+                    float onsetBoost = Vector3.Dot(stepNow, s.previousStep) >= -1e-5f
+                        ? Mathf.InverseLerp(.055f, .12f, stepNow.magnitude) : 0f;
+                    currentMotion = Mathf.Max(currentMotion, Mathf.Max(instantCoherence, onsetBoost));
+                }
+
+                float alphaD = LowPassAlpha(DerivCutoffHz, safeDt);
+                if (tracked && !recovering)
+                    s.filteredDeriv = Vector3.Lerp(s.filteredDeriv, rawStepVel, alphaD);
+                else
+                    s.filteredDeriv *= Mathf.Exp(-7f * safeDt);
+
+                // Anisotropic speed-adaptive One-Euro / critically-damped position update:
+                // Depth Z uses a lower resting cutoff than lateral X/Y and scales by min(1, (2.2 / z)^2).
+                float depthMetres = Mathf.Max(.6f, z.z);
+                float depthRatio = 2.2f / depthMetres;
+                float depthScale = Mathf.Min(1f, depthRatio * depthRatio);
+                float fcMinXY = Fc0Lateral * Mathf.Lerp(.62f, 1f, depthScale);
+                float fcMinZ = Fc0Depth * depthScale;
+
+                Vector3 parentCoherentV = parent != null && parent.ready ? parent.motionWeight * parent.v : Vector3.zero;
+                Vector3 relDeriv = Vector3.ClampMagnitude(s.filteredDeriv - parentCoherentV, MaxDerivativeSpeed);
+                float driveWeight = .10f + .90f * currentMotion;
+                float speedXY = new Vector2(relDeriv.x, relDeriv.y).magnitude * driveWeight;
+                float speedZ = Mathf.Abs(relDeriv.z) * (.05f + .95f * currentMotion);
+
+                float confidenceScaleXY = tracked ? 1f : (ray != null ? .55f : .08f);
+                float confidenceScaleZ = tracked ? 1f : .05f;
+                float alphaXY = recovering && tracked ? 1f : LowPassAlpha((fcMinXY + BetaLateral * speedXY) * confidenceScaleXY, safeDt);
+                float alphaZ = recovering && tracked ? 1f : LowPassAlpha((fcMinZ + BetaDepth * speedZ) * confidenceScaleZ, safeDt);
+
+                s.p = new Vector3(
+                    predicted.x + alphaXY * residual.x,
+                    predicted.y + alphaXY * residual.y,
+                    predicted.z + alphaZ * residual.z);
+
+                if (tracked && !recovering)
+                {
+                    float idleDecay = Mathf.Exp(-Mathf.Lerp(8f, 0f, currentMotion) * safeDt);
+                    float alphaV = LowPassAlpha(5.5f + 3.5f * currentMotion, safeDt);
+                    s.v = Vector3.ClampMagnitude(Vector3.Lerp(s.v * idleDecay, rawStepVel, alphaV), MaxDerivativeSpeed);
+                }
+                else if (recovering && tracked)
+                {
+                    s.v = s.filteredDeriv = Vector3.zero;
+                }
+                else
+                {
+                    s.v *= Mathf.Exp(-7f * safeDt);
+                }
+
+                Vector3 parentV = parent != null && parent.ready ? parent.v : Vector3.zero;
+                s.localV = Vector3.ClampMagnitude(s.v - parentV, MaxDerivativeSpeed);
+                if (parent != null && parent.ready)
+                {
+                    s.parentAtSeen = parent.p;
+                    s.hasParentAtSeen = true;
+                }
+                else s.hasParentAtSeen = false;
+
                 if (recovering)
                 {
                     s.recoveryOffset = before - s.p;
                     s.recovered = now;
                 }
             }
-            AcceptMeasurement(s, joint, z, now, depthObserved);
+            AcceptMeasurement(s, parent, joint, z, now, depthObserved);
             return true;
+        }
+
+        static float LowPassAlpha(float hz, float dt) => 1f - Mathf.Exp(-2f * Mathf.PI * Mathf.Max(.05f, hz) * dt);
+
+        static float DecayedHorizon(float age, float drag = 7f)
+        {
+            float clamped = Mathf.Clamp(age, 0f, Horizon);
+            return (1f - Mathf.Exp(-drag * clamped)) / drag;
+        }
+
+        static int LimbRoot(int index)
+        {
+            switch (index)
+            {
+                case 3: case 16: case 4: return 2;   // LeftShoulder
+                case 6: case 17: case 7: return 5;   // RightShoulder
+                case 11: case 12: return 10;         // LeftHip
+                case 14: case 15: return 13;         // RightHip
+                default: return -1;
+            }
+        }
+
+        float LimbChainLength(int root)
+        {
+            switch (root)
+            {
+                case 2: return lengths[3] + lengths[16];
+                case 5: return lengths[6] + lengths[17];
+                case 10: return lengths[11] + lengths[12];
+                case 13: return lengths[14] + lengths[15];
+                default: return 0f;
+            }
+        }
+
+        float BiomechanicalDrag(int index, bool useParent)
+        {
+            Track s = tracks[index];
+            float drag = useParent ? 16f : 7f;
+            int rootIdx = LimbRoot(index);
+            if (rootIdx < 0 || !tracks[rootIdx].ready) return drag;
+            float chainLen = LimbChainLength(rootIdx);
+            if (chainLen < .15f) return drag;
+            if (index == 4 || index == 7) chainLen += lengths[index];
+            Vector3 span = s.p - tracks[rootIdx].p;
+            float dist = span.magnitude;
+            if (dist < 1e-4f) return drag;
+            Vector3 vel = useParent ? s.localV : (s.v - tracks[rootIdx].v);
+            float radialSpeed = Vector3.Dot(vel, span / dist);
+            float extRatio = dist / chainLen;
+            // Minimum-jerk biomechanical braking wall: as a punch or kick approaches full
+            // anatomical extension (> 70% reach) while moving outward, decelerate sharply.
+            if (radialSpeed > 0f && extRatio > .70f)
+            {
+                float wall = Mathf.Clamp01((extRatio - .70f) / .26f);
+                drag += (useParent ? 54f : 28f) * wall * wall;
+            }
+            // If an occluded distal joint's visible parent has already stopped or reversed, brake swing carryover.
+            int pIdx = Parent[index];
+            if (useParent && pIdx >= 0 && tracks[pIdx].ready && !tracks[pIdx].missing &&
+                Vector3.Dot(tracks[pIdx].v, s.localV) < -.05f)
+            {
+                drag += 24f;
+            }
+            return drag;
         }
 
         static Vector3 RayAtDepth(PoseRayJoint ray, float zMetres)
@@ -222,15 +367,15 @@ namespace AstraUnity
             return new Vector3(ray.x * .001f + dz * ray.dx, ray.y * .001f + dz * ray.dy, zMetres);
         }
 
-        static void AcceptMeasurement(Track s, SkeletonJoint joint, Vector3 z, double now, bool depthObserved)
+        static void AcceptMeasurement(Track s, Track parent, SkeletonJoint joint, Vector3 z, double now, bool depthObserved)
         {
             bool tracked = joint.status == 2;
             if (tracked && s.reliableRun >= 1 && !s.missing && s.recovered != now)
             {
                 Vector3 step = z - s.measurement;
                 Vector3 direction = step.normalized;
-                float agreement = Mathf.Min(Vector3.Dot(direction, s.previousStep.normalized),
-                    Vector3.Dot(direction, s.v.normalized));
+                float velAlign = s.v.sqrMagnitude > 1e-4f ? Vector3.Dot(direction, s.v.normalized) : 1f;
+                float agreement = Mathf.Min(Vector3.Dot(direction, s.previousStep.normalized), velAlign);
                 // Two successive observed steps must agree with one another and the
                 // velocity estimate. Travel below the SDK noise scale has little evidence.
                 float travel = (step + s.previousStep).magnitude;
@@ -242,31 +387,58 @@ namespace AstraUnity
                 s.previousStep = Vector3.zero;
                 s.motionWeight = tracked ? 0f : .7f * s.motionWeight;
             }
+            if (parent != null && parent.ready)
+            {
+                s.parentAtSeen = parent.p;
+                s.hasParentAtSeen = true;
+            }
             s.measurement = z;
             s.status = joint.status;
             s.orientation = tracked ? joint.orientation : null;
             s.reliableRun = tracked ? Mathf.Min(3, s.reliableRun + 1) : 0;
             s.hasCandidate = s.missing = false;
             s.seen = now;
-            if (depthObserved) s.depthSeen = now;
+            if (depthObserved)
+            {
+                s.depthSeen = now;
+                s.depthContradicted = false;
+            }
+            else s.depthContradicted = true;
         }
 
-        static void Transition(float dt, bool missing, out float velocityDecay, out float accelerationDecay,
-            out float pv, out float va, out float pa)
+        Vector3 ExtrapolateLocal(int index, bool useParent, float age)
         {
-            const float accelerationDrag = 14f;
-            float velocityDrag = missing ? 7f : 0f;
-            velocityDecay = missing ? Mathf.Exp(-velocityDrag * dt) : 1f;
-            accelerationDecay = Mathf.Exp(-accelerationDrag * dt);
-            pv = missing ? (1f - velocityDecay) / velocityDrag : dt;
-            va = (velocityDecay - accelerationDecay) / (accelerationDrag - velocityDrag);
-            pa = (pv - (1f - accelerationDecay) / accelerationDrag) / (accelerationDrag - velocityDrag);
+            Track s = tracks[index];
+            if (s.motionWeight <= 0f || age <= 0f) return s.p;
+            float drag = BiomechanicalDrag(index, useParent);
+            float horizon = s.motionWeight * DecayedHorizon(age, drag);
+            if (!useParent) return s.p + horizon * s.v;
+
+            // Geodesic extrapolation on the parent-relative 2-sphere S^2: keeps bone length
+            // strictly invariant and caps open-loop angular excursion at 32 degrees.
+            Vector3 bone = s.p - s.parentAtSeen;
+            float radius = bone.magnitude;
+            if (radius < .015f) return s.p + Vector3.ClampMagnitude(horizon * s.localV, .12f);
+            Vector3 unit = bone / radius;
+            Vector3 tangentVel = s.localV - Vector3.Dot(s.localV, unit) * unit;
+            float tangentSpeed = tangentVel.magnitude;
+            if (tangentSpeed < 1e-5f) return s.p;
+            float theta = Mathf.Min(32f * Mathf.Deg2Rad, (horizon * tangentSpeed) / radius);
+            Vector3 rotatedBone = Mathf.Cos(theta) * bone + (Mathf.Sin(theta) * radius / tangentSpeed) * tangentVel;
+            return s.parentAtSeen + rotatedBone;
         }
 
-        static Vector3 Extrapolate(Track s, float age)
+        Vector3 PredictHierarchy(int index, float ageAtIndex)
         {
-            Transition(Mathf.Clamp(age, 0f, Horizon), true, out _, out _, out var pv, out _, out var pa);
-            return s.p + s.motionWeight * (pv * s.v + pa * s.a);
+            Track s = tracks[index];
+            int pIdx = Parent[index];
+            bool useParent = s.missing && pIdx >= 0 && tracks[pIdx].ready && s.hasParentAtSeen;
+            Vector3 pos = ExtrapolateLocal(index, useParent, ageAtIndex);
+            if (!useParent) return pos;
+            double targetNow = s.seen + ageAtIndex;
+            float parentAge = Mathf.Max(0f, (float)(targetNow - tracks[pIdx].seen));
+            Vector3 parentPos = PredictHierarchy(pIdx, parentAge);
+            return pos + (parentPos - s.parentAtSeen);
         }
 
         static Vector3 RecoveryOffset(Track s, double now)
@@ -275,13 +447,17 @@ namespace AstraUnity
             return (1f - t * t * (3f - 2f * t)) * s.recoveryOffset;
         }
 
-        int Estimate(Track s, double now, bool displayLead, out Vector3 position)
+        int Estimate(int index, double now, bool displayLead, out Vector3 position)
         {
+            Track s = tracks[index];
             float age = (float)(now - s.seen);
-            if (!s.ready || age > Horizon || now - s.depthSeen > Horizon) { position = Vector3.zero; return 0; }
+            double depthHorizon = s.depthContradicted ? ContradictedDepthHorizon : Horizon;
+            if (!s.ready || age > Horizon || now - s.depthSeen > depthHorizon) { position = Vector3.zero; return 0; }
+            int pIdx = Parent[index];
+            bool useParent = s.missing && pIdx >= 0 && tracks[pIdx].ready && s.hasParentAtSeen;
             float fresh = Mathf.Clamp(1.5f * sampleInterval, .035f, .125f);
             bool reliable = !s.missing && age <= fresh && s.status == 2 && now - s.recovered >= Recovery;
-            position = Extrapolate(s, age);
+            position = ExtrapolateLocal(index, useParent, age);
             if (!s.missing && s.reliableRun >= 3 && now - s.recovered >= Recovery && s.motionWeight > 0f)
             {
                 float freshAge = Mathf.Min(age, fresh);
@@ -289,19 +465,22 @@ namespace AstraUnity
                 // same bounded trajectory, including when the next datagram never arrives.
                 float lead = displayLead && reliable
                     ? DisplayDelay * Mathf.Clamp01((fresh - age) / (.5f * sampleInterval)) : 0f;
-                var advance = Extrapolate(s, freshAge + lead) - s.p;
+                var advance = ExtrapolateLocal(index, false, freshAge + lead) - s.p;
                 position = s.p + Vector3.ClampMagnitude(advance, .08f);
-                if (age > fresh) position += Extrapolate(s, age) - Extrapolate(s, fresh);
+                if (age > fresh) position += ExtrapolateLocal(index, false, age) - ExtrapolateLocal(index, false, fresh);
             }
             position += RecoveryOffset(s, now);
             return reliable ? 2 : 1;
         }
 
+        bool IsWholeBodyExpired(double now) =>
+            id == 0 || double.IsNaN(now) || packetTime - lastBodyTime > EmptyBodyHorizon || now - lastBodyTime > Horizon;
+
         /// <summary>Returns sensor millimetres in a buffer belonging to this mode. Null after whole-body expiry.</summary>
         public SkeletonBody Sample(double secondsAfterPacket, bool displayLead = false)
         {
             double now = packetTime + Math.Max(0, secondsAfterPacket);
-            if (id == 0 || double.IsNaN(now) || now - lastBodyTime > Horizon) return null;
+            if (IsWholeBodyExpired(now)) return null;
             SkeletonBody result = displayLead ? display : combat;
             result.id = id;
             result.status = bodyStatus;
@@ -309,11 +488,14 @@ namespace AstraUnity
             for (int i = 0; i < Count; i++)
             {
                 var dst = result.joints[i];
-                dst.status = Estimate(tracks[i], now, displayLead, out dst.position);
+                dst.status = Estimate(i, now, displayLead, out dst.position);
                 dst.orientation = dst.status == 2 ? tracks[i].orientation : null;
                 hasPosition |= dst.status != 0;
             }
             if (!hasPosition) return null;
+            // Apply hierarchical parent translation from pelvis outward: occluded joints
+            // follow their parent's translation while decaying their last relative bone vector.
+            ApplyParentTranslation(result.joints);
             foreach (int i in Trunk) ProjectBone(result.joints, i);
             for (int armOrLeg = 0; armOrLeg < Middle.Length; armOrLeg++) ProjectLimb(result.joints, armOrLeg);
             ProjectBone(result.joints, (int)JointType.LeftHand);
@@ -322,13 +504,33 @@ namespace AstraUnity
             return result;
         }
 
+        void ApplyParentTranslation(SkeletonJoint[] joints)
+        {
+            foreach (int i in HierarchyOrder)
+            {
+                Track child = tracks[i];
+                int p = Parent[i];
+                if (!child.missing || joints[i].status == 0 || p < 0 || joints[p].status == 0 || !tracks[p].ready || !child.hasParentAtSeen)
+                    continue;
+                joints[i].position += joints[p].position - child.parentAtSeen;
+            }
+        }
+
         /// <summary>Independent pre-fusion wrist estimate in sensor millimetres, with no render lead.</summary>
         public bool TryPredictPosition(JointType type, double secondsAfterPacket, out Vector3 millimeters)
         {
             millimeters = Vector3.zero;
             double now = packetTime + Math.Max(0, secondsAfterPacket);
-            if ((uint)type >= Count || id == 0 || double.IsNaN(now) || now - lastBodyTime > Horizon) return false;
-            if (Estimate(tracks[(int)type], now, false, out var point) == 0) return false;
+            int idx = (int)type;
+            if ((uint)idx >= Count || IsWholeBodyExpired(now)) return false;
+            if (Estimate(idx, now, false, out var point) == 0) return false;
+            int pIdx = Parent[idx];
+            if (tracks[idx].missing && pIdx >= 0 && tracks[pIdx].ready && tracks[idx].hasParentAtSeen)
+            {
+                float parentAge = Mathf.Max(0f, (float)(now - tracks[pIdx].seen));
+                if (parentAge <= Horizon)
+                    point += PredictHierarchy(pIdx, parentAge) - tracks[idx].parentAtSeen;
+            }
             millimeters = point * 1000f;
             return true;
         }
@@ -342,16 +544,51 @@ namespace AstraUnity
                 Vector3 delta = tracks[i].measurement - tracks[p].measurement;
                 float length = delta.magnitude;
                 if (length < .015f || length > .85f) continue;
-                lengths[i] = lengths[i] == 0f ? length : lengths[i] + .04f * Mathf.Clamp(length - lengths[i], -.05f, .05f);
+                if (lengths[i] > 0f && Mathf.Abs(length - lengths[i]) > AnatomyOutlierRatio * lengths[i]) continue;
+                lengths[i] = lengths[i] == 0f ? length : lengths[i] + .035f * Mathf.Clamp(length - lengths[i], -.035f, .035f);
                 directions[i] = delta / length;
             }
             for (int i = 0; i < Middle.Length; i++)
             {
                 int mid = Middle[i], tip = Tip[i];
+                if (Measured(Parent[mid]) && Measured(mid))
+                    TransportBendNormal(i, directions[mid]);
                 if (!Measured(Parent[mid]) || !Measured(mid) || !Measured(tip)) continue;
                 Vector3 normal = Vector3.Cross(directions[mid], directions[tip]);
-                if (normal.sqrMagnitude > .04f) bendNormals[i] = normal.normalized;
+                if (normal.sqrMagnitude > .04f)
+                {
+                    Vector3 unit = normal.normalized;
+                    bendNormals[i] = bendNormals[i].sqrMagnitude > .25f
+                        ? SlerpUnit(bendNormals[i], unit, .35f) : unit;
+                    upperAxes[i] = directions[mid];
+                }
             }
+        }
+
+        void TransportBendNormal(int limbIndex, Vector3 currentUpper)
+        {
+            if (currentUpper.sqrMagnitude < .25f || bendNormals[limbIndex].sqrMagnitude < .25f) return;
+            Vector3 prevUpper = upperAxes[limbIndex];
+            float dot = Vector3.Dot(prevUpper, currentUpper);
+            if (prevUpper.sqrMagnitude > .25f && dot > -.999f)
+            {
+                // Exact minimal-arc parallel transport for n perp prevUpper: zero native ECall overhead.
+                Vector3 n = bendNormals[limbIndex];
+                Vector3 transported = n - (Vector3.Dot(n, currentUpper) / (1f + dot)) * (prevUpper + currentUpper);
+                transported = Vector3.ProjectOnPlane(transported, currentUpper);
+                if (transported.sqrMagnitude > 1e-6f) bendNormals[limbIndex] = transported.normalized;
+            }
+            upperAxes[limbIndex] = currentUpper;
+        }
+
+        static Vector3 SlerpUnit(Vector3 a, Vector3 b, float t)
+        {
+            float dot = Mathf.Clamp(Vector3.Dot(a, b), -1f, 1f);
+            if (dot > .9995f) return Vector3.Lerp(a, b, t).normalized;
+            if (dot < -.9995f) return Vector3.Lerp(a, Perpendicular(a, Vector3.zero), t).normalized;
+            float theta = Mathf.Acos(dot) * t;
+            Vector3 tangent = (b - a * dot).normalized;
+            return (a * Mathf.Cos(theta) + tangent * Mathf.Sin(theta)).normalized;
         }
 
         bool Measured(int i) => !tracks[i].missing && tracks[i].status == 2;
@@ -360,8 +597,18 @@ namespace AstraUnity
         {
             var child = joints[i];
             var parent = joints[Parent[i]];
-            if (child.status != 1 || parent.status == 0 || lengths[i] <= 0f) return;
+            if (child.status == 0 || parent.status == 0 || lengths[i] <= 0f) return;
             Vector3 delta = child.position - parent.position;
+            if (child.status == 2)
+            {
+                float dist = delta.magnitude;
+                if (dist > 1e-6f)
+                {
+                    float clamped = Mathf.Clamp(dist, (1f - SoftBoneTolerance) * lengths[i], (1f + SoftBoneTolerance) * lengths[i]);
+                    if (Mathf.Abs(clamped - dist) > 1e-6f) child.position = parent.position + (clamped / dist) * delta;
+                }
+                return;
+            }
             child.position = parent.position + lengths[i] * (delta.sqrMagnitude > 1e-8f ? delta.normalized : directions[i]);
         }
 
@@ -371,7 +618,12 @@ namespace AstraUnity
             var start = joints[Parent[m]];
             var mid = joints[m];
             var end = joints[e];
-            if (mid.status == 2 && end.status == 2) return;
+            if (mid.status == 2 && end.status == 2)
+            {
+                ProjectBone(joints, m);
+                ProjectBone(joints, e);
+                return;
+            }
             float a = lengths[m], b = lengths[e];
             if (start.status == 0 || mid.status == 0 || end.status == 0 || a <= 0f || b <= 0f)
             {
@@ -382,14 +634,41 @@ namespace AstraUnity
             Vector3 upper = mid.position - start.position, lower = end.position - mid.position;
             if (mid.status == 2)
             {
-                // Keep the measured elbow/knee as the pivot of the inferred distal bone.
+                ProjectBone(joints, m);
+                upper = mid.position - start.position;
+                // Keep the measured elbow/knee as the pivot of the inferred distal bone,
+                // parallel-transporting the previous bend normal instead of snapping flex to 0.
                 upper = upper.sqrMagnitude > 1e-8f ? upper.normalized : directions[m];
+                TransportBendNormal(index, upper);
                 lower = lower.sqrMagnitude > 1e-8f ? lower.normalized : directions[e];
                 float flex = Mathf.Min(MaxFlex, Vector3.Angle(upper, lower) * Mathf.Deg2Rad);
                 Vector3 bend = Vector3.ProjectOnPlane(lower, upper);
                 Vector3 remembered = Vector3.Cross(bendNormals[index], upper);
-                if (Vector3.Dot(bend, remembered) < 0f) flex = 0f;
-                bend = bend.sqrMagnitude > 1e-8f ? bend.normalized : Perpendicular(upper, remembered);
+                float bendMag = bend.magnitude;
+                if (bendMag > 1e-4f)
+                {
+                    Vector3 bendDir = bend / bendMag;
+                    // Only blend with the parallel-transported plane near collinearity (flex < ~3 deg)
+                    // so inferred joints do not whip sideways when toggling status 2 <-> 1.
+                    if (remembered.sqrMagnitude > 1e-4f && bendMag < .05f)
+                    {
+                        float weight = Mathf.InverseLerp(.002f, .05f, bendMag);
+                        bendDir = SlerpUnit(remembered.normalized, bendDir, weight);
+                    }
+                    if (bendMag > .08f)
+                    {
+                        Vector3 updatedNormal = Vector3.Cross(upper, bendDir);
+                        if (updatedNormal.sqrMagnitude > 1e-4f)
+                            bendNormals[index] = bendNormals[index].sqrMagnitude > .25f
+                                ? SlerpUnit(bendNormals[index], updatedNormal.normalized, .25f)
+                                : updatedNormal.normalized;
+                    }
+                    bend = bendDir;
+                }
+                else
+                {
+                    bend = Perpendicular(upper, remembered);
+                }
                 end.position = mid.position + b * (Mathf.Cos(flex) * upper + Mathf.Sin(flex) * bend);
                 return;
             }
@@ -397,12 +676,13 @@ namespace AstraUnity
             // dropout its predicted endpoint drives the same constrained triangle.
             Vector3 span = end.position - start.position;
             Vector3 axis = span.sqrMagnitude > 1e-8f ? span.normalized : directions[m];
+            TransportBendNormal(index, axis);
             float minReach = Mathf.Sqrt(a * a + b * b + 2f * a * b * Mathf.Cos(MaxFlex));
             float reach = Mathf.Clamp(span.magnitude, minReach, a + b);
             float along = (a * a - b * b + reach * reach) / (2f * reach);
             Vector3 pole = Vector3.ProjectOnPlane(upper, axis);
             Vector3 previous = Vector3.Cross(axis, bendNormals[index]);
-            if (pole.sqrMagnitude < 1e-8f || Vector3.Dot(pole, previous) < 0f)
+            if (pole.sqrMagnitude < 1e-6f || (index >= 2 && Vector3.Dot(pole, previous) < 0f))
                 pole = Perpendicular(axis, previous);
             mid.position = start.position + along * axis + Mathf.Sqrt(Mathf.Max(0f, a * a - along * along)) * pole.normalized;
             end.position = start.position + reach * axis;

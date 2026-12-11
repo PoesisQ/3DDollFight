@@ -6,7 +6,11 @@ using UnityEngine.Rendering;
 namespace DollFight
 {
     /// <summary>Shape ids understood by the DollFight/AnimeParticle shader.</summary>
-    public enum AnimeParticleShape { Glow = 0, Sparkle = 1, Streak = 2, Petal = 3, Ring = 4, Shard = 5, Puff = 6, Burst = 7, Ribbon = 8, GuardArc = 9 }
+    public enum AnimeParticleShape
+    {
+        Glow = 0, SlashCross = 1, Streak = 2, ShockDisc = 3, Ring = 4,
+        Shard = 5, Puff = 6, Burst = 7, Ribbon = 8, GuardArc = 9
+    }
 
     /// <summary>One particle request. Sizes are world-space half extents in metres.</summary>
     public struct AnimeParticle
@@ -15,9 +19,10 @@ namespace DollFight
         public Color color;
         public AnimeParticleShape shape;
         public float size, endSize, life, gravity, drag, rotation, spin, stretch, fadeIn;
-        public float turbulence;
+        public float turbulence, bounce;
         // A ribbon runs from the preceding pose sample to position. A zero
         // incoming tangent pinches the first endpoint into a painted tip.
+        // For ShockDisc, ribbonStart stores the 3D world-space plane normal.
         public Vector3 ribbonStart, ribbonStartTangent;
         public float ribbonSampleTime;
         /// <summary>Initial age, used to prewarm ambient fields without a synchronized fade-in.</summary>
@@ -186,6 +191,13 @@ namespace DollFight
                 }
                 if (p.drag > 0) p.velocity *= Mathf.Exp(-p.drag * dt);
                 p.position += p.velocity * dt;
+                if (p.bounce > 0 && p.position.y <= .018f && p.velocity.y < 0)
+                {
+                    p.position.y = .018f;
+                    p.velocity.y = -p.velocity.y * p.bounce;
+                    p.velocity.x *= .72f;
+                    p.velocity.z *= .72f;
+                }
                 p.rotation += p.spin * dt;
             }
         }
@@ -219,8 +231,10 @@ namespace DollFight
                 ref var p = ref items[i];
                 float t = Mathf.Clamp01(ages[i] / p.life);
                 float fadeIn = p.fadeIn > 0 ? Mathf.Clamp01(ages[i] / p.fadeIn) : 1;
-                bool wave = p.shape == AnimeParticleShape.Ring || p.shape == AnimeParticleShape.GuardArc;
-                float fadeOut = wave || p.shape == AnimeParticleShape.Burst ? 1 - t : 1 - t * t * t;
+                bool disc = p.shape == AnimeParticleShape.ShockDisc;
+                bool wave = disc || p.shape == AnimeParticleShape.Ring || p.shape == AnimeParticleShape.GuardArc;
+                float fadeOut = (wave || p.shape == AnimeParticleShape.Burst || p.shape == AnimeParticleShape.SlashCross)
+                    ? 1 - t : 1 - t * t * t;
                 float size = Mathf.Lerp(p.size, p.endSize, wave ? 1 - (1 - t) * (1 - t) : t);
                 var color = p.color;
                 color.a *= fadeIn * fadeOut;
@@ -232,14 +246,14 @@ namespace DollFight
                     int v = i * 4 + c;
                     bool start = ribbon && Corners[c].x < 0;
                     vertices[v] = start ? p.ribbonStart : p.position;
-                    normals[v] = ribbon ? (start ? p.ribbonStartTangent : segment) : p.velocity;
+                    normals[v] = disc ? p.ribbonStart : (ribbon ? (start ? p.ribbonStartTangent : segment) : p.velocity);
                     colors[v] = color;
                     float extent = size;
                     if (ribbon)
                     {
                         // Neighbouring segments meet at the same age and width even at low frame rates.
                         float remaining = Mathf.Clamp01(1 - (ages[i] + (start ? p.ribbonSampleTime : 0)) / p.life);
-                        extent = p.size * remaining;
+                        extent = p.size * (.25f + .75f * remaining);
                         colors[v].a = p.color.a * remaining * remaining;
                     }
                     uv0[v] = new Vector4(Corners[c].x, Corners[c].y, extent, p.rotation);

@@ -10,7 +10,7 @@ namespace DollFight
     [Serializable]
     public sealed class LiveCombatProfile
     {
-        public string archetype, passive;
+        public string archetype, passive, trait;
         public int hp = 100;
         public float stepMultiplier = 1.4f, parryBonus, counterBonus;
         public float pushKickKnockMultiplier = 1;

@@ -35,6 +35,7 @@ namespace DollFight
         readonly bool[] fresh = new bool[2];
         readonly LiveArena arena = new LiveArena();
         DollFightDemo demo;
+        DuelArtDirection artDirection;
         LiveCombat combat;
         LivePalmEffects palmEffects;
         bool suspended;
@@ -76,6 +77,7 @@ namespace DollFight
 
         public void Initialize()
         {
+            artDirection = demo.GetComponent<DuelArtDirection>();
             arena.WallSplatted -= OnWallSplat;
             arena.WallSplatted += OnWallSplat;
             palmEffects = new LivePalmEffects(transform, demo.lineShader);
@@ -256,6 +258,7 @@ namespace DollFight
         }
 
         bool IsTracked(int i) => (SingleCamera && i == 1) || inputs[i]?.Tracked == true;
+        public bool IsPlayerTracked(int player) => player >= 0 && player < 2 && IsTracked(player);
 
         string WaitingHint()
         {
@@ -355,8 +358,11 @@ namespace DollFight
                             releaseTime: end - (cutoff - input.SampleTime));
                         striking = true;
                     }
-                arena.SetStep(i, input.StationStep, demo.SelectedCharacter(i).combatProfile.stepMultiplier,
-                    striking && g.ForwardLean, step);
+                float stepGain = demo.SelectedCharacter(i).combatProfile.stepMultiplier;
+                Vector2 combatStep = input.StationStep;
+                if (striking && combatStep.y >= -.08f && arena.Gap > .82f && arena.Gap <= 1.55f)
+                    combatStep.y += Mathf.Clamp((arena.Gap - .78f) / Mathf.Max(1f, stepGain), 0f, .46f) + .03f;
+                arena.SetStep(i, combatStep, stepGain, striking, step);
             }
             arena.Place(step, RingOut && demo.SelectedStageId == "cloud");
             float fraction = dt > step ? step / dt : 1;
@@ -448,14 +454,30 @@ namespace DollFight
                     if (inputs[i] == null || combat.Fighters[i].Weakened(Rounds.Elapsed) || skillAnimation.Attacker == i) continue;
                     var pose = poses[i];
                     for (int side = 0; side < 2; side++)
+                    {
                         if (pose.shieldNormal[side] != Vector3.zero)
-                            palmEffects.Show(i, pose.ShieldCenter(side), LiveCombatGeometry.ShieldRadius, pose.shieldNormal[side], true);
+                        {
+                            Vector3 shieldCenter = pose.ShieldCenter(side);
+                            palmEffects.Show(i, shieldCenter, LiveCombatGeometry.ShieldRadius, pose.shieldNormal[side], true);
+                            artDirection?.PulsePalmLight(i, shieldCenter, .58f);
+                        }
+                    }
                     float radius = inputs[i].Gestures.OrbRadius;
                     if (radius > 0)
-                        palmEffects.Show(i, (pose.palmCenter[0] + pose.palmCenter[1]) * .5f, radius, Vector3.zero, true);
+                    {
+                        Vector3 orbCenter = (pose.palmCenter[0] + pose.palmCenter[1]) * .5f;
+                        palmEffects.Show(i, orbCenter, radius, Vector3.zero, true);
+                        demo.Particles?.EmitPalmCharge(i, pose.palmCenter[0], pose.palmCenter[1], orbCenter, radius);
+                        artDirection?.PulsePalmLight(i, orbCenter, Mathf.Lerp(.65f, 2.25f, Mathf.Clamp01(radius / .22f)));
+                    }
                 }
                 foreach (var wave in combat.Waves)
-                    if (wave.launched) palmEffects.ShowWave(wave);
+                {
+                    if (!wave.launched) continue;
+                    palmEffects.ShowWave(wave);
+                    demo.Particles?.EmitWaveWake(wave.Owner, wave.Position, wave.Velocity, wave.Radius, wave.continuous);
+                    artDirection?.PulsePalmLight(wave.Owner, wave.Position, wave.continuous ? 1.35f : 1.95f);
+                }
             }
             palmEffects.EndFrame();
         }

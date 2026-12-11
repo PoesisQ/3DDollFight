@@ -118,6 +118,7 @@ namespace DollFight
                 ResetKnockout();
                 presentedRound = frame.round;
                 matchKnockout = finished;
+                if (finished) demo.ScreenEffects?.StartImpact(3);
                 knockoutAge = 0;
                 int winner = legacyMatchKo ? frame.matchWinner : frame.roundWinner;
                 loser = frame.roundReason != "double_ko" && (winner == 0 || winner == 1) ? 1 - winner : -1;

@@ -24,10 +24,11 @@ Shader "DollFight/StageCraft"
             #pragma multi_compile_fwdbase nolightmap nodirlightmap nodynlightmap novertexlight
             #include "UnityCG.cginc"
             #include "AutoLight.cginc"
+            #include "WetSurface.cginc"
             sampler2D _MainTex,_Relief,_Packed;
             float4 _Finish,_KeyDir,_KeyTint,_SkyTint,_Strike,_ContactA,_ContactB,_ContactWeights;
             float _Floor,_Tile,_GroundY,_Room;
-            float4 _SetOrigin;
+            float4 _SetOrigin; float3 _DuelShadowColor;
             struct App { float4 vertex:POSITION;float3 normal:NORMAL;float2 uv:TEXCOORD0;float4 color:COLOR; };
             struct V {float4 pos:SV_POSITION;float2 uv:TEXCOORD0;float3 world:TEXCOORD1;float3 n:TEXCOORD2;float4 color:COLOR;SHADOW_COORDS(3)};
             V vert(App v)
@@ -60,22 +61,27 @@ Shader "DollFight/StageCraft"
                 float3 t=cross(p2,N)*a.x+cross(N,p1)*b.x;
                 float3 bt=cross(p2,N)*a.y+cross(N,p1)*b.y;
                 float norm=rsqrt(max(1e-7,max(dot(t,t),dot(bt,bt))));
-                N=normalize(N+norm*_Finish.x*(t*detail.x+bt*detail.y));
+                N=normalize(N+norm*.78*_Finish.x*(t*detail.x+bt*detail.y));
                 float3 color=GammaToLinearSpace(i.color.rgb);
                 float3 albedo=base*lerp(color,sqrt(max(color,.001)),.36);
                 float rough=clamp(.53*orm.g+.47*_Finish.y,.14,.99),metal=saturate(_Finish.z+.20*orm.b);
+                float wetMask = _Floor * smoothstep(.68,.95,N.y) * WetCoverage(i.world.xz) * (_Room > .5 ? .52 : .22);
+                albedo *= 1 - .35 * wetMask;
+                rough = lerp(rough, .11, wetMask);
                 float shadow=SHADOW_ATTENUATION(i);
-                float3 L=normalize(_KeyDir.xyz),H=normalize(L+Vw);
+                float3 L=normalize(_KeyDir.xyz);
                 float nl=saturate(dot(N,L)),nv=saturate(dot(N,Vw));
                 float sky=saturate(.55+.45*N.y);float ao=.50+.50*orm.r;
                 float3 ambient=(.18+.79*sky)*_SkyTint.rgb;
-                float3 lit=albedo*(ambient+_KeyTint.rgb*(.14+1.42*nl)*lerp(.29,1,shadow))*ao*(1-.41*metal);
+                float3 lit=albedo*(ambient+_KeyTint.rgb*(.14+1.42*nl)*lerp(_DuelShadowColor*.65,1,shadow))*ao*(1-.41*metal);
                 float3 f0=lerp(float3(.046,.046,.046),albedo*1.55,metal);
                 float3 fres=f0+(1-f0)*pow(1-nv,5);
-                float spec=pow(saturate(dot(N,H)),lerp(97,8,rough*rough));
+                float spec=SurfaceGGX(N,Vw,L,rough);
                 float3 R=reflect(-Vw,N);
-                float strip=pow(saturate(dot(R,normalize(float3(-.62,.44,.58)))),lerp(41,4,rough));
+                float strip=StripReflection(R,L) * wetMask;
                 lit+=fres*(_KeyTint.rgb*spec*(1.45-.7*rough)*shadow+_SkyTint.rgb*(.24+.48*saturate(R.y))*metal);
+                float3 wetSky=lerp(float3(.20,.23,.39),float3(.46,.65,.81),saturate(.3+.7*R.y));
+                lit=lerp(lit,wetSky,wetMask*(.06+.36*pow(1-nv,2.2)));
                 lit+=f0*strip*_KeyTint.rgb*(.46+.62*metal);
                 if(_Room>.5)
                 {
@@ -96,13 +102,12 @@ Shader "DollFight/StageCraft"
                 {
                     float dark=contact(i.world.xz,_ContactA.xy,_ContactWeights.x)+contact(i.world.xz,_ContactA.zw,_ContactWeights.y)
                               +contact(i.world.xz,_ContactB.xy,_ContactWeights.z)+contact(i.world.xz,_ContactB.zw,_ContactWeights.w);
-                    lit*=1-.61*saturate(dark);
+                    lit*=1-.78*saturate(dark);
                 }
-                return float4(lit,1);
+                return float4(lerp(lit, unity_FogColor.rgb, .66 * (1-exp(-unity_FogParams.x * unity_FogParams.x * dot(_WorldSpaceCameraPos.xyz-i.world,_WorldSpaceCameraPos.xyz-i.world)))),1);
             }
             ENDCG
         }
         UsePass "Legacy Shaders/VertexLit/SHADOWCASTER"
     }
 }
-

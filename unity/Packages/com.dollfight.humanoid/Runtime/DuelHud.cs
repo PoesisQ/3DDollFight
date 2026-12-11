@@ -95,11 +95,12 @@ namespace DollFight
                                 frame.ultimateCooldown != null && frame.ultimateCooldown.Length > p && frame.ultimateCooldown[p] <= 0f;
                             if (!ready) continue;
                             bool right = p == 1;
-                            float railX = right ? 1202f : 116f;
-                            hudParticles.Emit(DuelUiParticles.Kind.Sparkle,
-                                new Vector2(railX + hudParticles.Range(0f, 120f), 148f),
-                                new Vector2(hudParticles.Range(-10f, 10f), hudParticles.Range(-42f, -18f)),
-                                hudParticles.Range(6f, 11f), hudParticles.Range(.55f, 1.0f), Gold);
+                            float railX = right ? 1204f : 108f;
+                            hudParticles.Emit(hudParticles.Range(0f, 1f) < .55f ? DuelUiParticles.Kind.Spark : DuelUiParticles.Kind.Sparkle,
+                                new Vector2(railX + hudParticles.Range(4f, 122f), 124f),
+                                new Vector2(hudParticles.Range(-14f, 14f), hudParticles.Range(-56f, -22f)),
+                                hudParticles.Range(4.5f, 9f), hudParticles.Range(.40f, .82f),
+                                Color.Lerp(Gold, new Color(1f, .52f, .14f), hudParticles.Range(0f, .45f)));
                         }
                     }
                 }
@@ -165,6 +166,26 @@ namespace DollFight
         void Display(Rect rect, string text, int size, Color? color = null, TextAnchor align = TextAnchor.MiddleLeft)
         {
             Write(rect, text, size, color ?? White, align, displayFont != null ? displayFont : fallback, FontStyle.Normal);
+        }
+
+        void GlowDisplay(Rect rect, string text, int size, Color top, Color bottom, Color glow,
+            float glowRadius = 4.2f, float glowAlpha = .40f, TextAnchor align = TextAnchor.MiddleLeft, bool metallicBevel = false)
+        {
+            label.font = displayFont != null ? displayFont : fallback;
+            label.fontSize = size;
+            label.fontStyle = FontStyle.Normal;
+            label.alignment = align;
+            DuelUiArt.GlowGradientLettering(rect, text, label, top, bottom, glow, glowRadius, glowAlpha, metallicBevel);
+        }
+
+        void GlowNumber(Rect rect, string text, int size, Color top, Color bottom, Color glow,
+            float glowRadius = 3.8f, float glowAlpha = .38f, TextAnchor align = TextAnchor.MiddleCenter, bool metallicBevel = false)
+        {
+            label.font = numberFont != null ? numberFont : fallback;
+            label.fontSize = size;
+            label.fontStyle = FontStyle.Normal;
+            label.alignment = align;
+            DuelUiArt.GlowGradientLettering(rect, text, label, top, bottom, glow, glowRadius, glowAlpha, metallicBevel);
         }
 
         void AnimeDisplay(Rect rect, string text, int size, Color top, Color bottom, float outline = 2.6f,
@@ -300,32 +321,28 @@ namespace DollFight
                     "返回选角  [T]", primary: true)) demo.OpenCharacterSelection();
                 return;
             }
-            if (repaint)
-            {
-                Fill(new Rect(0, 0, Screen.width, arena.y), Ink);
-                Fill(new Rect(0, arena.y, arena.x, arena.height), Ink);
-                Fill(new Rect(arena.xMax, arena.y, Screen.width - arena.xMax, arena.height), Ink);
-                Fill(new Rect(0, arena.yMax, Screen.width, Screen.height - arena.yMax), Ink);
-            }
-
+            // Borderless fullscreen HUD — no opaque letterbox bars or bottom engineering toolbar.
             Matrix4x4 old = GUI.matrix;
             bool enabled = GUI.enabled;
+            float scale = Mathf.Min(arena.width / 1440f, arena.height / 810f);
+            float viewH = arena.height / Mathf.Max(.001f, scale);
+            float offsetX = arena.x + (arena.width - 1440f * scale) * .5f;
             if (repaint)
             {
-                float scale = arena.width / 1440f;
-                GUI.matrix = Matrix4x4.TRS(new Vector3(arena.x, arena.y, 0), Quaternion.identity, new Vector3(scale, scale, 1));
+                GUI.matrix = Matrix4x4.TRS(new Vector3(offsetX, arena.y, 0), Quaternion.identity, new Vector3(scale, scale, 1));
                 GUI.enabled = enabled && !SettingsOpen;
-                if (demo.Ready) ArenaHud(demo); else Loading(demo);
+                if (demo.Ready) ArenaHud(demo, viewH); else Loading(demo, viewH);
 
                 if (demo.PlayerViewsVisible && demo.Ready)
                 {
+                    Rect viewBounds = new Rect(0, 0, 1440f, viewH);
                     for (int i = 0; i < 2; i++)
                     {
-                        Rect inset = DuelPresentationLayout.PlayerView(new Rect(0, 0, 1440, 810), DisplaySide(demo, i));
+                        Rect inset = DuelPresentationLayout.PlayerView(viewBounds, DisplaySide(demo, i));
                         Color team = PlayerColor(i);
                         DuelUiArt.Frame(new Rect(inset.x - 1, inset.y - 1, inset.width + 2, inset.height + 2), Alpha(Ink, .88f), 2f);
                         DuelUiArt.CornerBrackets(new Rect(inset.x - 3, inset.y - 3, inset.width + 6, inset.height + 6), team, 16f, 2.5f);
-                        DuelUiArt.SkewPanel(new Rect(inset.x + 6, inset.y + 6, 162, 24), Alpha(Ink, .90f), team, 8f, 1.5f, Vector2.zero, 0f);
+                        DuelUiArt.SkewGlowPanel(new Rect(inset.x + 6, inset.y + 6, 162, 24), Alpha(Ink, .74f), team, 8f, .35f, 1.4f, false);
                         Text(new Rect(inset.x + 16, inset.y + 6, 144, 24), $"P{i + 1}  //  PLAYER VIEW", 11, PlayerLight(i), bold: true);
                     }
                 }
@@ -338,43 +355,44 @@ namespace DollFight
             }
             else if (demo.Ready && IsRematchVisible(demo))
             {
-                float scale = arena.width / 1440f;
-                GUI.matrix = Matrix4x4.TRS(new Vector3(arena.x, arena.y, 0), Quaternion.identity, new Vector3(scale, scale, 1));
+                GUI.matrix = Matrix4x4.TRS(new Vector3(offsetX, arena.y, 0), Quaternion.identity, new Vector3(scale, scale, 1));
                 GUI.enabled = enabled && !SettingsOpen;
                 RematchButton(demo);
                 GUI.matrix = old;
                 GUI.enabled = enabled;
             }
 
-            Toolbar(demo);
             GUI.enabled = enabled;
             if (settingsFade > 0) Settings(demo);
         }
 
-        void ArenaHud(DollFightDemo demo)
+        void ArenaHud(DollFightDemo demo, float viewH)
         {
             var f = demo.CurrentFrame;
             bool live = demo.LiveMode;
 
-            // Sleek anime top header strip with subtle gradient falloff
-            DuelUiArt.Gradient(new Rect(0, 0, 1440, 38), new Color(0, 0, 0, 0), Alpha(Ink, .74f));
-            Fill(new Rect(0, 0, 1440, 2), Alpha(Gold, .32f));
-            Slash(new Rect(0, 0, 240, 2.5f), Pink, 8f);
-            Slash(new Rect(1200, 0, 240, 2.5f), Cyan, -8f);
+            // Transparent floating top chrome — open night sky & cranes extend to the top edge
+            DuelUiArt.Fill(new Rect(20, 31, 560, 1f), new Color(1f, .82f, .62f, .20f));
+            DuelUiArt.Fill(new Rect(860, 31, 560, 1f), new Color(.55f, .86f, 1f, .20f));
 
-            DuelUiArt.Draw(new Rect(28, 7, 18, 18), DuelUiArt.Sparkle, Gold);
-            AnimeDisplay(new Rect(50, 2, 168, 30), "DOLL FIGHT", 25, White, Gold, 1.8f);
+            DuelUiArt.Draw(new Rect(18, 5, 28, 28), DuelUiArt.Glow, Alpha(Gold, .42f));
+            DuelUiArt.Draw(new Rect(23, 10, 18, 18), DuelUiArt.Sparkle, DuelUiArt.AnimeGoldHot);
+            GlowDisplay(new Rect(45, 4, 152, 28), "DOLL FIGHT", 24, White, Gold, Gold, 3.2f, .38f);
 
-            string modeTag = live
-                ? (demo.LiveSingleCamera ? "RGB-D  ·  单摄练习 (P2 固定靶)" : "RGB-D  ·  双摄体感对战")
-                : "MOTION CAPTURE SHOWCASE";
-            Slash(new Rect(208, 6, 236, 21), Alpha(Ink, .65f), 8f);
-            Text(new Rect(218, 6, 220, 21), modeTag, live ? 12 : 10, DuelUiArt.P2Ice);
+            if (live)
+            {
+                string modeTag = demo.LiveSingleCamera ? "RGB-D · 单摄练习" : "RGB-D · 双摄体感对战";
+                var modePill = new Rect(184, 8, 154, 20);
+                DuelUiArt.SkewGlowPanel(modePill, new Color(.05f, .07f, .16f, .46f), Alpha(Cyan, .62f), 8f, .20f, 1.1f, false);
+                Text(modePill, modeTag, 11, DuelUiArt.P2Ice, TextAnchor.MiddleCenter);
+            }
 
+            // Clean top-right venue badge only (no debug/test rule suffixes)
             string venue = StageCatalog.Get(demo.SelectedStageId).displayName;
-            string rule = live ? (demo.LivePartyMode ? "派对快打" : "三局两胜") : (demo.KnockoutMode ? "KNOCKOUT DUEL" : "THREE ROUND DUEL");
-            if (demo.LiveSkillTestMode) rule = "技能测试 · " + rule;
-            Text(new Rect(940, 6, 468, 22), $"✦  {venue}   //   {rule}", live ? 12 : 11, White, TextAnchor.MiddleRight);
+            var venuePill = new Rect(1262, 8, 154, 21);
+            DuelUiArt.SkewGlowPanel(venuePill, new Color(.05f, .07f, .16f, .46f), Alpha(White, .42f), -8f, .16f, 1.1f, false);
+            Text(new Rect(venuePill.x + 8, venuePill.y, venuePill.width - 16, venuePill.height),
+                $"✦  {venue}", 11, White, TextAnchor.MiddleCenter, true);
 
             var art = ArtDirection(demo);
             for (int player = 0; player < 2; player++)
@@ -386,18 +404,18 @@ namespace DollFight
 
             if (live)
             {
-                LiveRoundHud(demo, f);
+                LiveRoundHud(demo, f, viewH);
                 if (demo.ActiveUltimateArt != null)
-                    DrawUltimateBanner(demo.ActiveUltimateArt);
+                    DrawUltimateBanner(demo.ActiveUltimateArt, viewH);
                 return;
             }
 
-            string roundHeader = demo.KnockoutMode ? "KNOCKOUT" : $"ROUND {f?.round ?? 1} / {demo.RoundCount}";
+            string roundHeader = demo.KnockoutMode ? "KNOCKOUT" : $"ROUND {f?.round ?? 1}";
             float remaining = demo.KnockoutMode ? Mathf.Max(0, demo.RegulationDuration - demo.time) : f?.roundRemaining ?? 30;
             float seconds = demo.DisplaySeconds(remaining);
             string clockText = demo.KnockoutMode ? Clock(seconds) : Mathf.CeilToInt(seconds).ToString("00");
             bool urgent = seconds <= 15f || f?.overtime == true;
-            string phaseText = f?.overtime == true ? "★ OVERTIME / 加时决胜" : "HP ZERO TO WIN";
+            string phaseText = f?.overtime == true ? "★ 加时决胜" : "HP 归零决胜";
             DrawCenterClock(roundHeader, clockText, phaseText, urgent, demo.KnockoutMode);
 
             Contact(demo);
@@ -411,50 +429,40 @@ namespace DollFight
                 }
                 else if (f.roundRemaining > 28.5f) Intro(30 - f.roundRemaining, $"ROUND {f.round}", "FIGHT!", $"三回合对决  ·  第 {f.round} 回合");
             }
-
-            if (!demo.KnockoutMode && !demo.MatchFinished && !string.IsNullOrEmpty(f?.intent))
-            {
-                float iy = demo.showPlayerViews ? 566 : 734;
-                DuelUiArt.SkewPanel(new Rect(450, iy, 540, 28), PanelInk, Gold, 10f, 1.5f, Vector2.zero, .05f);
-                Text(new Rect(460, iy, 520, 28), f.intent, 14, White, TextAnchor.MiddleCenter);
-            }
-
-            float leftPillX = demo.PlayerViewsVisible ? 404f : 28f;
-            float rightPillX = demo.PlayerViewsVisible ? 808f : 1224f;
-            DuelUiArt.SkewPanel(new Rect(leftPillX, 763, 218, 24), Alpha(Ink, .84f), Pink, 8f, 1.5f, Vector2.zero, 0f);
-            Text(new Rect(leftPillX + 10f, 763, 200, 24), "动捕动作排练  ·  非实时对战", 11, White, TextAnchor.MiddleCenter);
-
-            string stateLabel = demo.playing ? "● REPLAY IN MOTION" : demo.MatchFinished ? "★ MATCH COMPLETE" : "❚❚ REPLAY PAUSED";
-            Color stateAccent = demo.playing ? Cyan : Gold;
-            DuelUiArt.SkewPanel(new Rect(rightPillX, 763, 188, 24), Alpha(Ink, .84f), stateAccent, -8f, 1.5f, Vector2.zero, 0f);
-            Text(new Rect(rightPillX + 8f, 763, 172, 24), stateLabel, 10, stateAccent, TextAnchor.MiddleCenter, true);
         }
 
         void DrawCenterClock(string roundTitle, string clockText, string phaseText, bool urgent, bool wideClock)
         {
-            // Angled anime crest in the upper center
-            DuelUiArt.Draw(new Rect(632, 16, 176, 126), DuelUiArt.Glow, Alpha(urgent ? DangerCoral : Gold, .22f));
-            DuelUiArt.SkewPanel(new Rect(644, 34, 152, 76), PanelInk, urgent ? DangerCoral : Gold, 16f, 2f, new Vector2(0, 4), .09f);
+            Color crestGold = urgent ? DangerCoral : Gold;
+            Color crestHot = urgent ? Color.Lerp(Gold, DangerCoral, .5f + .5f * Mathf.Sin(Time.unscaledTime * 8f)) : DuelUiArt.AnimeGoldHot;
 
-            // Top round ribbon
-            Slash(new Rect(654, 15, 132, 20), Alpha(Ink, .92f), 8f);
-            Slash(new Rect(654, 15, 132, 2), Gold, 8f);
-            Text(new Rect(630, 14, 180, 21), roundTitle, 11, Gold, TextAnchor.MiddleCenter, true);
+            // Soft golden atmospheric crest glow + symmetrical metallic wings
+            DuelUiArt.Draw(new Rect(612, 0, 216, 128), DuelUiArt.Glow, Alpha(crestGold, .28f));
+            DuelUiArt.Draw(new Rect(586, 4, 268, 66), DuelUiArt.RoundCrestWings, urgent ? new Color(1f, .52f, .42f, 1f) : Color.white);
 
-            // Twin star pips flanking the timer
-            DuelUiArt.Draw(new Rect(651, 64, 11, 11), DuelUiArt.Diamond, urgent ? DangerCoral : Gold);
-            DuelUiArt.Draw(new Rect(778, 64, 11, 11), DuelUiArt.Diamond, urgent ? DangerCoral : Gold);
+            // Center frosted-glass chamfered timer core
+            var coreRect = new Rect(654, 34, 132, 62);
+            DuelUiArt.HudPanel(coreRect, new Color(.05f, .05f, .11f, .72f), crestGold, .52f, 18f, false, .12f);
 
-            Color clockTop = White;
-            Color clockLow = urgent ? Color.Lerp(Gold, DangerCoral, .5f + .5f * Mathf.Sin(Time.unscaledTime * 8f)) : Gold;
-            AnimeNumber(new Rect(632, 34, 176, 76), clockText, wideClock ? 44 : 52, clockTop, clockLow, 2.8f);
+            // Top metallic ROUND 1 badge perched cleanly on the wings
+            var roundRect = new Rect(662, 11, 116, 22);
+            DuelUiArt.SkewGlowPanel(roundRect, new Color(.14f, .10f, .05f, .88f), crestHot, 8f, .36f, 1.6f, false);
+            Text(roundRect, roundTitle, 11, crestHot, TextAnchor.MiddleCenter, true);
 
-            // Phase badge underneath
-            DuelUiArt.SkewPanel(new Rect(648, 113, 144, 23), Alpha(Ink, .90f), urgent ? Gold : new Color(.45f, .42f, .66f), 6f, 1.5f, Vector2.zero, 0f);
-            Text(new Rect(630, 113, 180, 23), phaseText, 11, urgent ? Gold : White, TextAnchor.MiddleCenter, urgent);
+            // Subtle metallic flanking ticks beside the countdown digits
+            Fill(new Rect(coreRect.x + 12, coreRect.center.y - 10, 3, 20), Alpha(crestGold, .65f));
+            Fill(new Rect(coreRect.xMax - 15, coreRect.center.y - 10, 3, 20), Alpha(crestGold, .65f));
+
+            GlowNumber(new Rect(coreRect.x - 8, coreRect.y - 2, coreRect.width + 16, coreRect.height + 4),
+                clockText, wideClock ? 40 : 48, White, crestHot, crestGold, 4.2f, .44f, TextAnchor.MiddleCenter, true);
+
+            // Sleek translucent phase ribbon underneath
+            var phaseRect = new Rect(652, 100, 136, 22);
+            DuelUiArt.SkewGlowPanel(phaseRect, new Color(.05f, .055f, .12f, .74f), urgent ? Gold : Alpha(Gold, .55f), 6f, .24f, 1.2f, false);
+            Text(phaseRect, phaseText, 11, urgent ? crestHot : White, TextAnchor.MiddleCenter, urgent);
         }
 
-        void LiveRoundHud(DollFightDemo demo, DuelFrame frame)
+        void LiveRoundHud(DollFightDemo demo, DuelFrame frame, float viewH)
         {
             bool waiting = frame == null || frame.roundState == "waiting";
             bool ready = frame?.roundState == "ready", overtime = frame?.overtime == true;
@@ -462,15 +470,16 @@ namespace DollFight
             float remaining = frame?.roundRemaining ?? 0;
             string clock = waiting ? "--" : overtime && demo.LivePartyMode ? "OT" : Mathf.CeilToInt(Mathf.Max(0, remaining)).ToString("00");
             bool urgent = !waiting && (overtime || remaining <= 10f);
-            string phase = waiting ? "等待就位" : ready ? "归位准备" : frame?.roundState == "finished" ? "回合结算" :
+            string phase = waiting ? "等待双方就位" : ready ? "归位准备" : frame?.roundState == "finished" ? "回合结算" :
                 overtime ? (demo.LivePartyMode ? "★ KO 加时" : "★ 突然死亡") : "回合剩余";
             DrawCenterClock(roundHeader, clock, phase, urgent, false);
 
             if (frame?.upperBody == true)
             {
-                DuelUiArt.SkewPanel(new Rect(646, 142, 148, 25), Alpha(Ink, .90f), Cyan, 6f, 1.5f, Vector2.zero, 0f);
-                DuelUiArt.Draw(new Rect(658, 146, 16, 16), DuelUiArt.Sparkle, Cyan);
-                Text(new Rect(676, 142, 112, 25), "上半身模式", 12, DuelUiArt.P2Ice, TextAnchor.MiddleCenter, true);
+                var upperRect = new Rect(652, 128, 136, 22);
+                DuelUiArt.SkewGlowPanel(upperRect, new Color(.05f, .07f, .14f, .72f), Cyan, 6f, .32f, 1.2f, false);
+                DuelUiArt.Draw(new Rect(upperRect.x + 10, upperRect.y + 4, 14, 14), DuelUiArt.Sparkle, Cyan);
+                Text(new Rect(upperRect.x + 24, upperRect.y, upperRect.width - 28, upperRect.height), "上半身模式", 11, DuelUiArt.P2Ice, TextAnchor.MiddleCenter, true);
             }
 
             Contact(demo);
@@ -485,31 +494,78 @@ namespace DollFight
             string hint = frame?.intent;
             if (demo.LivePaused || waiting || ready)
             {
-                float pulse = 1f + (ready ? .05f * Mathf.Sin(Time.unscaledTime * 9f) : 0f);
+                float bannerY = Mathf.Round(viewH * .38f);
+                float pulse = 1f + (ready ? .045f * Mathf.Sin(Time.unscaledTime * 9f) : 0f);
+                var bannerRect = new Rect(462, bannerY, 516, 110);
+                Vector2 pivot = bannerRect.center;
                 Matrix4x4 m = GUI.matrix;
-                GUI.matrix = m * Matrix4x4.Translate(new Vector3(720, 342, 0)) * Matrix4x4.Scale(new Vector3(pulse, pulse, 1)) * Matrix4x4.Translate(new Vector3(-720, -342, 0));
-                DuelUiArt.Rotated(new Rect(420, 120, 600, 440), DuelUiArt.SpeedLines, new Color(1f, .94f, .80f, ready ? .18f : .08f), Time.unscaledTime * 4f);
-                DuelUiArt.SkewPanel(new Rect(472, 286, 496, 112), PanelInk, ready ? Gold : Cyan, 26f, 2.5f, new Vector2(5, 5), .09f);
+                GUI.matrix = m * Matrix4x4.Translate(new Vector3(pivot.x, pivot.y, 0))
+                    * Matrix4x4.Scale(new Vector3(pulse, pulse, 1))
+                    * Matrix4x4.Translate(new Vector3(-pivot.x, -pivot.y, 0));
+
+                // High-transparency holographic frosted glass banner with pink/cyan edges & camera reticle
+                DuelUiArt.HoloBanner(bannerRect, ready ? Gold : Pink, ready ? Gold : Cyan, 24f, waiting || ready);
                 string title = demo.LivePaused ? "PAUSED" : waiting ? "READY?" : Mathf.CeilToInt(Mathf.Max(1, remaining)).ToString();
-                AnimeDisplay(new Rect(480, 276, 480, 88), title, 70, White, ready ? Gold : DuelUiArt.P2Ice, 3.4f, TextAnchor.MiddleCenter);
-                string subtitle = demo.LivePaused ? "按 Space 继续对战" : !string.IsNullOrEmpty(hint) ? hint : waiting ? "面向摄像头张开双臂完成校准" : "回到舒适格斗站位";
-                Text(new Rect(476, 362, 488, 28), subtitle, 15, ready ? Gold : White, TextAnchor.MiddleCenter, true);
+                Color titleBottom = ready ? Gold : Color.Lerp(DuelUiArt.P2Ice, Gold, .48f);
+                Color titleGlow = ready ? Gold : Color.Lerp(Cyan, Gold, .35f);
+                GlowDisplay(new Rect(bannerRect.x + 10, bannerRect.y + 4, bannerRect.width - 20, 74),
+                    title, 66, White, titleBottom, titleGlow, 5.5f, .46f, TextAnchor.MiddleCenter);
+
+                string subtitle = demo.LivePaused ? "按 Space 继续对战  ·  Esc 打开菜单"
+                    : !string.IsNullOrEmpty(hint) ? hint
+                    : waiting ? "等待双方进入摄像头并完成校准" : "回到舒适格斗站位";
+                Text(new Rect(bannerRect.x + 18, bannerRect.y + 74, bannerRect.width - 36, 26),
+                    subtitle, 15, ready ? DuelUiArt.AnimeGoldHot : White, TextAnchor.MiddleCenter, true);
                 GUI.matrix = m;
+
+                // Aggregated camera calibration readiness indicators directly below the READY? glass box
+                if (!demo.LivePaused && (waiting || ready))
+                    DrawCalibrationDots(demo, bannerRect.yMax + 10f);
             }
             else if (!string.IsNullOrEmpty(hint))
             {
-                float hy = demo.showPlayerViews ? 566 : 736;
-                DuelUiArt.SkewPanel(new Rect(380, hy, 680, 28), Alpha(Ink, .84f), Gold, 10f, 1.5f, Vector2.zero, .04f);
-                Text(new Rect(392, hy, 656, 28), hint, 14, White, TextAnchor.MiddleCenter);
+                float hy = Mathf.Min(viewH - 64f, demo.showPlayerViews ? 566f : viewH - 58f);
+                DuelUiArt.SkewGlowPanel(new Rect(420, hy, 600, 26), new Color(.05f, .06f, .14f, .62f), Gold, 10f, .24f, 1.2f, false);
+                Text(new Rect(432, hy, 576, 26), hint, 13, White, TextAnchor.MiddleCenter);
             }
         }
 
-        void DrawUltimateBanner(CharacterUltimate art)
+        void DrawCalibrationDots(DollFightDemo demo, float y)
+        {
+            bool p1Ready = demo.LivePlayerTracked(0);
+            bool p2Ready = demo.LivePlayerTracked(1);
+            var tray = new Rect(586, y, 268, 26);
+            DuelUiArt.SkewGlowPanel(tray, new Color(.04f, .05f, .11f, .52f), Alpha(White, .28f), 10f, .12f, 1f, false);
+
+            DrawCalibrationDot(tray.x + 20, y, p1Ready, "P1", Pink, DuelUiArt.P1Blush);
+            DrawCalibrationDot(tray.x + 148, y, p2Ready, "P2", Cyan, DuelUiArt.P2Ice);
+        }
+
+        void DrawCalibrationDot(float x, float y, bool ready, string tag, Color team, Color light)
+        {
+            float dotSize = 11f;
+            float dotY = y + (26f - dotSize) * .5f;
+            if (ready)
+            {
+                DuelUiArt.Draw(new Rect(x - 6, dotY - 6, dotSize + 12, dotSize + 12), DuelUiArt.Glow, Alpha(team, .75f));
+                DuelUiArt.Draw(new Rect(x, dotY, dotSize, dotSize), DuelUiArt.SoftDisc, Color.Lerp(team, White, .35f));
+                Text(new Rect(x + 16, y, 104, 26), $"{tag} 已就绪", 12, light, TextAnchor.MiddleLeft, true);
+            }
+            else
+            {
+                float pulse = .55f + .35f * Mathf.Sin(Time.unscaledTime * 4.2f);
+                DuelUiArt.Draw(new Rect(x - 4, dotY - 4, dotSize + 8, dotSize + 8), DuelUiArt.Glow, Alpha(team, .30f * pulse));
+                DuelUiArt.Draw(new Rect(x, dotY, dotSize, dotSize), DuelUiArt.IconRingDot, Alpha(Color.Lerp(team, White, .45f), .85f));
+                Text(new Rect(x + 16, y, 104, 26), $"{tag} 待校准", 12, new Color(.84f, .86f, .94f, .88f), TextAnchor.MiddleLeft);
+            }
+        }
+
+        void DrawUltimateBanner(CharacterUltimate art, float viewH)
         {
             Color accent = art.color;
-            var banner = new Rect(350, 678, 740, 62);
-            DuelUiArt.Draw(new Rect(280, 650, 880, 120), DuelUiArt.Glow, Alpha(accent, .36f));
-            DuelUiArt.SkewPanel(banner, new Color(.05f, .035f, .10f, .95f), Gold, 22f, 2.5f, new Vector2(5, 5), .12f);
+            var banner = new Rect(350, Mathf.Min(viewH - 96f, 678f), 740, 62);
+            DuelUiArt.Draw(new Rect(280, banner.y - 28, 880, 120), DuelUiArt.Glow, Alpha(accent, .36f));
+            DuelUiArt.SkewGlowPanel(banner, new Color(.05f, .04f, .11f, .78f), Gold, 22f, .52f, 2f, true);
             Slash(new Rect(banner.x + 12, banner.y + 6, banner.width - 24, 3), accent, 22f);
             Text(new Rect(banner.x, banner.y + 5, banner.width, 18), "★   ULTIMATE ART   ·   奥义解放   ★", 11, Gold, TextAnchor.MiddleCenter, true);
             AnimeChinese(new Rect(banner.x + 20, banner.y + 20, banner.width - 40, 38), art.displayName, 26, White, art.highlight, 2.2f);
@@ -522,8 +578,9 @@ namespace DollFight
             float hp = Value(frame?.health, player), guard = Mathf.Clamp01(Value(frame?.guardEnergy, player) / 100);
             float maxHealth = live ? Mathf.Max(1, Value(frame?.maxHealth, player)) : 100;
             bool critical = hp > 0 && hp <= maxHealth * .25f;
-            float x = right ? 824 : 116, px = right ? 1340 : 34;
-            float cut = right ? -15f : 15f;
+            float x = right ? 828f : 108f;
+            float px = right ? 1344f : 24f;
+            float barW = 504f;
             Matrix4x4 matrix = GUI.matrix;
             float shake = Mathf.Clamp01(portraitShake[player] / .15f);
             if (shake > 0)
@@ -531,66 +588,66 @@ namespace DollFight
                     Mathf.Sin(Time.unscaledTime * 191 + player) * 4.2f * shake,
                     Mathf.Cos(Time.unscaledTime * 167 + player) * 2.2f * shake, 0));
 
-            // Fighter rail backing with subtle manga screentone
-            DuelUiArt.SkewPanel(new Rect(right ? 816 : 108, 36, 516, 94), PanelInk,
-                critical ? DangerCoral : accent, cut, 2f, new Vector2(right ? -4 : 4, 4), .08f);
-
-            // Portrait card with cel frame & glowing backdrop
-            Rect portraitOuter = new Rect(px - 3, 36, 70, 94);
-            Fill(new Rect(portraitOuter.x + (right ? -3 : 3), portraitOuter.y + 3, portraitOuter.width, portraitOuter.height), Alpha(accent, .38f));
-            Fill(portraitOuter, critical ? DangerCoral : accent);
-            Rect portraitArea = new Rect(px, 39, 64, 88);
-            Fill(portraitArea, new Color(.08f, .07f, .15f));
-            DuelUiArt.Tiled(portraitArea, DuelUiArt.Halftone, Alpha(accent, .18f), 64f);
-            DuelUiArt.Draw(portraitArea, DuelUiArt.Glow, Alpha(accent, .32f));
+            // Chamfered glowing tech portrait frame (no bulky square black box behind the health rail)
+            Rect portraitFrame = new Rect(px, 38, 72, 86);
+            DuelUiArt.HudPanel(portraitFrame, new Color(.06f, .065f, .14f, .80f), critical ? DangerCoral : accent, .60f, 14f, false, .14f);
+            Rect portraitArea = new Rect(px + 4, 42, 64, 62);
+            DuelUiArt.Draw(portraitArea, DuelUiArt.Glow, Alpha(accent, .28f));
             if (portrait != null) GUI.DrawTexture(portraitArea, portrait, ScaleMode.ScaleToFit, true);
-            else AnimeDisplay(portraitArea, $"{player + 1}", 52, White, light, 2.4f, TextAnchor.MiddleCenter);
+            else GlowDisplay(portraitArea, $"{player + 1}", 44, White, light, accent, 3f, .4f, TextAnchor.MiddleCenter);
             if (hitFlash[player] > 0)
             {
                 float hit = Mathf.Clamp01(hitFlash[player] / .22f);
-                Fill(portraitArea, Alpha(DangerCoral, .18f * hit));
-                DuelUiArt.Draw(new Rect(portraitOuter.x - 9, portraitOuter.y - 9,
-                    portraitOuter.width + 18, portraitOuter.height + 18), DuelUiArt.Glow, Alpha(DangerCoral, .62f * hit));
-                DuelUiArt.Frame(portraitOuter, Alpha(DangerCoral, hit), 3f);
+                Fill(portraitArea, Alpha(DangerCoral, .22f * hit));
+                DuelUiArt.Draw(new Rect(portraitFrame.x - 10, portraitFrame.y - 10,
+                    portraitFrame.width + 20, portraitFrame.height + 20), DuelUiArt.Glow, Alpha(DangerCoral, .65f * hit));
             }
+            // Integrated P1/P2 tag at bottom of chamfered portrait
+            Fill(new Rect(px + 6, portraitFrame.yMax - 22, 60, 18), new Color(.03f, .035f, .09f, .88f));
+            Fill(new Rect(px + 8, portraitFrame.yMax - 22, 56, 1.2f), Alpha(accent, .85f));
+            Number(new Rect(px + 4, portraitFrame.yMax - 23, 64, 20), $"P{player + 1}", 16, light);
 
-            Fill(new Rect(px, 106, 64, 21), Alpha(Ink, .92f));
-            Fill(new Rect(px, 106, 64, 1.5f), accent);
-            Number(new Rect(px, 105, 64, 22), $"P{player + 1}", 19, light);
-
-            // Character name with anime two-tone outline
-            AnimeDisplay(new Rect(x + (right ? 96 : 6), 34, 398, 42), name, 32, White, light, 2.4f,
+            // Fighter name & numeric HP perched cleanly along the upper edge of the health bar
+            int nameFontSize = name.Length > 11 ? 24 : 29;
+            GlowDisplay(new Rect(right ? x + 136 : x + 4, 34, 362, 32), name, nameFontSize, White, light, accent, 3.6f, .42f,
                 right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft);
 
-            // Numeric HP readout + critical pulse badge
-            Color hpTextTop = White;
-            Color hpTextLow = critical ? DangerCoral : Gold;
-            AnimeNumber(new Rect(right ? x + 16 : x + 368, 40, 116, 32),
-                live ? $"{hp:0}/{maxHealth:0}" : hp.ToString("000"),
-                live ? 23 : 26, hpTextTop, hpTextLow, 2.0f,
+            Color hpLow = critical ? DangerCoral : light;
+            GlowNumber(new Rect(right ? x + 6 : x + 382, 38, 116, 26),
+                live ? $"{hp:0} / {maxHealth:0}" : hp.ToString("000"),
+                live ? 21 : 24, White, hpLow, critical ? DangerCoral : accent, 2.8f, .34f,
                 right ? TextAnchor.MiddleLeft : TextAnchor.MiddleRight);
 
-            // Multi-layered slanted anime health bar
-            Rect bar = new Rect(x, 76, 500, 26);
-            float barCut = right ? -11f : 11f;
-            Color frameTint = hitFlash[player] > 0
+            // Slanted cooling vent louver grille decoration along the top edge of the bar
+            float ventStart = right
+                ? (name.Length > 10 ? x + 128 : x + 236)
+                : (name.Length > 10 ? x + 312 : x + 204);
+            float ventCut = right ? -5f : 5f;
+            for (int v = 0; v < 5; v++)
+                Slash(new Rect(ventStart + v * 11f, 55, 6.5f, 5.5f), Alpha(light, .55f), ventCut);
+
+            // Lean neon frosted-glass health bar (no bulky dark container panel)
+            Rect bar = new Rect(x, 65, barW, 27);
+            float barCut = right ? -12f : 12f;
+            Color rimColor = hitFlash[player] > 0
                 ? Color.Lerp(White, Gold, .35f)
                 : critical
                     ? Color.Lerp(DangerCoral, Gold, .5f + .5f * Mathf.Sin(Time.unscaledTime * 9f))
-                    : new Color(.72f, .70f, .86f, .92f);
-            Slash(new Rect(bar.x - 2.5f, bar.y - 2.5f, bar.width + 5f, bar.height + 5f), frameTint, barCut);
-            Slash(bar, new Color(.045f, .04f, .09f), barCut);
-            DuelUiArt.Tiled(bar, DuelUiArt.Halftone, new Color(1f, 1f, 1f, .06f), 80f);
+                    : accent;
+
+            DuelUiArt.Draw(new Rect(bar.x - 16, bar.y - 12, bar.width + 32, bar.height + 24), DuelUiArt.Glow, Alpha(rimColor, .30f));
+            Slash(new Rect(bar.x - 2f, bar.y - 2f, bar.width + 4f, bar.height + 4f), Color.Lerp(rimColor, White, .28f), barCut);
+            Slash(bar, new Color(.045f, .05f, .11f, .72f), barCut);
 
             // Glowing gold-coral damage trail
             float trailRatio = Mathf.Clamp01(trail[player] / maxHealth);
             if (trailRatio > 0f)
             {
                 float tw = bar.width * trailRatio;
-                Slash(new Rect(right ? bar.xMax - tw : bar.x, bar.y, tw, bar.height), new Color(1f, .86f, .48f, .90f), barCut);
+                Slash(new Rect(right ? bar.xMax - tw : bar.x, bar.y, tw, bar.height), new Color(1f, .86f, .48f, .86f), barCut);
             }
 
-            // Active anime health fill with two-tone highlight, stripes & moving sheen
+            // Luminous neon glass health fill with refraction highlight & inner glow
             float hpRatio = Mathf.Clamp01(hp / maxHealth);
             Color lifeMain = critical
                 ? Color.Lerp(DangerCoral, new Color(1f, .55f, .18f), .45f + .45f * Mathf.Sin(Time.unscaledTime * 8f))
@@ -598,52 +655,51 @@ namespace DollFight
             Color lifeHighlight = critical ? Gold : light;
             Meter(bar, hpRatio, lifeMain, lifeHighlight, right);
 
+            // Sleek mechanical lower accent rail under the health bar
+            Slash(new Rect(right ? x + barW - 188 : x, 96, 188, 2.5f), Alpha(accent, .72f), right ? -6f : 6f);
+
             if (!live)
             {
                 // Six slanted crystal guard segments
-                const float gap = 5f, segment = (500f - gap * 5f) / 6f;
+                const float gap = 5f;
+                float segment = (barW - gap * 5f) / 6f;
                 for (int j = 0; j < 6; j++)
                 {
-                    float sx = right ? x + 500 - segment - j * (segment + gap) : x + j * (segment + gap);
-                    var slot = new Rect(sx, 110, segment, 7);
+                    float sx = right ? x + barW - segment - j * (segment + gap) : x + j * (segment + gap);
+                    var slot = new Rect(sx, 102, segment, 6);
                     float segCut = right ? -4f : 4f;
-                    Slash(slot, new Color(.16f, .15f, .26f, .95f), segCut);
+                    Slash(slot, new Color(.14f, .15f, .26f, .76f), segCut);
                     float charge = Mathf.Clamp01(guard * 6 - j);
                     if (charge > 0)
                     {
-                        Rect fillSlot = new Rect(right ? slot.xMax - segment * charge : sx, 110, segment * charge, 7);
-                        Slash(fillSlot, charge >= .99f ? Color.Lerp(accent, light, .35f) : Alpha(accent, .82f), segCut);
-                        Slash(new Rect(fillSlot.x, fillSlot.y, fillSlot.width, 2f), Alpha(White, .48f), segCut);
+                        Rect fillSlot = new Rect(right ? slot.xMax - segment * charge : sx, 102, segment * charge, 6);
+                        Slash(fillSlot, charge >= .99f ? Color.Lerp(accent, light, .35f) : Alpha(accent, .85f), segCut);
+                        Slash(new Rect(fillSlot.x, fillSlot.y, fillSlot.width, 1.8f), Alpha(White, .52f), segCut);
                     }
                 }
-                Rect tagRect = new Rect(right ? x - 2 : x + 428, 122, 74, 19);
-                DuelUiArt.SkewPanel(tagRect, Alpha(Ink, .88f), critical ? DangerCoral : accent,
-                    right ? -5f : 5f, 1.2f, Vector2.zero, 0f);
-                Text(tagRect, critical ? "DANGER" : "GUARD", 10, critical ? Gold : light,
-                    TextAnchor.MiddleCenter, true);
             }
 
-            // Round win star gems
+            // Round win diamond gems tucked near inner edge below bar
             int wins = frame?.wins != null && frame.wins.Length > player ? frame.wins[player] : 0;
             int maxWins = live ? 2 : 3;
             for (int j = 0; showWins && j < maxWins; j++)
             {
-                float gx = right ? x + 482 - j * 24 : x + 4 + j * 24;
-                var gemRect = new Rect(gx, 122, 18, 18);
+                float gx = right ? x + 4 + j * 22 : x + barW - 22 - j * 22;
+                var gemRect = new Rect(gx, live ? 98 : 112, 16, 16);
                 bool earned = j < wins;
                 if (earned)
                 {
-                    DuelUiArt.Draw(new Rect(gemRect.x - 5, gemRect.y - 5, 28, 28), DuelUiArt.Glow, Alpha(Gold, .55f));
+                    DuelUiArt.Draw(new Rect(gemRect.x - 5, gemRect.y - 5, 26, 26), DuelUiArt.Glow, Alpha(Gold, .55f));
                     DuelUiArt.Draw(gemRect, DuelUiArt.Diamond, Gold);
-                    DuelUiArt.Draw(new Rect(gemRect.x + 2, gemRect.y + 2, 14, 14), DuelUiArt.Sparkle, White);
+                    DuelUiArt.Draw(new Rect(gemRect.x + 2, gemRect.y + 2, 12, 12), DuelUiArt.Sparkle, White);
                 }
                 else
                 {
-                    DuelUiArt.Draw(gemRect, DuelUiArt.Diamond, new Color(.22f, .20f, .34f, .9f));
+                    DuelUiArt.Draw(gemRect, DuelUiArt.Diamond, new Color(.36f, .38f, .52f, .55f));
                 }
             }
 
-            // Live 5-cell fighting spirit / power gauge (斗气)
+            // Live 5-cell golden energy gauge with rising flame aura & physical [W] keycap
             if (live && frame?.power != null && frame.power.Length > player)
             {
                 int power = frame.power[player];
@@ -652,38 +708,67 @@ namespace DollFight
                 float comboCooldown = frame.comboCooldown[player];
                 bool ready = power == LiveCombat.FullPower && !used && ultimateCooldown <= 0;
                 bool comboReady = power >= LiveCombat.ComboCost && comboCooldown <= 0;
-                float rail = right ? x + 380 : x;
+                float rail = right ? x + barW - 124f : x;
+                float cellY = 122f;
 
                 if (ready)
-                    DuelUiArt.Draw(new Rect(rail - 10, 136, 140, 28), DuelUiArt.Glow, Alpha(Gold, .42f + .18f * Mathf.Sin(Time.unscaledTime * 8f)));
+                {
+                    float t = Time.unscaledTime;
+                    float swayA = Mathf.Sin(t * 7.2f + player * 1.9f) * 3.5f;
+                    float swayB = Mathf.Cos(t * 10.5f + player * 2.7f) * 2.5f;
+                    float stretch = 1f + .14f * Mathf.Sin(t * 9.0f + player);
+                    float flameH = 34f * stretch;
+                    DuelUiArt.Draw(new Rect(rail - 16, cellY - 14, 156, 38), DuelUiArt.Glow,
+                        Alpha(Gold, .46f + .18f * Mathf.Sin(t * 8f)));
+                    DuelUiArt.Draw(new Rect(rail - 6 + swayA, cellY - flameH + 7, 136, flameH),
+                        DuelUiArt.FlamePlume, new Color(1f, .92f, .62f, .86f));
+                    DuelUiArt.Draw(new Rect(rail + 4 + swayB, cellY - flameH * .78f + 7, 116, flameH * .78f),
+                        DuelUiArt.FlamePlume, new Color(1f, .76f, .24f, .68f));
+                }
 
+                // Translucent slanted housing behind the 5 cells
+                Slash(new Rect(rail - 5, cellY - 3, 132, 16), new Color(.04f, .04f, .09f, .68f), right ? -5f : 5f);
                 for (int i = 0; i < LiveCombat.FullPower; i++)
                 {
-                    float cellX = rail + (right ? LiveCombat.FullPower - 1 - i : i) * 24;
-                    var cellRect = new Rect(cellX, 144, 21, 9);
+                    float cellX = rail + (right ? LiveCombat.FullPower - 1 - i : i) * 25f;
+                    var cellRect = new Rect(cellX, cellY, 21f, 10f);
                     float cellCut = right ? -4f : 4f;
-                    Slash(new Rect(cellRect.x - 1, cellRect.y - 1, cellRect.width + 2, cellRect.height + 2), Ink, cellCut);
                     if (i < power)
                     {
-                        Color cellFill = ready ? Gold : (comboReady && i < LiveCombat.ComboCost ? Color.Lerp(accent, Gold, .45f) : accent);
+                        Color cellFill = ready ? Gold : (comboReady && i < LiveCombat.ComboCost ? Color.Lerp(accent, Gold, .48f) : accent);
                         Slash(cellRect, cellFill, cellCut);
-                        Slash(new Rect(cellRect.x, cellRect.y, cellRect.width, 2.5f), Alpha(White, .65f), cellCut);
+                        Slash(new Rect(cellRect.x, cellRect.y, cellRect.width, 3f), Alpha(White, .68f), cellCut);
                     }
                     else
                     {
-                        Slash(cellRect, new Color(.14f, .13f, .24f, .92f), cellCut);
+                        Slash(cellRect, new Color(.16f, .16f, .26f, .76f), cellCut);
                     }
                 }
 
-                string hint = ready ? "★ 满气 · 双臂摆 W 释放大招" : used ? "大招本场已用" :
-                    ultimateCooldown > 0 ? $"大招冷却 {ultimateCooldown:0.0}s" : $"{power}/{LiveCombat.FullPower} 斗气";
-                if (comboCooldown > 0) hint += $"  ·  连击 {comboCooldown:0.0}s";
-                else if (power >= LiveCombat.ComboCost && !ready) hint += "  ·  双手叉腰连击";
-
-                Rect hintBox = new Rect(right ? rail - 294 : rail + 124, 138, 288, 22);
-                Slash(hintBox, Alpha(Ink, .76f), right ? -6f : 6f);
-                Text(new Rect(hintBox.x + 8, hintBox.y, hintBox.width - 16, hintBox.height), hint,
-                    12, ready ? Gold : (comboReady ? light : White), right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft, ready);
+                if (ready)
+                {
+                    // Sleek slanted pill with inline physical [W] keycap: ★ 满气 · 双臂摆 [W] 释放大招
+                    float pillW = 216f;
+                    var hintBox = new Rect(right ? rail - pillW - 10 : rail + 132, cellY - 6, pillW, 23);
+                    DuelUiArt.SkewGlowPanel(hintBox, new Color(.06f, .05f, .10f, .72f), Alpha(Gold, .75f), right ? -7f : 7f, .28f, 1.1f, false);
+                    float tx = hintBox.x + 12f;
+                    Text(new Rect(tx, hintBox.y, 104f, hintBox.height), "★ 满气 · 双臂摆", 12, DuelUiArt.AnimeGoldHot, TextAnchor.MiddleLeft, true);
+                    DuelUiArt.Keycap(new Rect(tx + 105f, hintBox.y + 2f, 20f, 19f), "W", null, label, numberFont != null ? numberFont : fallback, 13, Gold);
+                    Text(new Rect(tx + 130f, hintBox.y, 70f, hintBox.height), "释放大招", 12, DuelUiArt.AnimeGoldHot, TextAnchor.MiddleLeft, true);
+                }
+                else
+                {
+                    string hint = used ? "大招本场已用"
+                        : ultimateCooldown > 0 ? $"大招冷却 {ultimateCooldown:0.0}s"
+                        : $"{power}/{LiveCombat.FullPower} 斗气";
+                    if (comboCooldown > 0) hint += $" · 连击 {comboCooldown:0.0}s";
+                    else if (power >= LiveCombat.ComboCost) hint += " · 双手叉腰连击";
+                    float pillW = 216f;
+                    var hintBox = new Rect(right ? rail - pillW - 10 : rail + 132, cellY - 6, pillW, 23);
+                    DuelUiArt.SkewGlowPanel(hintBox, new Color(.05f, .055f, .12f, .64f), Alpha(comboReady ? light : White, .34f), right ? -7f : 7f, .14f, 1f, false);
+                    Text(new Rect(hintBox.x + 10, hintBox.y, hintBox.width - 20, hintBox.height), hint,
+                        12, comboReady ? light : White, right ? TextAnchor.MiddleRight : TextAnchor.MiddleLeft, comboReady);
+                }
             }
             GUI.matrix = matrix;
         }
@@ -692,19 +777,21 @@ namespace DollFight
         {
             if (value <= 0) return;
             float width = rect.width * value;
-            float cut = right ? -10f : 10f;
+            float cut = right ? -12f : 12f;
             var fill = new Rect(right ? rect.xMax - width : rect.x, rect.y, width, rect.height);
-            Slash(fill, main, cut);
+            // Neon glass gradient energy bar with inner glow & top refraction
+            Color deep = Color.Lerp(main, Ink, .32f);
+            Slash(fill, deep, cut);
+            Slash(new Rect(fill.x, fill.y, fill.width, fill.height * .76f), main, cut);
             if (width > 12f)
             {
-                // Top cel specular highlight
-                Slash(new Rect(fill.x + (right ? 1 : 2), fill.y + 2, width - 3, rect.height * .36f), Alpha(highlight, .52f), cut);
-                // Subtle animated anime diagonal sheen
+                // Top luminous glass refraction band
+                Slash(new Rect(fill.x + (right ? 1 : 2), fill.y + 2, width - 3, rect.height * .34f), Alpha(Color.Lerp(highlight, White, .45f), .56f), cut);
+                // Bottom inner neon reflection rim
+                Slash(new Rect(fill.x + 2, fill.yMax - 3.5f, width - 4, 2.5f), Alpha(highlight, .52f), cut);
                 GUI.BeginGroup(fill);
-                DuelUiArt.Tiled(new Rect(0, 0, fill.width, fill.height), DuelUiArt.Stripes, new Color(1f, 1f, 1f, .07f), 28f,
-                    new Vector2(Time.unscaledTime * (right ? .18f : -.18f), 0));
-                float sweep = Mathf.Repeat(Time.unscaledTime * .55f, 1.8f) - .4f;
-                DuelUiArt.Draw(new Rect(sweep * rect.width, 0, 72f, fill.height), DuelUiArt.Sheen, new Color(1f, 1f, 1f, .24f));
+                float sweep = Mathf.Repeat(Time.unscaledTime * .52f, 2.0f) - .4f;
+                DuelUiArt.Draw(new Rect(sweep * rect.width, 0, 76f, fill.height), DuelUiArt.Sheen, new Color(1f, 1f, 1f, .26f));
                 GUI.EndGroup();
             }
             // Crisp white-hot leading edge at current HP
@@ -967,7 +1054,7 @@ namespace DollFight
             Text(new Rect(445, 348, 550, 30), "✦  " + frame.roundLabel + "  ✦", 17, Gold, TextAnchor.MiddleCenter, true);
         }
 
-        void Loading(DollFightDemo demo)
+        void Loading(DollFightDemo demo, float viewH)
         {
             if (DuelParticleDirector.Enabled)
             {
@@ -976,7 +1063,7 @@ namespace DollFight
                     loadingPrewarmed = true;
                     for (int i = 0; i < 32; i++)
                         loadingParticles.Emit(i % 2 == 0 ? DuelUiParticles.Kind.Sparkle : DuelUiParticles.Kind.Petal,
-                            new Vector2(loadingParticles.Range(80, 1360), loadingParticles.Range(60, 750)),
+                            new Vector2(loadingParticles.Range(80, 1360), loadingParticles.Range(60, viewH - 60)),
                             new Vector2(loadingParticles.Range(-16, 24), loadingParticles.Range(-28, 36)),
                             loadingParticles.Range(7, 13), loadingParticles.Range(3f, 6f),
                             i % 3 == 0 ? Gold : i % 2 == 0 ? DuelUiArt.P1Blush : DuelUiArt.P2Ice,
@@ -988,179 +1075,139 @@ namespace DollFight
                 {
                     loadingClock -= 1f;
                     loadingParticles.Emit(DuelUiParticles.Kind.Sparkle,
-                        new Vector2(loadingParticles.Range(120, 1320), loadingParticles.Range(100, 700)),
+                        new Vector2(loadingParticles.Range(120, 1320), loadingParticles.Range(100, viewH - 100)),
                         new Vector2(0, loadingParticles.Range(-20, -8)),
                         loadingParticles.Range(7, 13), loadingParticles.Range(2f, 3.8f), Gold);
                 }
                 loadingParticles.Update(dt);
             }
 
-            Fill(new Rect(0, 0, 1440, 810), Ink);
-            DuelUiArt.Tiled(new Rect(0, 0, 1440, 810), DuelUiArt.Halftone, new Color(.55f, .45f, .85f, .06f), 150f);
-            Slash(new Rect(-90, 170, 560, 520), Alpha(Pink, .11f), 220);
-            Slash(new Rect(1030, 60, 520, 560), Alpha(Cyan, .11f), 220);
-            DuelUiArt.Rotated(new Rect(420, 105, 600, 600), DuelUiArt.Ring, Alpha(Gold, .18f), Time.unscaledTime * 10f);
+            Fill(new Rect(0, 0, 1440, viewH), Ink);
+            DuelUiArt.Tiled(new Rect(0, 0, 1440, viewH), DuelUiArt.Halftone, new Color(.55f, .45f, .85f, .06f), 150f);
+            DuelUiArt.Draw(new Rect(-120, 120, 620, 620), DuelUiArt.Glow, Alpha(Pink, .16f));
+            DuelUiArt.Draw(new Rect(940, 120, 620, 620), DuelUiArt.Glow, Alpha(Cyan, .16f));
+            DuelUiArt.Rotated(new Rect(420, (viewH - 600f) * .5f, 600, 600), DuelUiArt.TechHalo, Alpha(Gold, .20f), Time.unscaledTime * 8f);
 
             if (DuelParticleDirector.Enabled) loadingParticles.Draw(.9f);
 
-            Text(new Rect(100, 182, 1240, 30), demo.LiveMode ? "✦   LIVE RGB-D DUEL   ✦" : "✦   ANIME MOTION SHOWCASE   ✦", 14, Gold, TextAnchor.MiddleCenter, true);
-            AnimeDisplay(new Rect(100, 224, 1240, 164), "DOLL // FIGHT", 128, White, Gold, 4.4f, TextAnchor.MiddleCenter, new Color(.35f, .06f, .24f, .9f));
-            Slash(new Rect(590, 392, 260, 5), Gold, 8);
-            Text(new Rect(100, 422, 1240, 35), "正在唤醒角色与舞台特效…", 21, White, TextAnchor.MiddleCenter, true);
-            Text(new Rect(200, 468, 1040, 55), demo.status, 14, Muted, TextAnchor.MiddleCenter);
+            float cy = (viewH - 810f) * .5f;
+            Text(new Rect(100, 182 + cy, 1240, 30), demo.LiveMode ? "✦   LIVE RGB-D DUEL   ✦" : "✦   ANIME MOTION SHOWCASE   ✦", 14, Gold, TextAnchor.MiddleCenter, true);
+            GlowDisplay(new Rect(100, 224 + cy, 1240, 164), "DOLL // FIGHT", 128, White, Gold, Gold, 7f, .46f, TextAnchor.MiddleCenter);
+            Slash(new Rect(590, 392 + cy, 260, 5), Gold, 8);
+            Text(new Rect(100, 422 + cy, 1240, 35), "正在唤醒角色与舞台特效…", 21, White, TextAnchor.MiddleCenter, true);
+            Text(new Rect(200, 468 + cy, 1040, 55), demo.status, 14, Muted, TextAnchor.MiddleCenter);
 
-            Slash(new Rect(500, 552, 440, 6), new Color(.16f, .15f, .28f), 4f);
+            Slash(new Rect(500, 552 + cy, 440, 6), new Color(.16f, .15f, .28f), 4f);
             float barX = 500 + Mathf.PingPong(Time.unscaledTime * 220, 340);
-            Slash(new Rect(barX, 552, 100, 6), Gold, 4f);
-            DuelUiArt.Draw(new Rect(barX + 86, 543, 24, 24), DuelUiArt.Sparkle, White);
+            Slash(new Rect(barX, 552 + cy, 100, 6), Gold, 4f);
+            DuelUiArt.Draw(new Rect(barX + 86, 543 + cy, 24, 24), DuelUiArt.Sparkle, White);
 
             if (!demo.LiveMode)
-                Text(new Rect(100, 719, 1240, 28), "LOCAL AVATARS   ·   ANIME SHADERS & PARTICLES   ·   NATIVE UNITY", 11, Muted, TextAnchor.MiddleCenter);
-        }
-
-        void Toolbar(DollFightDemo demo)
-        {
-            Matrix4x4 old = GUI.matrix;
-            float scale = Screen.width / 1440f, height = DuelPresentationLayout.ToolbarHeight(Screen.width) / scale;
-            GUI.matrix = Matrix4x4.TRS(new Vector3(0, Screen.height - height * scale, 0), Quaternion.identity, new Vector3(scale, scale, 1));
-            Fill(new Rect(0, 0, 1440, height), new Color(.038f, .032f, .072f, 1f));
-            Fill(new Rect(0, 0, 1440, 1.5f), new Color(.32f, .28f, .48f));
-            Slash(new Rect(0, 0, 260, 2f), Pink, 6f);
-            Slash(new Rect(1180, 0, 260, 2f), Cyan, -6f);
-
-            float y = (height - 34) * .5f;
-            bool enabled = GUI.enabled;
-            GUI.enabled = enabled && demo.Ready;
-            bool running = demo.LiveMode ? !demo.LivePaused : demo.playing;
-            string playLabel = running ? "暂停  Ⅱ" : demo.LiveMode ? "继续  ▶" : "播放  ▶";
-            if (Button(new Rect(24, y, 106, 34), playLabel, running)) demo.TogglePlayback();
-            if (Button(new Rect(138, y, 96, 34), "重新开始")) demo.Restart();
-
-            if (demo.LiveMode)
-            {
-                Text(new Rect(248, y, 590, 34), demo.LivePartyMode ? "✦  派对快打 · 单局 55 秒" : "✦  标准竞技 · 三局两胜 · 每局 55 秒",
-                    14, Muted, TextAnchor.MiddleCenter);
-            }
-            else
-            {
-                Number(new Rect(250, y, 196, 34), $"{Clock(demo.DisplaySeconds(demo.time), false)} / {Clock(demo.DisplaySeconds(demo.RegulationDuration))}", 19, Gold, TextAnchor.MiddleLeft);
-                float regulationSeconds = demo.DisplaySeconds(demo.RegulationDuration);
-                string regulationLabel = (regulationSeconds <= 60 ? "展示短局 " : "常规对决 ") + Clock(regulationSeconds);
-                Text(new Rect(454, y, 384, 34), demo.KnockoutMode ? (demo.CurrentFrame?.overtime == true ? "★ 加时 · HP 归零决胜" : regulationLabel + " · HP 归零决胜") : "三回合对决", 13, Muted, TextAnchor.MiddleCenter);
-            }
-
-            if (Button(new Rect(852, y, 114, 34), "粒子  P", DuelParticleDirector.Enabled))
-                DuelParticleDirector.Enabled = !DuelParticleDirector.Enabled;
-            if (Button(new Rect(974, y, 130, 34), "玩家视角  V", demo.showPlayerViews))
-                demo.TogglePlayerViews();
-            GUI.enabled = enabled;
-            if (Button(new Rect(1112, y, 120, 34), "设置  Esc", SettingsOpen))
-                SettingsOpen = !SettingsOpen;
-
-            Number(new Rect(1244, y, 172, 34), demo.Ready ? (demo.LiveMode ? $"{demo.Fps:0} FPS" : $"{demo.Fps:0} FPS  /  {demo.speed:0.##}×") : "LOADING", 17, Muted, TextAnchor.MiddleRight);
-            GUI.matrix = old; GUI.enabled = enabled;
+                Text(new Rect(100, viewH - 68, 1240, 28), "LOCAL AVATARS   ·   ANIME SHADERS & PARTICLES   ·   NATIVE UNITY", 11, Muted, TextAnchor.MiddleCenter);
         }
 
         void Settings(DollFightDemo demo)
         {
             Matrix4x4 old = GUI.matrix; Color oldColor = GUI.color; bool enabled = GUI.enabled;
-            float width = 456, height = demo.LiveMode ? 700 : debugOpen ? 862 : 550;
-            float available = Screen.height - DuelPresentationLayout.ToolbarHeight(Screen.width) - 30;
+            float width = 456, height = demo.LiveMode ? 752 : debugOpen ? 912 : 600;
+            float available = Screen.height - 36;
             float scale = Mathf.Min(1, (Screen.width - 32) / width, available / height);
             GUI.color = oldColor * new Color(1, 1, 1, settingsFade);
-            Fill(new Rect(0, 0, Screen.width, Screen.height - DuelPresentationLayout.ToolbarHeight(Screen.width)), Alpha(Ink, .36f));
+            Fill(new Rect(0, 0, Screen.width, Screen.height), Alpha(Ink, .40f));
 
             float slide = (1 - settingsFade) * 28;
             GUI.matrix = Matrix4x4.TRS(new Vector3(Screen.width - (width + 20 - slide) * scale,
-                Screen.height - DuelPresentationLayout.ToolbarHeight(Screen.width) - (height + 15) * scale, 0), Quaternion.identity, new Vector3(scale, scale, 1));
+                Screen.height - (height + 18) * scale, 0), Quaternion.identity, new Vector3(scale, scale, 1));
             GUI.enabled = enabled && SettingsOpen;
 
-            Fill(new Rect(6, 6, width, height), new Color(0, 0, 0, .5f));
-            Fill(new Rect(0, 0, width, height), new Color(.048f, .040f, .098f, .99f));
-            DuelUiArt.Tiled(new Rect(0, 0, width, 84), DuelUiArt.Halftone, Alpha(Cyan, .10f), 110f);
-            Fill(new Rect(0, 0, 4, height), Gold);
-            Fill(new Rect(0, 0, width, 2), Cyan);
+            DuelUiArt.HudPanel(new Rect(0, 0, width, height), new Color(.048f, .048f, .11f, .96f), Cyan, .48f, 20f, true, .10f);
 
-            Text(new Rect(26, 16, 330, 32), "选角与动漫演出设置", 22, White, bold: true);
-            Text(new Rect(27, 48, 330, 20), "CHARACTERS  //  ANIME PRESENTATION", 10, Gold);
+            Text(new Rect(26, 16, 330, 32), "暂停菜单与演出设置", 22, White, bold: true);
+            Text(new Rect(27, 48, 330, 20), "PAUSE MENU  //  PRESENTATION", 10, Gold);
             if (Button(new Rect(390, 20, 40, 36), "×")) SettingsOpen = false;
+
+            // Match controls formerly in the removed bottom toolbar
+            bool running = demo.LiveMode ? !demo.LivePaused : demo.playing;
+            if (Button(new Rect(26, 78, 128, 34), running ? "暂停  Space" : "继续  Space", running)) demo.TogglePlayback();
+            if (Button(new Rect(164, 78, 128, 34), "重新开始  R")) demo.Restart();
+            if (Button(new Rect(302, 78, 128, 34), "玩家视角  V", demo.showPlayerViews)) demo.TogglePlayerViews();
 
             var feedback = demo.Feedback;
             if (feedback != null)
             {
-                if (Button(new Rect(26, 84, 196, 36), "声音  M    " + (feedback.soundEnabled ? "开" : "关"), feedback.soundEnabled))
+                if (Button(new Rect(26, 124, 196, 36), "声音  M    " + (feedback.soundEnabled ? "开" : "关"), feedback.soundEnabled))
                     feedback.soundEnabled = !feedback.soundEnabled;
-                if (Button(new Rect(234, 84, 196, 36), "震屏  N    " + (feedback.shakeEnabled ? "开" : "关"), feedback.shakeEnabled))
+                if (Button(new Rect(234, 124, 196, 36), "震屏  N    " + (feedback.shakeEnabled ? "开" : "关"), feedback.shakeEnabled))
                     feedback.shakeEnabled = !feedback.shakeEnabled;
-                if (Button(new Rect(26, 128, 196, 36), "粒子  P    " + (DuelParticleDirector.Enabled ? "开" : "关"), DuelParticleDirector.Enabled))
+                if (Button(new Rect(26, 168, 196, 36), "粒子  P    " + (DuelParticleDirector.Enabled ? "开" : "关"), DuelParticleDirector.Enabled))
                     DuelParticleDirector.Enabled = !DuelParticleDirector.Enabled;
-                if (Button(new Rect(234, 128, 196, 36), "动漫后期  G    " + (DuelScreenEffects.Enabled ? "开" : "关"), DuelScreenEffects.Enabled))
+                if (Button(new Rect(234, 168, 196, 36), "动漫后期  G    " + (DuelScreenEffects.Enabled ? "开" : "关"), DuelScreenEffects.Enabled))
                     DuelScreenEffects.Enabled = !DuelScreenEffects.Enabled;
 
-                Text(new Rect(26, 169, 112, 26), "总音量", 14, Muted);
-                Number(new Rect(366, 169, 64, 26), $"{feedback.volume * 100:0}%", 19, White, TextAnchor.MiddleRight);
-                feedback.volume = Slider(new Rect(144, 172, 206, 24), feedback.volume, 1);
+                Text(new Rect(26, 209, 112, 26), "总音量", 14, Muted);
+                Number(new Rect(366, 209, 64, 26), $"{feedback.volume * 100:0}%", 19, White, TextAnchor.MiddleRight);
+                feedback.volume = Slider(new Rect(144, 212, 206, 24), feedback.volume, 1);
 
-                Text(new Rect(26, 201, 112, 26), "背景音乐", 14, Muted);
-                Number(new Rect(366, 201, 64, 26), $"{DuelSoundscape.MusicLevel * 100:0}%", 19, White, TextAnchor.MiddleRight);
-                DuelSoundscape.MusicLevel = Slider(new Rect(144, 204, 206, 24), DuelSoundscape.MusicLevel, 1);
+                Text(new Rect(26, 241, 112, 26), "背景音乐", 14, Muted);
+                Number(new Rect(366, 241, 64, 26), $"{DuelSoundscape.MusicLevel * 100:0}%", 19, White, TextAnchor.MiddleRight);
+                DuelSoundscape.MusicLevel = Slider(new Rect(144, 244, 206, 24), DuelSoundscape.MusicLevel, 1);
 
-                Text(new Rect(26, 233, 112, 26), "打击与粒子强度", 14, Muted);
-                Number(new Rect(366, 233, 64, 26), $"{feedback.intensity:0.0}×", 19, Gold, TextAnchor.MiddleRight);
-                feedback.intensity = Slider(new Rect(144, 236, 206, 24), feedback.intensity, 1.5f);
+                Text(new Rect(26, 273, 112, 26), "打击与粒子强度", 14, Muted);
+                Number(new Rect(366, 273, 64, 26), $"{feedback.intensity:0.0}×", 19, Gold, TextAnchor.MiddleRight);
+                feedback.intensity = Slider(new Rect(144, 276, 206, 24), feedback.intensity, 1.5f);
             }
 
-            Fill(new Rect(26, 268, 404, 1), new Color(.28f, .25f, .44f));
+            Fill(new Rect(26, 308, 404, 1), new Color(.28f, .25f, .44f));
             if (demo.Ready)
             {
-                if (Button(new Rect(26, 284, 404, 44), "★  角色选择   /   CHARACTER SELECT", primary: true))
+                if (Button(new Rect(26, 324, 404, 44), "★  角色选择   /   CHARACTER SELECT", primary: true))
                     demo.OpenCharacterSelection();
-                if (Button(new Rect(26, 338, 404, 42), "场地选择   /   STAGE SELECT"))
+                if (Button(new Rect(26, 378, 404, 42), "场地选择   /   STAGE SELECT"))
                     demo.OpenStageSelection();
-                Text(new Rect(26, 386, 404, 24), "T  返回角色选择  ·  支持双方选择同一角色镜像对战", 12, Muted);
+                Text(new Rect(26, 426, 404, 24), "T  返回角色选择  ·  支持双方选择同一角色镜像对战", 12, Muted);
             }
 
-            Fill(new Rect(26, 422, 404, 1), new Color(.28f, .25f, .44f));
+            Fill(new Rect(26, 462, 404, 1), new Color(.28f, .25f, .44f));
             if (demo.LiveMode)
             {
-                Text(new Rect(26, 434, 404, 24), "赛制与规则  ·  修改后自动重新开局", 13, Gold);
-                if (Button(new Rect(26, 466, 196, 38), "标准 · 三局两胜", !demo.LivePartyMode) && demo.LivePartyMode)
+                Text(new Rect(26, 474, 404, 24), "赛制与规则  ·  修改后自动重新开局", 13, Gold);
+                if (Button(new Rect(26, 506, 196, 38), "标准 · 三局两胜", !demo.LivePartyMode) && demo.LivePartyMode)
                     demo.SetLiveOptions(false, demo.LiveRingOut);
-                if (Button(new Rect(234, 466, 196, 38), "派对 · 单局快打", demo.LivePartyMode) && !demo.LivePartyMode)
+                if (Button(new Rect(234, 506, 196, 38), "派对 · 单局快打", demo.LivePartyMode) && !demo.LivePartyMode)
                     demo.SetLiveOptions(true, demo.LiveRingOut);
 
                 bool canEdit = GUI.enabled, cloud = demo.SelectedStageId == "cloud";
                 GUI.enabled = canEdit && cloud;
-                if (Button(new Rect(26, 514, 196, 38), cloud ? "推落出界    " + (demo.LiveRingOut ? "开" : "关") : "推落出界 · 云台专用", cloud && demo.LiveRingOut))
+                if (Button(new Rect(26, 554, 196, 38), cloud ? "推落出界    " + (demo.LiveRingOut ? "开" : "关") : "推落出界 · 云台专用", cloud && demo.LiveRingOut))
                     demo.SetLiveOptions(demo.LivePartyMode, !demo.LiveRingOut);
                 GUI.enabled = canEdit;
-                if (Button(new Rect(234, 514, 196, 38),
+                if (Button(new Rect(234, 554, 196, 38),
                     demo.LiveSkillTestMode ? "技能测试 · 开" : "技能测试 · 关", demo.LiveSkillTestMode))
                     demo.SetLiveSkillTestMode(!demo.LiveSkillTestMode);
 
-                if (Button(new Rect(26, 574, 196, 38), "判定体  B", demo.showHitboxes)) demo.showHitboxes = !demo.showHitboxes;
-                if (Button(new Rect(234, 574, 196, 38), "自身手脚  H", demo.showSelf)) demo.showSelf = !demo.showSelf;
+                if (Button(new Rect(26, 614, 196, 38), "判定体  B", demo.showHitboxes)) demo.showHitboxes = !demo.showHitboxes;
+                if (Button(new Rect(234, 614, 196, 38), "自身手脚  H", demo.showSelf)) demo.showSelf = !demo.showSelf;
             }
-            else if (Button(new Rect(26, 438, 404, 38), debugOpen ? "排练工具    −" : "排练工具    +", debugOpen))
+            else if (Button(new Rect(26, 478, 404, 38), debugOpen ? "排练工具    −" : "排练工具    +", debugOpen))
             {
                 debugOpen = !debugOpen;
             }
 
             if (!demo.LiveMode && debugOpen)
             {
-                if (Button(new Rect(26, 492, 196, 36), "下一次交锋")) demo.SkipToNextContact();
-                if (Button(new Rect(234, 492, 196, 36), "下一次命中")) demo.SkipToNextContact(true);
-                if (Button(new Rect(26, 538, 404, 36), "跳至终局")) demo.SkipToFinish();
-                if (Button(new Rect(26, 584, 196, 36), "判定体  B", demo.showHitboxes)) demo.showHitboxes = !demo.showHitboxes;
-                if (Button(new Rect(234, 584, 196, 36), "自身手脚  H", demo.showSelf)) demo.showSelf = !demo.showSelf;
-                if (Button(new Rect(26, 630, 196, 36), "播放速度  " + demo.speed.ToString("0.##") + "×")) demo.CycleSpeed();
-                if (feedback != null && Button(new Rect(234, 630, 196, 36), "手柄震动  " + (feedback.hapticsEnabled ? "开" : "关"), feedback.hapticsEnabled))
+                if (Button(new Rect(26, 532, 196, 36), "下一次交锋")) demo.SkipToNextContact();
+                if (Button(new Rect(234, 532, 196, 36), "下一次命中")) demo.SkipToNextContact(true);
+                if (Button(new Rect(26, 578, 404, 36), "跳至终局")) demo.SkipToFinish();
+                if (Button(new Rect(26, 624, 196, 36), "判定体  B", demo.showHitboxes)) demo.showHitboxes = !demo.showHitboxes;
+                if (Button(new Rect(234, 624, 196, 36), "自身手脚  H", demo.showSelf)) demo.showSelf = !demo.showSelf;
+                if (Button(new Rect(26, 670, 196, 36), "播放速度  " + demo.speed.ToString("0.##") + "×")) demo.CycleSpeed();
+                if (feedback != null && Button(new Rect(234, 670, 196, 36), "手柄震动  " + (feedback.hapticsEnabled ? "开" : "关"), feedback.hapticsEnabled))
                     feedback.hapticsEnabled = !feedback.hapticsEnabled;
 
-                Text(new Rect(26, 682, 404, 26), $"调试时间轴   {demo.DisplaySeconds(demo.time):0.0} / {demo.DisplaySeconds(demo.Duration):0.0}s", 14, Muted);
-                float next = Slider(new Rect(26, 718, 404, 24), demo.time, demo.Duration);
+                Text(new Rect(26, 722, 404, 26), $"调试时间轴   {demo.DisplaySeconds(demo.time):0.0} / {demo.DisplaySeconds(demo.Duration):0.0}s", 14, Muted);
+                float next = Slider(new Rect(26, 758, 404, 24), demo.time, demo.Duration);
                 if (Mathf.Abs(next - demo.time) > .001f) demo.Seek(next);
-                Text(new Rect(26, 750, 404, 28), demo.CurrentFrame?.intent, 12, Muted);
+                Text(new Rect(26, 790, 404, 28), demo.CurrentFrame?.intent, 12, Muted);
             }
 
             Text(new Rect(26, height - 34, 404, 24),

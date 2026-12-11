@@ -2,10 +2,10 @@
 <Project>
   <ProjectOutputs>
     <ProjectOutput>
-      <FullPath>H:\3DDollFight\integrations\astra-unity-bridge\build\x64\Release\ZERO_CHECK</FullPath>
+      <FullPath>D:\keyan\3DDollFight\integrations\astra-unity-bridge\build\x64\Release\ZERO_CHECK</FullPath>
     </ProjectOutput>
     <ProjectOutput>
-      <FullPath>H:\3DDollFight\integrations\astra-unity-bridge\build\bin\Release\AstraUnityBridge.exe</FullPath>
+      <FullPath>D:\keyan\3DDollFight\integrations\astra-unity-bridge\build\bin\Release\AstraUnityBridge.exe</FullPath>
     </ProjectOutput>
   </ProjectOutputs>
   <ContentFiles />

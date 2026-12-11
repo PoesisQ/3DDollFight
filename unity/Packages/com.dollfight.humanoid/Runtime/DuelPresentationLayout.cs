@@ -6,7 +6,7 @@ namespace DollFight
     public static class DuelPresentationLayout
     {
         public const float ArenaAspect = 16f / 9f;
-        public static float ToolbarHeight(float width) => 52 * Mathf.Clamp(width / 1440f, 0.7f, 1.3f);
+        public static float ToolbarHeight(float width) => 0f;
         public static Rect Arena(float width, float height)
         {
             float available = Mathf.Max(1, height - ToolbarHeight(width));

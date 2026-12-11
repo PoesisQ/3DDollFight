@@ -45,7 +45,14 @@ v2f vert (uint vtxID : SV_VertexID, uint instID : SV_InstanceID)
     float2 quadPos = float2(idx&1, (idx>>1)&1) * 2.0 - 1.0;
     o.vertex.xy += (quadPos * _SplatSize / _SplatScreenSize) * o.vertex.w;
 
-    o.color.rgb = saturate(LoadSplatBaseColor(splatIndex)) * (1 - .65 * saturate(tint.a)) + tint.rgb;
+    half3 color = saturate(LoadSplatBaseColor(splatIndex));
+    if (_ContactCasterCount > 0)
+    {
+        SplatData splat = (SplatData)0;
+        LoadSplatGeometry(splatIndex, splat);
+        color *= SplatContactVisibility(centerWorldPos, CalcMatrixFromRotationScale(splat.rot, splat.scale), (float3x3)unity_ObjectToWorld);
+    }
+    o.color.rgb = color * (1 - .65 * saturate(tint.a)) + tint.rgb;
     FlipProjectionIfBackbuffer(o.vertex);
     return o;
 }

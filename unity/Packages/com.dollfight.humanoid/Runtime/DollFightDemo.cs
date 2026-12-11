@@ -123,6 +123,7 @@ namespace DollFight
         internal CharacterUltimate ActiveUltimateArt => liveDuel?.ActiveUltimateArt;
         public bool PlayerViewsVisible => showPlayerViews && liveDuel?.Cinematic != true;
         public bool LiveSingleCamera => LiveMode && liveDuel.SingleCamera;
+        public bool LivePlayerTracked(int player) => LiveMode && liveDuel.IsPlayerTracked(player);
         public void RegisterLiveInput(int slot, ILiveDuelInput input, bool dual)
         {
             if (liveDuel == null) liveDuel = gameObject.AddComponent<LiveDuelController>();
@@ -171,8 +172,9 @@ namespace DollFight
             QualitySettings.vSyncCount = 0;
             QualitySettings.antiAliasing = useMsaa ? 4 : 0;
             QualitySettings.shadows = ShadowQuality.All;
-            QualitySettings.shadowResolution = ShadowResolution.High;
-            QualitySettings.shadowDistance = 15;
+            QualitySettings.shadowResolution = ShadowResolution.VeryHigh;
+            QualitySettings.shadowDistance = 13.5f;
+            QualitySettings.shadowCascades = 4;
             Physics.gravity = new Vector3(0, -9.81f, 0);
             Time.fixedDeltaTime = 1f / 60;
             try
@@ -251,7 +253,7 @@ namespace DollFight
                     // pose; the loader initializes at t=0, so restore initial
                     // Transform states while building the physics proxy.
                     actor.RestoreBindPose();
-                    if (actor.ModelRoot != null) ApplyLitSurfaces(actor);
+                    if (actor.ModelRoot != null) DuelFighterVisuals.ApplyLitSurfaces(actor,runtimeMaterials);
                     fighterVisuals[i] = rootObject.AddComponent<DuelFighterVisuals>();
                     fighterVisuals[i].Initialize(this, actor, i);
                     if (!string.IsNullOrEmpty(character.clothFile))
@@ -327,82 +329,6 @@ namespace DollFight
             yield return null;
             playbackSample = Time.realtimeSinceStartupAsDouble;
             playbackClockReady = true;
-        }
-
-        void ApplyLitSurfaces(HumanoidReplay actor)
-        {
-            var fighterShader = Resources.Load<Shader>("DollFight/Shaders/FighterRim");
-            var targetShader = fighterShader != null && fighterShader.isSupported ? fighterShader : stageShader;
-            if (targetShader == null) return;
-            var clones = new System.Collections.Generic.Dictionary<Material, Material>();
-            foreach (var renderer in actor.ModelRoot.GetComponentsInChildren<Renderer>(true))
-            {
-                var shared = renderer.sharedMaterials;
-                if (shared == null || shared.Length == 0) continue;
-                bool replaced = false;
-                for (int i = 0; i < shared.Length; i++)
-                {
-                    var material = shared[i];
-                    if (material == null || material.shader == null) continue;
-                    if (clones.TryGetValue(material, out var existing))
-                    {
-                        shared[i] = existing;
-                        replaced = true;
-                        continue;
-                    }
-                    bool unlit = material.shader.name == "UniGLTF/UniUnlit";
-                    bool standard = material.shader.name == "Standard" || material.shader == stageShader;
-                    if (!unlit && !standard) continue;
-                    if (standard && material.HasProperty("_Mode") && material.GetFloat("_Mode") > .5f) continue;
-                    string name = material.name;
-                    if (unlit && !(name.Contains("SKIN") || name.Contains("cel skin") ||
-                        name.StartsWith("tripo_material") || name.StartsWith("AuthoredHair"))) continue;
-                    Texture texture = material.mainTexture;
-                    Vector2 texScale = material.mainTextureScale, texOffset = material.mainTextureOffset;
-                    Color tint = material.color;
-                    Texture normal = material.HasProperty("_BumpMap") ? material.GetTexture("_BumpMap") : null;
-                    float normalScale = material.HasProperty("_BumpScale") ? material.GetFloat("_BumpScale") : 1;
-                    Texture metallicMap = standard && material.HasProperty("_MetallicGlossMap") ? material.GetTexture("_MetallicGlossMap") : null;
-                    float glossMapScale = standard && material.HasProperty("_GlossMapScale") ? material.GetFloat("_GlossMapScale") : 1;
-                    Texture emissionMap = material.HasProperty("_EmissionMap") ? material.GetTexture("_EmissionMap") : null;
-                    Color emission = material.HasProperty("_EmissionColor") ? material.GetColor("_EmissionColor") : Color.black;
-                    bool emits = material.IsKeywordEnabled("_EMISSION");
-                    float gloss = standard && material.HasProperty("_Glossiness") ? material.GetFloat("_Glossiness") : name.Contains("Hair") ? .28f : .18f;
-                    float metal = standard && material.HasProperty("_Metallic") ? material.GetFloat("_Metallic") : 0;
-                    // Clone into a runtime-only material so prefab .mat assets on disk are never mutated.
-                    var clone = new Material(targetShader) { name = name + " (FighterRim)", hideFlags = HideFlags.HideAndDontSave };
-                    clone.mainTexture = texture;
-                    clone.mainTextureScale = texScale;
-                    clone.mainTextureOffset = texOffset;
-                    clone.color = tint;
-                    clone.SetFloat("_Glossiness", gloss);
-                    clone.SetFloat("_Metallic", metal);
-                    if (normal != null && clone.HasProperty("_BumpMap"))
-                    {
-                        clone.SetTexture("_BumpMap", normal);
-                        clone.SetFloat("_BumpScale", normalScale);
-                        clone.EnableKeyword("_NORMALMAP");
-                    }
-                    if (metallicMap != null && clone.HasProperty("_MetallicGlossMap"))
-                    {
-                        clone.SetTexture("_MetallicGlossMap", metallicMap);
-                        if (clone.HasProperty("_GlossMapScale")) clone.SetFloat("_GlossMapScale", glossMapScale);
-                        clone.EnableKeyword("_METALLICGLOSSMAP");
-                    }
-                    if (clone.HasProperty("_EmissionMap")) clone.SetTexture("_EmissionMap", emissionMap);
-                    if (clone.HasProperty("_EmissionColor")) clone.SetColor("_EmissionColor", emission);
-                    if (emits) clone.EnableKeyword("_EMISSION");
-                    runtimeMaterials.Add(clone);
-                    clones[material] = clone;
-                    shared[i] = clone;
-                    replaced = true;
-                }
-                if (replaced)
-                {
-                    renderer.sharedMaterials = shared;
-                    renderer.receiveShadows = true;
-                }
-            }
         }
 
         void Update()
@@ -666,15 +592,15 @@ namespace DollFight
 
         void UpdateCameras()
         {
-            Rect arena = ArenaPixels;
-            DuelPresentationLayout.Apply(MainCamera, arena, Screen.width, Screen.height);
+            Rect full = new Rect(0, 0, Mathf.Max(1, Screen.width), Mathf.Max(1, Screen.height));
+            DuelPresentationLayout.Apply(MainCamera, full, full.width, full.height);
             for (int i = 0; i < 2; i++)
             {
                 var head = Actors[i].Bones[4].position;
                 var ownHip = Actors[i].Bones[0].position;
                 var opponent = Actors[1 - i].Bones[0].position;
                 Vector3 forward = opponent - ownHip; forward.y = 0; forward.Normalize();
-                Rect rect = DuelPresentationLayout.PlayerView(arena, hud.DisplaySide(this, i));
+                Rect rect = DuelPresentationLayout.PlayerView(full, hud.DisplaySide(this, i));
                 var world = worldCameras[i]; var body = bodyCameras[i];
                 world.enabled = PlayerViewsVisible; body.enabled = PlayerViewsVisible && showSelf;
                 DuelPresentationLayout.Apply(world, rect, Screen.width, Screen.height);
@@ -698,7 +624,7 @@ namespace DollFight
             camera.fieldOfView = fov; camera.depth = depth;
             camera.nearClipPlane = 0.05f; camera.farClipPlane = 70;
             camera.clearFlags = CameraClearFlags.SolidColor;
-            camera.backgroundColor = new Color(0.035f, 0.05f, 0.075f);
+            camera.backgroundColor = RenderSettings.fogColor;
             camera.cullingMask = MainMask;
             camera.allowHDR = true;
             return camera;
@@ -713,6 +639,7 @@ namespace DollFight
             MainCamera.transform.LookAt(new Vector3(0, createDefaultEnvironment ? 1.12f : 1.2f, 0));
             MainCamera.gameObject.AddComponent<AudioListener>();
             ScreenEffects = MainCamera.gameObject.AddComponent<DuelScreenEffects>();
+            ScreenEffects.BindScene(this);
             ScreenEffects.ApplyStageGrade(SelectedStageId);
             SyncScreenEffects();
         }
@@ -734,8 +661,9 @@ namespace DollFight
                 GUI.matrix = Matrix4x4.identity;
                 GUI.color = GUI.backgroundColor = GUI.contentColor = Color.white;
                 GUI.enabled = enabled && !IntroLocked;
-                Feedback?.DrawOverlay(ArenaPixels);
-                hud.Draw(this, ArenaPixels);
+                Rect full = new Rect(0, 0, Screen.width, Screen.height);
+                Feedback?.DrawOverlay(full);
+                hud.Draw(this, full);
             }
             finally
             {
@@ -753,21 +681,22 @@ namespace DollFight
             foreach (var actor in Actors) actor.gameObject.SetActive(false);
             var contactShadows = new System.Collections.Generic.List<Renderer>();
             foreach (var renderer in artDirection.GetComponentsInChildren<Renderer>(true))
-                if ((renderer.name == "Soft sole ground contact" || renderer.name == "Primary weight ground contact") && renderer.enabled)
+                if ((renderer.name == "Soft sole ground contact" || renderer.name == "Primary weight ground contact" || renderer.name == "Calibration floor halo") && renderer.enabled)
                 { contactShadows.Add(renderer); renderer.enabled = false; }
             for (int i = 0; i < 8; i++) yield return null;
             yield return new WaitForEndOfFrame();
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));
-            var target = RenderTexture.GetTemporary(1440, 810, 24, RenderTextureFormat.ARGB32);
+            const int width = 1920, height = 1080;
+            var target = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
             var previousTarget = MainCamera.targetTexture;
             var previousRect = MainCamera.rect;
             var previousActive = RenderTexture.active;
-            var image = new Texture2D(1440, 810, TextureFormat.RGB24, false);
+            var image = new Texture2D(width, height, TextureFormat.RGB24, false);
             try
             {
                 MainCamera.rect = new Rect(0, 0, 1, 1); MainCamera.targetTexture = target;
                 MainCamera.Render(); RenderTexture.active = target;
-                image.ReadPixels(new Rect(0, 0, 1440, 810), 0, 0); image.Apply();
+                image.ReadPixels(new Rect(0, 0, width, height), 0, 0); image.Apply();
                 File.WriteAllBytes(path, image.EncodeToPNG());
             }
             finally

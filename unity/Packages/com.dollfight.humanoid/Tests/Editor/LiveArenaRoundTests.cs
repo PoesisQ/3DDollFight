@@ -134,6 +134,14 @@ namespace DollFight.Tests
             arena.SetStep(0, new Vector2(0, .60f), 1.25f, false, 1);
             arena.Place(1, false);
             Assert.That(arena.Gap, Is.EqualTo(LiveArena.MinimumGap).Within(.001f));
+
+            // From standard OpeningGap (1.45 m), active strike lunge + adaptive combat step closes into melee reach (< 0.85 m).
+            arena.Reset(LiveArena.OpeningGap);
+            Assert.That(arena.Gap, Is.EqualTo(1.45f).Within(.0001f));
+            float adaptiveBoost = Mathf.Clamp((arena.Gap - .78f) / 1.4f, 0f, .46f) + .03f;
+            arena.SetStep(0, new Vector2(0, adaptiveBoost), 1.4f, true, .24f);
+            arena.Place(.24f, false);
+            Assert.That(arena.Gap, Is.LessThan(.85f));
         }
 
         [Test]
