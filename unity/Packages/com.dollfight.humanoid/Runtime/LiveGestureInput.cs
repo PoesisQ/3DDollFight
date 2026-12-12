@@ -11,7 +11,16 @@ namespace DollFight
         public readonly bool[] visible = new bool[19];
         public float armLength = .56f, legLength = .86f, height = 1.70f;
         public float hipDrop;
+        // Measured pelvis displacement towards the opponent in the calibrated station, in metres.
+        public float stationForward = float.NaN;
         public readonly float[] standingAnkleY = { float.NaN, float.NaN };
+        public float legObservationInterval = float.NaN;
+        // Optional same-source timings. Zero denotes a reused exposure and positive
+        // infinity starts a fresh history. NaN preserves the caller's body cadence.
+        public readonly float[] legSampleInterval = { float.NaN, float.NaN };
+        // Ground contact and clearance from a measured ankle trajectory, in metres.
+        public readonly float[] legGroundClearance = { float.NaN, float.NaN };
+        public readonly bool[] legGrounded = new bool[2];
         // An optical wrist can bridge several faster body packets. Its observation
         // time stays fixed until the optical tracker actually sees a new position.
         public readonly bool[] wristFromHand = new bool[2];
@@ -84,6 +93,7 @@ namespace DollFight
             bool retracted, fastConsumed, parryFast, pushing, palmFast, chargeBlocked, glancing;
             bool opticalWrist, verifiedOpticalWrist, wasDepthEstimated;
             int recoveryHoldFrames;
+            bool punchCommitted;
             Vector3 pathOrigin, pathTangent, committedReach, committedDirection;
             float pathLength, lastMotionAt, committedAt, activeUntil, retractDistance, chargeBegan, chargeReleased;
             float wristAt, palmStartZ, extendedRestAt;
@@ -99,6 +109,7 @@ namespace DollFight
 
             void LoseTracking()
             {
+                punchCommitted = false;
                 tracked = armed = retracted = guard = parryGesture = parryFast = false;
                 fastConsumed = pushing = palmFast = chargeBlocked = false;
                 parriedAt = pushingAt = palmPulseAt = Never;
@@ -117,6 +128,7 @@ namespace DollFight
 
             public void Interrupt()
             {
+                punchCommitted = false;
                 chargeBlocked = winding;
                 ClearCharge();
                 palmPulseAt = pushingAt = Never;
@@ -154,6 +166,8 @@ namespace DollFight
 
             public void Commit(float now, LiveMove move, float armLength, bool palm = false)
             {
+                punchCommitted = !palm && (move == LiveMove.Jab || move == LiveMove.Hook ||
+                    move == LiveMove.Uppercut || move == LiveMove.Heavy);
                 armed = retracted = guard = false;
                 fastConsumed = true;
                 committedAt = now;
@@ -169,6 +183,24 @@ namespace DollFight
                     : .22f * armLength;
                 ClearCharge();
                 ResetPath(reach);
+            }
+
+            // Visual follow-through shares the gesture's sampled sweep and its release.
+            // No render frame, held optical observation or stationary hand can start a stroke.
+            public float PunchDrive(float now, float length, LiveHandShape shape)
+            {
+                if (!tracked || now - wristAt > .15f || guard || shape == LiveHandShape.Open ||
+                    shape == LiveHandShape.Transition) return 0f;
+                if (punchCommitted && !armed && now - committedAt < .30f)
+                {
+                    float recoil = Mathf.Max(0f, Vector3.Dot(committedReach - reach, committedDirection));
+                    float release = 1f - Mathf.InverseLerp(.14f, .30f, now - committedAt);
+                    return release * (1f - Mathf.InverseLerp(0f, .40f * length, recoil));
+                }
+                Vector3 travel = reach - pathOrigin;
+                if (!armed || now - lastMotionAt > .10f || velocity.z < 1.1f * length ||
+                    velocity.z < .65f * velocity.magnitude || travel.z < .65f * travel.magnitude) return 0f;
+                return Mathf.InverseLerp(.12f * length, .58f * length, travel.z);
             }
 
             public void EndStrike(float now) { activeUntil = Mathf.Min(activeUntil, now); }
@@ -364,40 +396,210 @@ namespace DollFight
 
         sealed class Leg
         {
-            bool tracked, kneeTracked, spent;
+            bool tracked, kneeTracked, spent, awaitingExtension, ankleMissing, measuredAirborne, winding;
             Vector3 ankle, knee;
-            public bool winding;
+            float lastLift, lastAt, fastReleaseAt = Never;
+            float lastStationForward, stationSpeed, highChamberAt, extendedShin, foldedShin, settledSince;
+            int foldSamples;
+            public bool Winding => winding && !ankleMissing;
 
-            public void Reset() { tracked = kneeTracked = spent = winding = false; }
-            public void Interrupt() { spent |= winding; winding = false; }
+            public void Reset()
+            {
+                tracked = kneeTracked = spent = winding = awaitingExtension = ankleMissing = measuredAirborne = false;
+                lastStationForward = stationSpeed = float.NaN;
+                settledSince = extendedShin = highChamberAt = fastReleaseAt = Never;
+                foldSamples = 0;
+            }
+            public void Interrupt()
+            {
+                spent |= winding;
+                winding = awaitingExtension = false;
+                settledSince = extendedShin = highChamberAt = fastReleaseAt = Never;
+                foldSamples = 0;
+            }
 
-            public void Sample(LiveSensorPose pose, int side, float dt, List<LiveGestureStrike> strikes)
+            // Measure a second extension from a completed one. Both joints must show the
+            // shin folding over multiple exposures and then opening again in front of the hip.
+            bool RepeatedThrust(float shinForward, float length, bool releasing)
+            {
+                if (extendedShin == Never) return false;
+                bool repeat = foldSamples >= 2 && releasing && shinForward >= .70f * extendedShin &&
+                    shinForward - foldedShin >= .23f * length;
+                if (repeat || shinForward >= extendedShin)
+                {
+                    extendedShin = foldedShin = shinForward;
+                    foldSamples = 0;
+                }
+                else if (extendedShin >= .26f * length && extendedShin - shinForward >= .20f * length)
+                {
+                    foldedShin = Mathf.Min(foldedShin, shinForward);
+                    foldSamples = Mathf.Min(2, foldSamples + 1);
+                }
+                else if (foldSamples == 1)
+                {
+                    foldSamples = 0;
+                    foldedShin = extendedShin;
+                }
+                return repeat;
+            }
+
+            public bool Sample(LiveSensorPose pose, int side, float dt, float now, List<LiveGestureStrike> strikes)
             {
                 int k = side == 0 ? 12 : 16, a = k + 1;
-                if (!pose.visible[a]) { Reset(); return; }
+                if (!pose.visible[a])
+                {
+                    // Keep the last measured chamber through a brief occlusion.
+                    // A missing joint never moves the leg's velocity baseline.
+                    ankleMissing = true;
+                    settledSince = Never;
+                    fastReleaseAt = Never;
+                    return false;
+                }
+                if (dt == 0) return false;
                 float length = pose.legLength > .1f ? pose.legLength : .86f;
                 float restY = float.IsFinite(pose.standingAnkleY[side]) ? pose.standingAnkleY[side] : -length;
-                float lift = pose.joints[a].y - pose.hipDrop - restY;
+                bool haveFloor = float.IsFinite(pose.legGroundClearance[side]);
+                float stanceLift = pose.joints[a].y - pose.hipDrop - restY;
+                float lift = haveFloor ? pose.legGroundClearance[side] : stanceLift;
+                bool grounded = haveFloor && pose.legGrounded[side];
+                bool landed = grounded || lift < (haveFloor ? .055f : .10f) * length;
                 bool continuous = tracked && dt > 0 && dt <= MaxSampleGap;
-                if (!continuous) spent = lift > .25f * length;
-                if (lift < .10f * length) spent = false;
-                winding = !spent && lift >= .10f * length;
-                if (continuous && !spent && lift > .25f * length)
+                Vector3 step = pose.joints[a] - ankle;
+                bool paired = kneeTracked && pose.visible[k];
+                Vector3 kneeStep = pose.joints[k] - knee;
+                Vector3 shin = pose.joints[a] - pose.joints[k];
+                Vector3 shinStep = shin - (ankle - knee);
+                float footSpeed = continuous ? step.z / dt : 0f;
+                float scale = length / .86f;
+                bool supported = pose.legGrounded[1 - side];
+                bool hipSeen = pose.visible[k - 1];
+                float thighY = pose.joints[k].y - pose.joints[k - 1].y;
+                bool thighRaised = hipSeen && thighY >= -.35f * length;
+                // A low floor estimate can leave a standing shoe several centimetres
+                // above contact. A measured, quiet, nearly vertical leg can finish a
+                // previously observed strike while the other leg takes its turn.
+                Vector3 hipToAnkle = pose.joints[a] - pose.joints[k - 1];
+                bool settled = spent && extendedShin != Never && continuous && !ankleMissing &&
+                    haveFloor && hipSeen && paired && lift < .13f * length && stanceLift < .13f * length &&
+                    hipToAnkle.y < -.82f * length && Mathf.Abs(hipToAnkle.z) < .20f * length &&
+                    thighY < -.40f * length && step.magnitude < .80f * scale * dt;
+                if (!settled) settledSince = Never;
+                else if (settledSince == Never) settledSince = now;
+                else landed |= now - settledSince >= .16f;
+                // When both feet appear airborne, the knee must also be raised
+                // relative to its hip. Moving towards the lens can lift both estimates.
+                bool kneeChamber = paired && kneeStep.y >= .075f * length && kneeStep.z >= .075f * length &&
+                    (supported || thighRaised);
+                // A foreground takeover can move the ankle half a metre in one frame.
+                // Even a large apparent lift needs independent thigh motion or support.
+                bool believableSpeed = !haveFloor || footSpeed <= 12f * scale;
+                bool high = lift > .25f * length && (!haveFloor || stanceLift > .25f * length || kneeChamber);
+                // Fast walking can put the foot high enough without lifting the
+                // thigh into a chamber. Keep speed briefly through the same swing:
+                // at low camera rates it can peak before the ankle clears the knee.
+                bool lowSwing = continuous && paired && thighRaised && haveFloor && !grounded &&
+                    supported && lift >= .135f * length && lastLift >= .10f * length &&
+                    lift >= lastLift - .035f * length && believableSpeed;
+                // In a low snap the shin can open at peak speed before there is much floor
+                // clearance. Keep that observation while the same supported foot advances.
+                bool opening = continuous && haveFloor && !grounded && supported && paired && thighRaised &&
+                    believableSpeed && shin.z > 0f && shinStep.z >= .05f * length &&
+                    step.z >= .62f * new Vector2(step.x, step.z).magnitude;
+                if ((!lowSwing && !opening) || step.z < 0f) fastReleaseAt = Never;
+                bool advancing = lowSwing && step.z >= .62f * new Vector2(step.x, step.z).magnitude;
+                if ((advancing || opening) && footSpeed >= 1.75f * scale) fastReleaseAt = now;
+                bool forwardRelease = advancing && now - fastReleaseAt <= .14f &&
+                    pose.joints[a].z - pose.joints[k - 1].z >= .30f * length &&
+                    shin.z >= .07f * length && shinStep.z >= Mathf.Max(.028f, .84f * dt) * length;
+                bool sameSwing = continuous;
+                float rootSpeed = continuous ? (pose.stationForward - lastStationForward) / dt : float.NaN;
+                // Measure the approach across several exposures. The pelvis slows at the top
+                // of a step over an obstacle, while the leading foot is still crossing it.
+                stationSpeed = float.IsFinite(stationSpeed) && float.IsFinite(rootSpeed)
+                    ? Mathf.Lerp(stationSpeed, rootSpeed, 1f - Mathf.Exp(-dt / .12f)) : rootSpeed;
+                bool movingThroughGap = ankleMissing && !supported && rootSpeed > length && stationSpeed > 2f * length;
+                if (ankleMissing)
                 {
-                    float footSpeed = (pose.joints[a].z - ankle.z) / dt;
-                    float kneeSpeed = kneeTracked && pose.visible[k] ? (pose.joints[k].z - knee.z) / dt : 0;
+                    // For one missed exposure, both the knee and ankle may already
+                    // have lifted and advanced by the time the camera sees them again.
+                    bool briefLift = dt <= .10f && step.y >= .15f * length && step.z >= .18f * length &&
+                        shin.z >= .085f * length;
+                    bool resumedChamber = haveFloor && high && kneeChamber &&
+                        (lastLift >= .10f * length || briefLift);
+                    bool briefGap = continuous && dt <= .25f && now - lastAt <= .29f;
+                    continuous = briefGap && !movingThroughGap && (forwardRelease || resumedChamber);
+                    // A measured airborne leg can keep its strike/release state even if the
+                    // motion inside the gap is unknown. Rebase velocity on this exposure;
+                    // only a subsequent measured movement can then release the foot.
+                    bool highChamber = kneeChamber && thighY >= 0f && haveFloor && high;
+                    sameSwing = continuous || (briefGap && haveFloor && !landed && paired &&
+                        (measuredAirborne || (highChamber && !movingThroughGap)));
+                    if (!continuous) fastReleaseAt = Never;
+                }
+                if (!sameSwing) { spent = (spent && !landed) || lift > .25f * length; awaitingExtension = false; }
+                if (landed) spent = awaitingExtension = false;
+                if (!sameSwing || landed)
+                {
+                    extendedShin = highChamberAt = Never;
+                    foldSamples = 0;
+                }
+                winding = !spent && !grounded && lift >= .10f * length;
+                bool extend = false;
+                bool repeat = spent && !awaitingExtension && continuous && paired && haveFloor &&
+                    RepeatedThrust(shin.z, length, !movingThroughGap && high && thighRaised && believableSpeed &&
+                        dt <= .14f && footSpeed > 1.4f * scale && shinStep.z > .04f * length &&
+                        pose.joints[a].z - pose.joints[k - 1].z > .35f * length);
+                if (repeat) strikes.Add(new LiveGestureStrike(LiveMove.Kick, side));
+                if (continuous && !grounded && (!spent || awaitingExtension) && (high || forwardRelease))
+                {
+                    float kneeSpeed = paired ? kneeStep.z / dt : 0;
                     bool leadKnee = kneeSpeed > 1.40f && pose.joints[k].z > pose.joints[a].z + .08f;
-                    if (footSpeed > 1.40f || leadKnee)
+                    // Project the change of the shin along the actual kick. On an oblique
+                    // extension the ankle can travel outward while the knee is still ahead in Z.
+                    Vector3 offset = pose.joints[a] - (pose.visible[k-1] ? pose.joints[k-1] : Vector3.zero);
+                    offset.y = 0f;
+                    bool unfolding = forwardRelease || (paired && footSpeed > 1.40f && offset.magnitude > .18f * length &&
+                        Vector3.Dot(shinStep, offset.normalized) > length * Mathf.Max(.018f, .65f * dt));
+                    bool highUnfolding = now - highChamberAt <= .16f && paired && thighRaised && unfolding &&
+                        shin.z >= .10f * length && shinStep.z > .04f * length;
+                    bool acceptHigh = high && believableSpeed && (!haveFloor || kneeChamber || highUnfolding ||
+                        (supported && paired && shin.z >= .07f * length));
+                    if (!spent && (forwardRelease || (acceptHigh && (footSpeed > 1.40f || leadKnee))))
                     {
-                        strikes.Add(new LiveGestureStrike(LiveMove.Kick, side, leadKnee));
+                        awaitingExtension = leadKnee && !unfolding;
+                        strikes.Add(new LiveGestureStrike(LiveMove.Kick, side, awaitingExtension));
+                        extendedShin = foldedShin = haveFloor && paired ? shin.z : Never;
+                        foldSamples = 0;
                         winding = false;
                         spent = true;
                     }
+                    else if (awaitingExtension && unfolding)
+                    {
+                        awaitingExtension = false;
+                        extend = true;
+                        extendedShin = foldedShin = haveFloor && paired ? shin.z : Never;
+                        foldSamples = 0;
+                    }
                 }
+                // A high knee and a forward shin often peak on different exposures.
+                // Store this after scoring: an unsupported foot still needs a later
+                // measured opening. With continuous tracking, a thigh already
+                // ahead of a slow pelvis can rise without travelling farther in Z.
+                bool risingInPlace = !ankleMissing && continuous && Mathf.Abs(stationSpeed) < length &&
+                    pose.joints[k].z - pose.joints[k - 1].z >= .25f * length && kneeStep.y >= .075f * length;
+                if (sameSwing && !landed && !movingThroughGap && haveFloor && high && paired && hipSeen &&
+                    thighY >= 0f && (kneeChamber || risingInPlace))
+                    highChamberAt = now;
                 tracked = true;
+                ankleMissing = false;
                 kneeTracked = pose.visible[k];
+                measuredAirborne = haveFloor && !landed;
                 ankle = pose.joints[a];
                 knee = pose.joints[k];
+                lastLift = lift;
+                lastStationForward = pose.stationForward;
+                lastAt = now;
+                return extend;
             }
         }
 
@@ -415,14 +617,25 @@ namespace DollFight
         public IReadOnlyList<LiveGestureStrike> Strikes => strikes;
         public bool Guard(int side) => arms[side].guard;
         public LiveArmPhase Phase(int side, float now) => arms[side].Phase(now);
+        // Left and right are opposite torso rotations. A symmetric two-handed
+        // extension supplies no one-sided drive.
+        public float PunchDrive(float now, float armLength)
+        {
+            if (PalmStartup || OrbRadius > 0 || SkillGesture != DuelSkill.None ||
+                TeleportGesture || ContinuousWave || armLength < .1f) return 0f;
+            return arms[0].PunchDrive(now, armLength, Shape(0, now)) -
+                arms[1].PunchDrive(now, armLength, Shape(1, now));
+        }
         public bool Parry(int side, float now, float window = .25f) => now >= arms[side].parriedAt && now - arms[side].parriedAt < window;
         public bool Chambering(int side) => arms[side].charged;
         public bool WindingUp => arms[0].winding || arms[1].winding;
         // Bits 0/1 are the left/right hand, bits 2/3 the left/right leg.
         public int WindupMask => (arms[0].winding ? 1 : 0) | (arms[1].winding ? 2 : 0) |
-            (PalmStartup ? 3 : 0) | (legs[0].winding ? 4 : 0) | (legs[1].winding ? 8 : 0);
+            (PalmStartup ? 3 : 0) | (legs[0].Winding ? 4 : 0) | (legs[1].Winding ? 8 : 0);
         public bool PalmStartup { get; private set; }
-        public bool KickStartup => legs[0].winding || legs[1].winding;
+        public bool KickStartup => legs[0].Winding || legs[1].Winding;
+        // Bits 0/1 update a previously released knee. They never start a second strike.
+        public int FootExtensionMask { get; private set; }
         public bool Crouching { get; private set; }
         public bool Dodging { get; private set; }
         public bool ForwardLean { get; private set; }
@@ -434,6 +647,7 @@ namespace DollFight
 
         public void Reset()
         {
+            FootExtensionMask = 0;
             for (int side = 0; side < 2; side++)
             {
                 hands[side].Reset();
@@ -454,6 +668,7 @@ namespace DollFight
 
         public void InterruptWindup()
         {
+            FootExtensionMask = 0;
             for (int side = 0; side < 2; side++) { arms[side].Interrupt(); legs[side].Interrupt(); }
             PalmStartup = false;
             waveHeldAt = Never;
@@ -496,6 +711,7 @@ namespace DollFight
 
         public void Sample(LiveSensorPose pose, float now, bool weakened = false)
         {
+            FootExtensionMask = 0;
             strikes.Clear();
             SkillGesture = DuelSkill.None;
             TeleportGesture = ContinuousWave = false;
@@ -517,8 +733,11 @@ namespace DollFight
             bool spaced = wristGap > .14f;
             for (int side = 0; side < 2; side++)
             {
+                float legDt = pose.legSampleInterval[side];
+                if (float.IsNaN(legDt)) legDt = pose.legObservationInterval;
+                if (dt > MaxSampleGap || float.IsNaN(legDt)) legDt = dt;
                 arms[side].Sample(pose, side, hands[side].At(now), spaced, dt, armLength, now, weakened, strikes);
-                legs[side].Sample(pose, side, dt, strikes);
+                if (legs[side].Sample(pose, side, legDt, now, strikes)) FootExtensionMask |= 1 << side;
             }
             bool pushPossible = bothOpen && arms[0].tracked && arms[1].tracked;
             if (dt > MaxSampleGap)

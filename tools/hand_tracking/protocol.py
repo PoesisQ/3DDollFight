@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import math
+import time
 from collections.abc import Iterable, Mapping
 
 import numpy as np
@@ -131,6 +132,10 @@ def encode(
     hands: Iterable[Mapping],
     orientation=None,
     pose_rays=None,
+    recovered_body=None,
+    *,
+    capture_host_ms=None,
+    processing_ms=None,
 ) -> bytes:
     message: dict = {
         "version": VERSION,
@@ -141,6 +146,8 @@ def encode(
     }
     if pose_rays is not None:
         message["poseRays"] = pose_rays
+    if recovered_body is not None:
+        message["recoveredBody"] = recovered_body
     if orientation is not None:
         conf = float(getattr(orientation, "confidence", 0.0))
         if not math.isfinite(conf):
@@ -153,4 +160,8 @@ def encode(
             pelvisYaw=_clean_angle(getattr(orientation, "pelvis_yaw", 0.0)),
             headYaw=_clean_angle(getattr(orientation, "head_yaw", 0.0)),
         )
+    if capture_host_ms is not None and processing_ms is not None:
+        message["captureHostMs"] = capture_host_ms
+        message["processingMs"] = round(processing_ms, 3)
+        message["sendHostMs"] = round(time.perf_counter() * 1000, 3)
     return json.dumps(message, separators=(",", ":")).encode("utf-8")

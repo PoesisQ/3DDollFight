@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 import cv2
 import numpy as np
+from leg_depth import registered_depth, surface_joint
 
 HEADER = struct.Struct("<4sHHQ48sI4f30f")
 GRID = (120, 160)
@@ -99,6 +100,13 @@ class DepthFrame:
         self.person = np.frombuffer(packet, np.uint8, COUNT, HEADER.size + 2 * COUNT)
         self._projected = None
 
+    def range_coverage(self) -> tuple[float, float]:
+        """Fraction of nonzero ranges in the whole depth grid and its central quarter."""
+        grid = self.mm.reshape(GRID)
+        h, w = grid.shape
+        center = grid[h // 4 : 3 * h // 4, w // 4 : 3 * w // 4]
+        return np.count_nonzero(grid) / grid.size, np.count_nonzero(center) / center.size
+
     def _project_surface(self):
         if self._projected is None:
             valid = (self.mm > 200) & (self.mm < 8000)
@@ -156,8 +164,68 @@ class DepthFrame:
         return float(np.median(close))
 
 
+def _native_leg_ranges(frame, body, orientation, swapped, pixel, offset):
+    measured = {}
+    grid = None
+    for side in (0, 1):
+        for kind, landmark in ((11 + 3 * side, 25), (12 + 3 * side, 27)):
+            index = landmark + (side ^ int(swapped))
+            target, parent_uv = pixel(index), pixel(index - 2)
+            tracked = body.joint(kind, min_status=2)
+            if target is None or parent_uv is None:
+                continue
+            parent = measured.get(kind - 1)
+            if parent is None:
+                parent = body.joint(kind - 1, min_status=2)
+            if parent is None or not np.isfinite(parent).all() or not 250 < parent[2] < 8000:
+                continue
+            parent = np.asarray(parent)
+            if np.linalg.norm(frame.calibration.project_world(parent) - (parent_uv - offset)) > 18:
+                continue
+            opposite = kind + (3 if side == 0 else -3)
+            a, b = (body.joint(j, min_status=2) for j in (opposite - 1, opposite))
+            if a is not None and b is not None:
+                length = np.linalg.norm(np.subtract(a, b))
+            elif len(getattr(orientation, "landmarks_world", ())) == 33:
+                world = orientation.landmarks_world
+                length = 1000 * np.linalg.norm(np.subtract(world[index], world[index - 2]))
+            else:
+                continue
+            if not 180 <= length <= 650:
+                continue
+            if grid is None:
+                grid, owned = registered_depth(frame, body.body_id)
+                if owned is None:
+                    return measured
+            point = surface_joint(
+                grid,
+                parent_uv - offset,
+                target - offset,
+                parent,
+                length,
+                frame.calibration,
+                owned,
+                require_owner=True,
+            )
+            if point is None:
+                continue
+            if tracked is not None:
+                if b is None or not np.isfinite([tracked, b]).all():
+                    continue
+                error = np.linalg.norm(point - tracked)
+                agrees = error <= min(85, 0.18 * length)
+                if not agrees and (
+                    error < max(130, 0.30 * length) or np.linalg.norm(point - b) < 0.25 * length
+                ):
+                    # A small surface-to-joint offset or the opposite leg is ambiguous.
+                    continue
+                # Send agreement on the floor too: a real replant ends a previous discrepancy.
+            measured[kind] = point
+    return measured
+
+
 def pose_rays(frame, body, orientation, swapped, colour_ms):
-    """RGB rays for weak limb joints in one identified, time-matched SDK skeleton."""
+    """Colour rays and registered limb surfaces for one identified, time-matched SDK skeleton."""
     if (
         frame is None
         or body is None
@@ -189,23 +257,29 @@ def pose_rays(frame, body, orientation, swapped, colour_ms):
     if max(map(np.linalg.norm, offsets)) > 40 or np.linalg.norm(offsets[0] - offsets[1]) > 22:
         return None
     offset = (offsets[0] + offsets[1]) * 0.5
+    skew = int(
+        np.ceil(max(abs(frame.stamp_ms - colour_ms), abs(frame.stamp_ms - 1000 * body.updated_at)))
+    )
+    measured = {}
+    if body.body_id and skew <= 45 and getattr(orientation, "person_count", 1) == 1:
+        measured = _native_leg_ranges(frame, body, orientation, swapped, pixel, offset)
     rays = []
     # Astra names the terminal leg joint 'Foot'; MediaPipe 27/28 are ankles.
     for left_kind, right_kind, left_landmark in ((3, 6, 13), (11, 14, 25), (12, 15, 27)):
         for side, kind in enumerate((left_kind, right_kind)):
             uv = pixel(left_landmark + (side ^ int(swapped)))
-            if uv is None or body.joint(kind, min_status=2) is not None:
+            if uv is None or (kind not in measured and body.joint(kind, min_status=2) is not None):
                 continue
             world = body.joint(kind)
-            if world is None or not np.isfinite(world).all() or not 200 < world[2] < 8000:
-                continue
             target = uv - offset
-            residual = np.linalg.norm(calibration.project_world(world) - target)
-            # Tolerate landmark convention differences and asynchronous RGB/depth.
-            if residual <= max(16.0, 90.0 * abs(calibration.rgb[0, 0]) / world[2]):
-                continue
-            if not frame.owns_pixel(body.body_id, target):
-                continue
+            if kind not in measured:
+                if world is None or not np.isfinite(world).all() or not 200 < world[2] < 8000:
+                    continue
+                residual = np.linalg.norm(calibration.project_world(world) - target)
+                if residual <= max(16.0, 90.0 * abs(calibration.rgb[0, 0]) / world[2]):
+                    continue
+                if not frame.owns_pixel(body.body_id, target):
+                    continue
             # Encode the colour ray at two SDK world Z planes. The consumer can
             # then use its own predicted depth without treating RGB as metric depth.
             near, far = (calibration.world_at(target, z) for z in (1500.0, 2500.0))
@@ -221,16 +295,21 @@ def pose_rays(frame, body, orientation, swapped, colour_ms):
                     dy=round(dy, 6),
                 )
             )
+            if kind in measured:
+                rays[-1]["depthMm"] = round(measured[kind][2], 1)
     source = body.frame
     if not rays or source.get("sequence", -1) < 0 or source.get("timestampMs", -1) < 0:
         return None
-    return dict(
+    result = dict(
         bodySession=body.session,
         bodyId=body.body_id,
         bodySequence=source["sequence"],
         bodyTimestampMs=source["timestampMs"],
         joints=rays,
     )
+    if measured:
+        result.update(rangeStampMs=frame.stamp_ms, rangeSkewMs=skew)
+    return result
 
 
 @dataclass
@@ -255,13 +334,25 @@ class WristDepthFeed:
         self.calibration_key = self.calibration = None
         self.person_key = None
         self.offsets = {}
+        self.last_depth_ms = self.blank_since_ms = None
 
     def close(self):
         self.socket.close()
 
+    def blank_depth(self, colour_ms):
+        """True only after a full second of recent, matched all-zero depth frames."""
+        return (
+            self.blank_since_ms is not None
+            and abs(colour_ms - self.last_depth_ms) <= MAX_SKEW_MS
+            and self.last_depth_ms - self.blank_since_ms >= 1000
+        )
+
     def nearest(self, colour_ms, session, body_id):
         key = (session, body_id)
         if key != self.person_key:
+            if self.person_key is None or session != self.person_key[0]:
+                self.last_depth_ms = self.blank_since_ms = None
+                self.packets.clear()
             self.offsets.clear()
             self.person_key = key
         while True:
@@ -276,7 +367,9 @@ class WristDepthFeed:
                 continue
             if session and source.rstrip(b"\0") == session.encode("ascii", errors="replace"):
                 self.packets.append((stamp, session, mirrored, params, packet))
-        if not session or not body_id:
+        # The SDK can send a valid metric depth surface without fitting a person.
+        # Its mask-dependent wrist path still requires a tracked body ID.
+        if not session:
             return None
         matched = [
             p for p in self.packets if p[1] == session and abs(p[0] - colour_ms) <= MAX_SKEW_MS
@@ -292,7 +385,20 @@ class WristDepthFeed:
                 self.calibration = Calibration(mirrored, params)
             except ValueError:
                 self.calibration = None
-        return DepthFrame(packet, self.calibration) if self.calibration is not None else None
+        if self.calibration is None:
+            return None
+        frame = DepthFrame(packet, self.calibration)
+        if self.last_depth_ms is None or stamp > self.last_depth_ms:
+            if frame.mm.any():
+                self.blank_since_ms = None
+            elif (
+                self.blank_since_ms is None
+                or self.last_depth_ms is None
+                or stamp - self.last_depth_ms > 300
+            ):
+                self.blank_since_ms = stamp
+            self.last_depth_ms = stamp
+        return frame
 
     def measure(self, frame, hand, side, body, wrist_status, stamp):
         if (

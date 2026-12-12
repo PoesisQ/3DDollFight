@@ -175,12 +175,15 @@ namespace AstraUnity
     [Serializable]
     public sealed class HandFrame
     {
+        // Optional monotonic host times for measuring the local UVC pipeline.
+        public double captureHostMs, sendHostMs, processingMs;
         public int version;
         public string session;
         public long sequence;
         public long timestampMs;
         public HandEntry[] hands;
         public PoseRayFrame poseRays;
+        public SkeletonFrame recoveredBody;
         public bool hasBodyOrientation;
         public bool backFacing;
         public float bodyConfidence;

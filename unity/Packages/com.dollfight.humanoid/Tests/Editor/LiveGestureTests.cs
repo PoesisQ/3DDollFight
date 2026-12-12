@@ -39,6 +39,88 @@ namespace DollFight.Tests
             Assert.That(input.Strikes[0].side, Is.EqualTo(side));
         }
 
+        [TestCase(false, 0f)] // Open-palm forward reach
+        [TestCase(true, 1f)]  // Symmetric two-fist extension
+        public void PalmOrBilateralGestureDoesNotTurnTorso(bool both, float grip)
+        {
+            input.ObserveHand(0, grip, 0);
+            input.ObserveHand(1, grip, 0);
+            input.Sample(pose, 0);
+            for (int i = 1; i <= 7; i++)
+            {
+                Reach(0, .12f + .06f * i);
+                if (both) Reach(1, .12f + .06f * i);
+                input.Sample(pose, i / 30f);
+                Assert.That(input.PunchDrive(i / 30f, pose.armLength), Is.Zero.Within(.001f));
+            }
+        }
+
+        sealed class WaitingInput : ILiveDuelInput
+        {
+            public bool Tracked { get; set; }
+            public int BindingVersion => 1;
+            public float SampleTime { get; private set; }
+            public Vector2 StationStep => Vector2.zero;
+            public LiveSensorPose SensorPose { get; } = new LiveSensorPose();
+            public LiveGestureInput Gestures { get; } = new LiveGestureInput();
+            public float forward;
+            public int reads;
+            public bool ReadSample(float now, bool weakened)
+            {
+                reads++;
+                SampleTime = now;
+                SensorPose.visible[5] = SensorPose.visible[7] = true;
+                SensorPose.joints[5] = new Vector3(-.18f, .5f, 0);
+                SensorPose.joints[7] = SensorPose.joints[5] + Vector3.forward * forward;
+                Gestures.ObserveHand(0, 1f, now);
+                Gestures.Sample(SensorPose, now, weakened);
+                return true;
+            }
+            public void ResetSamples() => Gestures.Reset();
+            public void RecenterStation() { }
+            public void AfterArenaMove(Vector3 delta) { }
+            public void UpdateCombatView() { }
+        }
+
+        [Test]
+        public void WaitingPlayerTurnsWithPunchButCannotCarryThatStrikeIntoFight()
+        {
+            var obj = new GameObject("waiting input test");
+            obj.SetActive(false);
+            try
+            {
+                const System.Reflection.BindingFlags fields = System.Reflection.BindingFlags.NonPublic |
+                    System.Reflection.BindingFlags.Instance;
+                var controller = obj.AddComponent<LiveDuelController>();
+                var type = typeof(LiveDuelController);
+                type.GetField("combat", fields).SetValue(controller, new LiveCombat(null, null));
+                var sources = (ILiveDuelInput[])type.GetField("inputs", fields).GetValue(controller);
+                var first = new WaitingInput { Tracked = true, forward = .12f };
+                var other = new WaitingInput { Tracked = false };
+                sources[0] = first;
+                sources[1] = other;
+                var sample = type.GetMethod("ReadInputs", fields);
+                type.GetMethod("Suspend", fields).Invoke(controller, null);
+                sample.Invoke(controller, new object[] { 0f, false });
+                first.forward = .45f;
+                sample.Invoke(controller, new object[] { .10f, false });
+                Assert.That(first.Gestures.PunchDrive(.10f, .56f), Is.GreaterThan(.9f));
+                Assert.That(other.reads, Is.Zero);
+                Assert.That(controller.Rounds.Elapsed, Is.Zero);
+                other.Tracked = true;
+                sample.Invoke(controller, new object[] { .12f, true });
+                Assert.That(first.Gestures.Strikes, Is.Empty);
+                Assert.That(first.Gestures.PunchDrive(.12f, .56f), Is.Zero);
+                first.forward = .12f;
+                sample.Invoke(controller, new object[] { .20f, true });
+                first.forward = .45f;
+                sample.Invoke(controller, new object[] { .30f, true });
+                Assert.That(first.Gestures.Strikes.Count, Is.EqualTo(1));
+                Assert.That(first.Gestures.Strikes[0].move, Is.EqualTo(LiveMove.Jab));
+            }
+            finally { Object.DestroyImmediate(obj); }
+        }
+
         [Test]
         public void EachHandHasItsOwnHysteresisAndObservationExpiry()
         {
@@ -432,6 +514,349 @@ namespace DollFight.Tests
             pose.joints[17] += Vector3.forward * .18f;
             input.Sample(pose, .25f);
             Assert.That(input.Strikes, Is.Empty);
+            Assert.That(input.FootExtensionMask, Is.EqualTo(knee ? 2 : 0));
+            input.Sample(pose, .30f);
+            Assert.That(input.FootExtensionMask, Is.Zero);
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        public void ObliqueFootReleaseCanOvertakeAKneeStillLeadingInDepth(int side)
+        {
+            int k = 12 + side * 4, a = k + 1;
+            float outward = side == 0 ? -1f : 1f;
+            input.Sample(pose, 0f);
+            pose.joints[a] += new Vector3(.16f * outward, .16f, -.24f);
+            input.Sample(pose, .083f);
+            pose.joints[k] += new Vector3(.10f * outward, .15f, .28f);
+            pose.joints[a] += new Vector3(.21f * outward, .35f, .45f);
+            input.Sample(pose, .166f);
+            Strike(LiveMove.Kick, side);
+            Assert.That(input.Strikes[0].knee, Is.False);
+            Assert.That(input.FootExtensionMask, Is.Zero);
+        }
+
+        [Test]
+        public void TwoLateColourPacketsDoNotTurnAnOrdinaryAdvanceIntoAKick()
+        {
+            input.Sample(pose, 0f);
+            pose.joints[17].y += .16f;
+            input.Sample(pose, .10f);
+            pose.legObservationInterval = 1f / 12f;
+            pose.joints[17] += new Vector3(0, .12f, .075f);
+            input.Sample(pose, .13f);
+            Assert.That(input.Strikes, Is.Empty);
+            pose.joints[17].z += .31f;
+            input.Sample(pose, .21f);
+            Strike(LiveMove.Kick, 1);
+        }
+
+        void RightLegSample(float at, float clearance, float kneeForward, float footForward,
+            bool grounded = false, bool supported = true, float interval = float.NaN, float kneeY = -.24f)
+        {
+            pose.visible[15] = true;
+            pose.joints[15] = new Vector3(.12f, 0, 0);
+            pose.joints[16] = new Vector3(.12f, kneeY, kneeForward);
+            pose.joints[17] = new Vector3(.12f, -.86f + clearance, footForward);
+            pose.legGroundClearance[1] = clearance;
+            pose.legGrounded[1] = grounded;
+            pose.legGrounded[0] = supported;
+            pose.legSampleInterval[1] = interval;
+            input.Sample(pose, at);
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void LowForwardThrustReleasesTheFootAfterARealChamber(bool temporarilyHidden)
+        {
+            RightLegSample(0f, .01f, .025f, .0f, grounded: true);
+            RightLegSample(.06f, .13f, .25f, .11f);
+            Assert.That(input.Strikes, Is.Empty);
+            if (temporarilyHidden)
+            {
+                pose.visible[17] = false;
+                input.Sample(pose, .09f);
+                pose.visible[17] = true;
+            }
+            RightLegSample(.14f, .14f, .26f, .36f, interval: .08f);
+            Strike(LiveMove.Kick, 1);
+            Assert.That(input.Strikes[0].knee, Is.False);
+            RightLegSample(.20f, .15f, .29f, .44f);
+            Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [TestCase(.03f, .21f, .35f, false, true)] // Heel comes down while stepping.
+        [TestCase(.14f, .40f, .35f, false, true)] // Knee and ankle travel together, shin still trails.
+        [TestCase(.14f, .26f, .35f, true, true)]  // Sliding planted foot.
+        [TestCase(.14f, .26f, .35f, false, false)] // No measured support.
+        [TestCase(.14f, .26f, -.15f, false, true)] // Retraction away from the opponent.
+        public void LowMotionNeedsSupportAndAFreshForwardUnfolding(float clearance, float knee, float ankle,
+            bool grounded, bool supported)
+        {
+            RightLegSample(0f, .01f, .025f, .0f, grounded: true);
+            RightLegSample(.06f, .13f, .25f, .11f);
+            RightLegSample(.14f, clearance, knee, ankle, grounded, supported);
+            Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [Test]
+        public void ReplayedOrNewlyAcquiredExtendedFootDoesNotCreateVelocity()
+        {
+            RightLegSample(0f, .01f, .025f, .0f, grounded: true);
+            RightLegSample(.06f, .13f, .25f, .11f);
+            RightLegSample(.10f, .14f, .26f, .36f, interval: 0f);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.14f, .14f, .26f, .36f, interval: float.PositiveInfinity);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.18f, .14f, .26f, .365f);
+            Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [Test]
+        public void ForwardStepFromTheCapturedWarmupRemainsARegularStep()
+        {
+            RightLegSample(0f, .030f, .15f, -.04f, grounded: true);
+            RightLegSample(.12f, .072f, .245f, .184f, kneeY: -.401f);
+            RightLegSample(.181f, .095f, .281f, .342f, kneeY: -.381f);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.24f, .138f, .308f, .461f, kneeY: -.360f);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.318f, .167f, .319f, .538f, kneeY: -.359f);
+            Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [Test]
+        public void ForwardSpeedAndShinReleaseMayFallOnAdjacentCameraExposures()
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true);
+            RightLegSample(.10f, .16f, .31f, .21f);
+            RightLegSample(.167f, .175f, .343f, .365f);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.267f, .19f, .315f, .52f);
+            Strike(LiveMove.Kick, 1);
+            Assert.That(input.Strikes[0].knee, Is.False);
+        }
+
+        [TestCase(.266f, .375f, -.295f, .206f, .48f, .38f, -.291f, .265f, .048f)]
+        [TestCase(-.343f, -.148f, -.456f, .067f, .186f, -.136f, -.467f, .237f, .028f)]
+        [TestCase(.058f, .193f, -.455f, .187f, .193f, .263f, -.381f, .227f, .050f)]
+        public void UnsupportedHighFootExcursionNeedsIndependentKneeMotion(float previousFoot, float previousKnee,
+            float previousKneeY, float previousLift, float nextFoot, float nextKnee, float nextKneeY, float nextLift, float dt)
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true);
+            RightLegSample(.1f, previousLift, previousKnee, previousFoot, supported: false, kneeY: previousKneeY);
+            RightLegSample(.1f + dt, nextLift, nextKnee, nextFoot, supported: false, kneeY: nextKneeY);
+            Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [Test]
+        public void HighKickCanBeConfirmedByTheMovingKneeAfterAnkleOcclusion()
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true);
+            RightLegSample(.10f, .105f, .126f, .345f, supported: false, kneeY: -.445f);
+            pose.visible[17] = false;
+            pose.legSampleInterval[1] = 0f;
+            input.Sample(pose, .20f);
+            pose.visible[17] = true;
+            RightLegSample(.279f, .374f, .452f, .365f, supported: false, interval: .179f, kneeY: .042f);
+            Strike(LiveMove.Kick, 1);
+            Assert.That(input.Strikes[0].knee, Is.True);
+        }
+
+        void HideRightAnkle(float at)
+        {
+            pose.visible[17] = false;
+            pose.legSampleInterval[1] = 0f;
+            input.Sample(pose, at);
+            pose.visible[17] = true;
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void AnotherAirborneThrustNeedsAMeasuredFoldAndRelease(bool sustainedFold)
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true);
+            RightLegSample(.08f, .13f, .25f, .11f);
+            RightLegSample(.16f, .25f, .26f, .52f);
+            Strike(LiveMove.Kick, 1);
+            RightLegSample(.20f, .36f, .27f, .59f);
+            RightLegSample(.24f, .36f, .27f, .34f);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.28f, .36f, .27f, sustainedFold ? .31f : .58f);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.32f, .36f, .27f, .55f);
+            if (sustainedFold) Strike(LiveMove.Kick, 1);
+            else Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.36f, .36f, .27f, .62f);
+            Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [Test]
+        public void ADiscontinuousDepthJumpAfterAMeasuredFoldCannotScoreTwice()
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true);
+            RightLegSample(.08f, .13f, .25f, .11f);
+            RightLegSample(.16f, .25f, .26f, .52f);
+            Strike(LiveMove.Kick, 1);
+            RightLegSample(.20f, .36f, .27f, .59f);
+            RightLegSample(.24f, .36f, .27f, .34f);
+            RightLegSample(.28f, .36f, .27f, .31f);
+            HideRightAnkle(.313f);
+            RightLegSample(.347f, .36f, .27f, .62f, interval: .067f, supported: false);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.38f, .36f, .27f, .61f, supported: false);
+            Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [Test]
+        public void QuietStandingLegRearmsIfTheMeasuredFloorIsSlightlyLow()
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true);
+            RightLegSample(.08f, .13f, .25f, .11f);
+            RightLegSample(.16f, .25f, .26f, .52f);
+            Strike(LiveMove.Kick, 1);
+            foreach (float t in new[] { .24f, .30f, .38f, .48f })
+                RightLegSample(t, .08f, .03f, .01f, kneeY: -.40f);
+            RightLegSample(.55f, .13f, .25f, .11f);
+            RightLegSample(.63f, .18f, .26f, .36f);
+            Strike(LiveMove.Kick, 1);
+        }
+
+        [TestCase(.12f, true)]
+        [TestCase(-.16f, false)]
+        public void FreshShinOpeningCanConfirmAnUnseenTakeoffWhenTheKneeIsAboveTheHip(float kneeY,
+            bool confirms)
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true, supported: false, kneeY: -.40f);
+            HideRightAnkle(.10f);
+            RightLegSample(.20f, .61f, .35f, .26f, interval: .20f, supported: false, kneeY: kneeY);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.233f, .67f, .34f, .52f, supported: false, kneeY: kneeY - .02f);
+            if (confirms) Strike(LiveMove.Kick, 1);
+            else Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [TestCase(0f, true, false, true)]
+        [TestCase(2.2f, true, false, false)]
+        [TestCase(0f, false, false, false)]
+        [TestCase(0f, true, true, false)]
+        public void ContinuousHighKneeNeedsASeparateFreshUnfoldingForAnUnsupportedKick(
+            float rootSpeed, bool openShin, bool delay, bool kick)
+        {
+            void Sample(float t, float lift, float kneeZ, float footZ, float kneeY)
+            {
+                pose.stationForward = rootSpeed * t;
+                RightLegSample(t, lift, kneeZ, footZ, grounded: t == 0f, supported: false, kneeY: kneeY);
+            }
+            Sample(0f, .01f, .03f, 0f, -.40f);
+            Sample(.10f, .14f, .27f, .20f, -.12f);
+            Sample(.167f, .27f, .29f, .28f, .035f);
+            Assert.That(input.Strikes, Is.Empty);
+            if (delay) Sample(.34f, .27f, .29f, .28f, .035f);
+            Sample(delay ? .38f : .21f, .34f, .29f, openShin ? .50f : .29f, .03f);
+            if (kick) Strike(LiveMove.Kick, 1);
+            else Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [TestCase(.17f, false)]
+        [TestCase(0f, true)]
+        public void UnsupportedStrideCannotBorrowReleaseVelocityAcrossAMissingFoot(float rootTravel,
+            bool kick)
+        {
+            pose.stationForward = 0f;
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true, supported: false, kneeY: -.43f);
+            pose.stationForward = rootTravel;
+            RightLegSample(.10f, .12f, .07f, .04f, supported: false, kneeY: -.40f);
+            HideRightAnkle(.133f);
+            pose.stationForward += rootTravel;
+            RightLegSample(.167f, .43f, .32f, .53f, interval: .067f, supported: false, kneeY: -.05f);
+            if (kick) Strike(LiveMove.Kick, 1);
+            else Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.20f, .45f, .33f, .54f, supported: false, kneeY: -.04f);
+            Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [Test]
+        public void FootOpeningBeforeClearanceCanReleaseALowKickOnTheFollowingExposure()
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true);
+            RightLegSample(.10f, .07f, .18f, .14f);
+            RightLegSample(.133f, .10f, .20f, .33f);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.166f, .15f, .21f, .383f);
+            Strike(LiveMove.Kick, 1);
+        }
+
+        [TestCase(2f / 30f)]
+        [TestCase(2f / 15f)]
+        public void AirborneLegCanReleaseOnFreshMotionAfterAnUncertainRecovery(float gap)
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true);
+            RightLegSample(.10f, .32f, .25f, .025f);
+            Assert.That(input.Strikes, Is.Empty);
+            HideRightAnkle(.10f + gap / 2);
+            Assert.That(input.KickStartup, Is.False);
+            float recovery = .10f + gap;
+            RightLegSample(recovery, .40f, .28f, .18f, interval: gap);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(recovery + .01f, .42f, .30f, .45f, interval: 0f);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(recovery + .04f, .42f, .30f, .45f, interval: .04f);
+            Strike(LiveMove.Kick, 1);
+            Assert.That(input.Strikes[0].knee, Is.False);
+        }
+
+        [Test]
+        public void UncertainRecoveryOfAReleasedKneePreservesOnlyItsFootExtension()
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true, kneeY: -.43f);
+            RightLegSample(.10f, .32f, .30f, .07f, kneeY: -.20f);
+            Strike(LiveMove.Kick, 1);
+            Assert.That(input.Strikes[0].knee, Is.True);
+            HideRightAnkle(.133f);
+            RightLegSample(.167f, .36f, .31f, .09f, interval: .067f);
+            Assert.That(input.FootExtensionMask, Is.Zero);
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.20f, .36f, .32f, .37f);
+            Assert.That(input.FootExtensionMask, Is.EqualTo(2));
+            Assert.That(input.Strikes, Is.Empty);
+            RightLegSample(.24f, .36f, .33f, .52f);
+            Assert.That(input.FootExtensionMask, Is.Zero);
+            Assert.That(input.Strikes, Is.Empty);
+        }
+
+        [TestCase(.067f, false, true)]  // Combat interrupted the hidden windup.
+        [TestCase(.34f, false, false)]  // Too much of the swing is unobserved.
+        [TestCase(.067f, true, false)]  // The foot came back on another source.
+        public void InterruptedOrDiscontinuousLegMustLandBeforeStartingAnotherKick(float gap,
+            bool newSource, bool interrupt)
+        {
+            RightLegSample(0f, .01f, .02f, 0f, grounded: true);
+            RightLegSample(.10f, .32f, .25f, .025f);
+            HideRightAnkle(.133f);
+            if (interrupt) input.InterruptWindup();
+            float recovery = .10f + gap;
+            RightLegSample(recovery, .40f, .28f, .18f, interval: newSource ? float.PositiveInfinity : gap);
+            RightLegSample(recovery + .04f, .42f, .30f, .45f);
+            Assert.That(input.Strikes, Is.Empty);
+            Assert.That(input.FootExtensionMask, Is.Zero);
+            RightLegSample(recovery + .14f, 0f, .02f, 0f, grounded: true);
+            RightLegSample(recovery + .20f, .13f, .25f, .11f);
+            RightLegSample(recovery + .28f, .14f, .26f, .36f);
+            Strike(LiveMove.Kick, 1);
+        }
+
+        [Test]
+        public void BriefGroundToKickOcclusionCanResumeWhenBothMeasuredJointsAdvance()
+        {
+            RightLegSample(0f, 0f, .147f, .152f, supported: false, kneeY: -.446f);
+            pose.visible[17] = false;
+            pose.legSampleInterval[1] = 0f;
+            input.Sample(pose, .033f);
+            pose.visible[17] = true;
+            RightLegSample(.072f, .235f, .423f, .527f, supported: false, interval: .072f, kneeY: -.239f);
+            Strike(LiveMove.Kick, 1);
+            Assert.That(input.Strikes[0].knee, Is.False);
         }
 
         [Test]

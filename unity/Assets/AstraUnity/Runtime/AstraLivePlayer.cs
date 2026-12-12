@@ -210,6 +210,8 @@ namespace AstraUnity
         private float bodySeenSince = -1f;
         /// <summary>True when the current bind came from a stance, not a T-pose.</summary>
         private bool stanceBound;
+        bool boundWithoutDepth;
+        float tPoseSince = -1f;
         private float calibratedAt = -100f;
         // Safety bound on upward hip lift to guard against corrupted/non-finite
         // measurements while still recovering from any real crouch, tilted
@@ -305,6 +307,7 @@ namespace AstraUnity
         private const float HandGrace = 2.5f;
         private float nextGameLookupAt;
         private float nextStatusWriteAt;
+        string statusPath;
         private string calibrationMessage;
         private float calibrationMessageUntil;
         /// <summary>
@@ -895,6 +898,7 @@ namespace AstraUnity
         /// </summary>
         static void StopOrphanedPipeline(string python)
         {
+            if (Array.IndexOf(Environment.GetCommandLineArgs(), "-dollfightExternalSensors") >= 0) return;
             try
             {
                 foreach (var process in Process.GetProcessesByName("python"))
@@ -1069,21 +1073,26 @@ namespace AstraUnity
             }
             RefreshVisualOrientation(Time.unscaledTime);
             var frame = receiver.LatestFrame;
-            bool frameHasBody = frame != null && frame.bodies.Length > 0;
+            bool frameHasBody = frame != null && frame.bodies.Length > 0 && receiver.AgeSeconds <= AstraPoseEstimator.Horizon;
+            bool samePerson = frameHasBody && lastBodyFrame?.session == frame.session &&
+                lastBodyFrame.bodies[0].id == frame.bodies[0].id;
             if (frameHasBody && frame != lastBodyFrame)
             {
+                if (!samePerson || Time.unscaledTime - lastBodyFrameAt > .25f)
+                {
+                    tPoseSince = -1f;
+                    if (!samePerson) bodySeenSince = -1f;
+                }
                 lastBodyFrame = frame;
                 lastBodyFrameAt = Time.unscaledTime - (float)receiver.AgeSeconds;
             }
-            // While uncalibrated, a gap in the body stream is bridged with the
-            // last frame that had one. Skipping it here instead restarts the
-            // stance stopwatch on every gap, and a body that arrives one frame
-            // in six never gets six seconds of it.
+            // A brief gap need not restart the stance timer, but a cached frame
+            // is not another observation of someone holding a calibration pose.
             if (!frameHasBody && !Calibrated && lastBodyFrame != null && lastBodyFrame.session == frame?.session &&
-                Time.unscaledTime - lastBodyFrameAt < BodyGrace)
+                Time.unscaledTime - lastBodyFrameAt < .45f)
             {
-                frame = lastBodyFrame;
-                frameHasBody = true;
+                status = "等待新的身体观测";
+                return;
             }
             if (!receiver.IsReceiving || frame == null || !frameHasBody)
             {
@@ -1101,7 +1110,7 @@ namespace AstraUnity
                 Calibrated = false; hasLastSensorHipWorld = false; nextCalibrationAt = -1f; bodySeenSince = -1f;
                 status = "Waiting for tracked person"; return;
             }
-            lastBodySeenAt = Time.unscaledTime;
+            lastBodySeenAt = lastBodyFrameAt;
             var body = frame.bodies[0];
             if (Calibrated && calibratedSession != frame.session)
             { Calibrated = false; hasLastSensorHipWorld = false; nextCalibrationAt = -1f; }
@@ -1129,14 +1138,17 @@ namespace AstraUnity
             }
             if (Calibrated && body.id == CalibratedBodyId) RecordSensorHip(body);
             if (bodySeenSince < 0f) bodySeenSince = Time.unscaledTime;
-            float interval = Calibrated ? CalibrationInterval : CalibrationPollInterval;
+            bool canUpgrade = stanceBound || (boundWithoutDepth && (!body.rgbRecovered || body.rootDepthMeasured));
+            float interval = Calibrated && !canUpgrade ? CalibrationInterval : CalibrationPollInterval;
+            bool tPoseVisible = (!hasVisualOrientation || (!visualBackFacing && Mathf.Abs(visualChestYaw) <= 45f))
+                && (!Calibrated || canUpgrade) && IsCalibrationPose(body);
+            if (!tPoseVisible) tPoseSince = -1f;
+            else if (tPoseSince < 0f) tPoseSince = lastBodyFrameAt;
             if (nextCalibrationAt < 0) nextCalibrationAt = Time.unscaledTime + interval;
             if (Time.unscaledTime >= nextCalibrationAt)
             {
                 nextCalibrationAt = Time.unscaledTime + interval;
-                bool canCalibrateTPose = !hasVisualOrientation ||
-                    (!visualBackFacing && Mathf.Abs(visualChestYaw) <= 45f);
-                bool tpose = canCalibrateTPose && IsCalibrationPose(body);
+                bool tpose = tPoseVisible && lastBodyFrameAt - tPoseSince >= .16f;
                 bool stance = !Calibrated && Time.unscaledTime - bodySeenSince >= StanceBindDelay;
                 // Only re-run the check when it can change the answer: while
                 // uncalibrated, or when the person is actually standing in the
@@ -1144,7 +1156,7 @@ namespace AstraUnity
                 // seconds only replaced a working "已校准" line with a failure
                 // message that had already been solved, which made the panel
                 // read as broken while the avatar was moving.
-                if (!Calibrated || (tpose && (!game.LiveMode || game.CurrentFrame?.roundState == "waiting" ||
+                if (!Calibrated || (canUpgrade && tpose && (!game.LiveMode || game.CurrentFrame?.roundState == "waiting" ||
                     game.CurrentFrame?.roundState == "ready")))
                 {
                     string reason = CalibrationIssue(body, tpose || !stance);
@@ -1170,7 +1182,8 @@ namespace AstraUnity
                     }
                 }
             }
-            status = Calibrated ? calibratedStatus : "Waiting for automatic T-pose calibration";
+            string source = body.rgbRecovered ? (body.rootDepthMeasured ? " · RGB+深度" : " · RGB相对姿态") : "";
+            status = (Calibrated ? calibratedStatus : "Waiting for automatic T-pose calibration") + source;
         }
 
         bool IsCalibrationPose(SkeletonBody body)
@@ -1315,8 +1328,11 @@ namespace AstraUnity
             lastBody = body;
             CalibrateCombatPose(body);
             BindLiveSkeleton(body, useRestPose);
+            BindGait();
             calibrateNote = null;
-            stanceBound = !useRestPose; calibratedAt = Time.unscaledTime;
+            stanceBound = !useRestPose;
+            boundWithoutDepth = rawBody.rgbRecovered && !rawBody.rootDepthMeasured;
+            calibratedAt = Time.unscaledTime;
             calibratedStatus = "实时控制 " + PlayerTag + (useRestPose ? "" : "（站姿绑定）");
             status = calibratedStatus;
             return true;
@@ -1597,6 +1613,7 @@ namespace AstraUnity
             var sample = Calibrated && frame?.session == calibratedSession ? receiver.SampleBody(true) : null;
             if (sample != null && sample.id == CalibratedBodyId)
             {
+                if (game.LiveMode) ObserveGait(frame, Time.unscaledTime - (float)receiver.AgeSeconds);
                 if (frame.bodies.Length > 0 && frame.bodies[0].id == sample.id)
                 {
                     lastRawBody = frame.bodies[0];
@@ -1606,7 +1623,14 @@ namespace AstraUnity
                 lastBody = OrientedBody(sample);
                 ApplyBodyPose(lastBody, Time.unscaledDeltaTime);
             }
-            else PlantClipFeet();
+            else
+            {
+                if (Calibrated)
+                    for (int side = 0; side < 2; side++) RelaxHiddenArm(side, Time.unscaledTime, Time.unscaledDeltaTime);
+                if (game.LiveMode && Calibrated && gaitReady && gaitFeet[0].posed)
+                    PrepareGaitPose(Time.unscaledTime, Time.unscaledDeltaTime);
+                PlantClipFeet();
+            }
             ApplyHands();
             actor.ApplyHeldForearmRoll();
         }
@@ -1732,8 +1756,9 @@ namespace AstraUnity
                 if (game.LiveMode)
                 {
                     // Only vertical tracking belongs to the pose. The shared arena solves X/Z for both slots.
+                    float y = body.rgbRecovered && !body.rootDepthMeasured ? baseHip.y + relativeHipY * legScale : target.y;
                     liveHip = bones[0].position;
-                    liveHip.y = target.y;
+                    liveHip.y = y;
                 }
                 else liveHip = target;
                 bones[0].position = liveHip;
@@ -1742,6 +1767,7 @@ namespace AstraUnity
                 ? FaceDirection(modelDepth, opponentDirection) : liveFacing;
             float restingHz = Mathf.Max(.01f, smoothing) / (2f * Mathf.PI);
             PoseLiveSkeleton(body, facing, restingHz, Time.unscaledTime, deltaTime);
+            if (game.LiveMode && gaitReady) PrepareGaitPose(Time.unscaledTime, deltaTime);
             PlantFeet(bones);
             UpdateStandingHipZeroPoint(body, deltaTime);
             if (!game.LiveMode) UpdatePlayerView(body);
@@ -1807,7 +1833,7 @@ namespace AstraUnity
             {
                 for (int side = 0; side < 2; side++)
                 {
-                    FollowAnkle(bones, side);
+                    PoseGaitShoe(bones, side);
                     PairToe(bones, side);
                 }
             }
@@ -1885,7 +1911,12 @@ namespace AstraUnity
             // below the floor; lowering only pays out a small model/person
             // leg-length mismatch and never chases a foot that has left the ground.
             if (gap > 0.001f) soleLift = Mathf.Min(gap, maxSoleLift);
-            else if (soles != null && gap < -0.005f) soleLift = Mathf.Max(gap, -maxSoleDrop);
+            else if (soles != null && gap < -0.005f)
+            {
+                bool hasSupport = game != null && game.LiveMode && gaitReady &&
+                    (gaitFeet[0].posed && gaitFeet[0].pinned || gaitFeet[1].posed && gaitFeet[1].pinned);
+                soleLift = hasSupport ? gap : Mathf.Max(gap, -maxSoleDrop);
+            }
             else soleLift = 0f;
             if (soleLift != 0f) bones[0].position += Vector3.up * soleLift;
         }
@@ -2249,7 +2280,10 @@ namespace AstraUnity
                     // sessions=2 means a second sender is on the port; withBody
                     // staying at 0 while the preview draws joints means the
                     // frames that arrive carry an empty body list.
-                    "body.sessions=" + receiver.SessionsSeen + " withBody=" + receiver.FramesWithBody + "\n" +
+                    "body.sessions=" + receiver.SessionsSeen + " withBody=" + receiver.FramesWithBody +
+                    " recoveredObservations=" + receiver.RecoveredObservations + "\n" +
+                    $"timing.ms bodyMainWait={receiver.LastMainWaitMs:F1} rgbCompute={handReceiver?.RgbComputeMs:F1} " +
+                    $"localDelivery={handReceiver?.LocalDeliveryMs:F1} captureToUpdate={handReceiver?.CaptureToUpdateMs:F1}\n" +
                     "hand.listening=" + (handReceiver != null && handReceiver.IsListening) +
                     " receiving=" + (handReceiver != null && handReceiver.IsReceiving) +
                     " frames=" + (handReceiver != null ? handReceiver.AcceptedFrames : 0) + "\n" +
@@ -2288,8 +2322,13 @@ namespace AstraUnity
                     " legNote=" + (legNote ?? "-") + "\n" +
                     "calibNote=" + (calibrateNote ?? "-") + "\n" +
                     "status=" + status + "\n";
-                var name = Slot == 0 ? "AstraLiveStatus.txt" : "AstraLiveStatus-P" + (Slot + 1) + ".txt";
-                File.WriteAllText(Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Library", name)), text);
+                if (statusPath == null)
+                {
+                    var directory = Directory.CreateDirectory(Path.GetFullPath(Path.Combine(Application.dataPath, "..", "Library")));
+                    var name = Slot == 0 ? "AstraLiveStatus.txt" : "AstraLiveStatus-P" + (Slot + 1) + ".txt";
+                    statusPath = Path.Combine(directory.FullName, name);
+                }
+                File.WriteAllText(statusPath, text);
             }
             catch (Exception) { }
         }

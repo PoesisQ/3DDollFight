@@ -10,6 +10,8 @@ loads.
 
 from __future__ import annotations
 
+import json
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -18,6 +20,43 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "unity/Assets/Resources/DollFight/Characters.json"
+
+
+@pytest.mark.parametrize(
+    ("extension", "bindings", "first_thumb"),
+    [
+        (
+            "VRM",
+            [{"bone": "leftThumbProximal", "node": 0}, {"bone": "rightIndexDistal", "node": 1}],
+            "Proximal",
+        ),
+        (
+            "VRMC_vrm",
+            {"leftThumbMetacarpal": {"node": 0}, "rightIndexDistal": {"node": 1}},
+            "Metacarpal",
+        ),
+    ],
+)
+def test_vrm_hand_slots_require_an_existing_node(
+    tmp_path, monkeypatch, extension, bindings, first_thumb
+):
+    monkeypatch.syspath_prepend(str(ROOT))
+    from tools.audit_hand_rigs import vrm_bones
+
+    document = {
+        "nodes": [{"name": "J_Bip_L_Thumb1"}],
+        "extensions": {extension: {"humanoid": {"humanBones": bindings}}},
+    }
+    payload = json.dumps(document).encode("utf-8")
+    payload += b" " * (-len(payload) % 4)
+    path = tmp_path / "hand.vrm"
+    path.write_bytes(
+        struct.pack("<4sIII4s", b"glTF", 2, 20 + len(payload), len(payload), b"JSON") + payload
+    )
+    bones, thumb = vrm_bones(path)
+    assert thumb[0] == first_thumb
+    assert "leftthumb" + first_thumb.lower() in bones
+    assert "rightindexdistal" not in bones
 
 
 @pytest.mark.skipif(not CATALOG.exists(), reason="Unity character catalog not present")

@@ -5,8 +5,13 @@ using UnityEngine;
 
 namespace AstraUnity.Editor
 {
+    [TestFixture("DollFight/Characters/TripoB9E9")]
+    [TestFixture("TeamCharacter")]
     public sealed class AstraRetargetTests
     {
+        readonly string prefabPath;
+        public AstraRetargetTests(string prefabPath) { this.prefabPath = prefabPath; }
+
         const BindingFlags Private = BindingFlags.NonPublic | BindingFlags.Instance;
         GameObject root, station;
         AstraLivePlayer live;
@@ -16,8 +21,8 @@ namespace AstraUnity.Editor
         [SetUp]
         public void SetUp()
         {
-            root = new GameObject("Tripo retarget regression");
-            var model = Object.Instantiate(Resources.Load<GameObject>("DollFight/Characters/TripoB9E9"), root.transform);
+            root = new GameObject("Retarget regression " + prefabPath);
+            var model = Object.Instantiate(Resources.Load<GameObject>(prefabPath), root.transform);
             actor = root.AddComponent<HumanoidReplay>();
             actor.externallyDriven = true;
             actor.existingHumanoid = model.GetComponent<Animator>();
@@ -51,6 +56,50 @@ namespace AstraUnity.Editor
 
         void Pose(Quaternion facing, float now = 1f, float restingHz = float.PositiveInfinity, float deltaTime = 1f / 60f) =>
             typeof(AstraLivePlayer).GetMethod("PoseLiveSkeleton", Private).Invoke(live, new object[] { body, facing, restingHz, now, deltaTime });
+
+        [Test]
+        public void CollapsedOrReversedShouldersDoNotTurnTheChestBackwards()
+        {
+            Pose(Quaternion.identity);
+            var torso = actor.UpperChest ?? actor.Bones[2];
+            Quaternion straight = torso.rotation;
+            var left = body.Joint(JointType.LeftShoulder);
+            var right = body.Joint(JointType.RightShoulder);
+            Vector3 l = left.position, r = right.position;
+            Vector3 centre = .5f * (l + r);
+            left.position = centre + 15 * Vector3.right;
+            right.position = centre - 15 * Vector3.right;
+            Pose(Quaternion.identity, 1.05f);
+            Assert.That(Quaternion.Angle(torso.rotation, straight), Is.LessThan(3f));
+            left.position = r; right.position = l;
+            Pose(Quaternion.identity, 1.10f);
+            Assert.That(Quaternion.Angle(torso.rotation, straight), Is.LessThan(3f));
+        }
+
+        [Test]
+        public void ALongUnobservedReachReturnsToThePlayersObservedGuard()
+        {
+            var shoulder = body.Joint(JointType.LeftShoulder);
+            var elbow = body.Joint(JointType.LeftElbow);
+            var wrist = body.Joint(JointType.LeftWrist);
+            elbow.position = shoulder.position + new Vector3(-65, -220, -100);
+            wrist.position = shoulder.position + new Vector3(20, -80, -220);
+            for (int i = 0; i < 40; i++) Pose(Quaternion.identity, i / 60f);
+            var bones = actor.Bones;
+            Vector3 Reach() => bones[7].position - bones[5].position;
+            Vector3 guard = Reach();
+            elbow.position = shoulder.position + new Vector3(-60, 0, -290);
+            wrist.position = shoulder.position + new Vector3(-120, 0, -570);
+            for (int i = 40; i < 70; i++) Pose(Quaternion.identity, i / 60f);
+            Vector3 extended = Reach();
+            Assert.That(Vector3.Distance(guard, extended), Is.GreaterThan(.12f));
+            elbow.status = wrist.status = 0;
+            for (int i = 70; i < 82; i++) Pose(Quaternion.identity, i / 60f);
+            Assert.That(Vector3.Distance(Reach(), extended), Is.LessThan(.035f));
+            for (int i = 82; i < 220; i++) Pose(Quaternion.identity, i / 60f);
+            Assert.That(Vector3.Distance(Reach(), guard), Is.LessThan(.05f));
+            Assert.That(elbow.status + wrist.status, Is.Zero);
+        }
 
         void BindStanding()
         {
@@ -162,6 +211,60 @@ namespace AstraUnity.Editor
             typeof(AstraLivePlayer).GetField("lastBodyAt", Private).SetValue(live, 2f);
             Pose(Quaternion.identity, 2f);
             Assert.That(Vector3.Angle(bones[7].position - bones[5].position, Vector3.down), Is.LessThan(.3f));
+        }
+
+        [TestCase(true, 1, 1, 0f, false, true)]
+        [TestCase(false, 1, 1, 0f, false, true)]
+        [TestCase(true, 0, 1, 0f, false, false)]
+        [TestCase(true, 1, 2, 0f, false, false)]
+        [TestCase(false, 1, 1, .3f, false, false)]
+        [TestCase(true, 1, 1, 0f, true, true)]
+        [TestCase(false, 1, 1, 0f, true, true)]
+        public void RecoveredArmUsesVisibleWristFromSameFreshExposure(bool left, int wristStatus,
+            int exposureId, float age, bool completeArm, bool followsWrist)
+        {
+            int u = left ? 5 : 8;
+            JointType start = left ? JointType.LeftShoulder : JointType.RightShoulder;
+            JointType middle = left ? JointType.LeftElbow : JointType.RightElbow;
+            JointType end = left ? JointType.LeftWrist : JointType.RightWrist;
+            var shoulder = body.Joint(start);
+            var elbow = body.Joint(middle);
+            var wrist = body.Joint(end);
+            elbow.position = shoulder.position + Vector3.down * 300f;
+            wrist.position = shoulder.position + Vector3.down * 600f;
+            var facing = Quaternion.Euler(0f, 85f, 0f);
+            Pose(facing);
+            body.rgbRecovered = true;
+            elbow.status = wrist.status = 1;
+            // The display estimator still holds a dangling elbow. The RGB camera
+            // sees the shoulder and wrist in a fresh, translated body frame.
+            Vector3 origin = shoulder.position + Vector3.forward * 450f;
+            Vector3 offset = new Vector3(left ? 280f : -280f, 90f, -400f);
+            Vector3 elbowOffset = new Vector3(left ? -80f : 80f, -75f, -235f);
+            if (completeArm)
+            {
+                elbow.position = shoulder.position + elbowOffset;
+                wrist.position = shoulder.position + offset;
+            }
+            var exposure = new SkeletonBody { id = exposureId, status = 2, rgbRecovered = true,
+                joints = new[] {
+                    new SkeletonJoint { type = (int)start, status = 1, position = origin },
+                    new SkeletonJoint { type = (int)middle, status = completeArm ? 1 : 0, position = origin + elbowOffset },
+                    new SkeletonJoint { type = (int)end, status = wristStatus, position = origin + offset }
+                } };
+            live.receiver.LatestFrame.bodies = new[] { exposure };
+            long ticks = System.Diagnostics.Stopwatch.GetTimestamp();
+            typeof(AstraSkeletonReceiver).GetField("lastAcceptedTicks", Private).SetValue(live.receiver, ticks);
+            typeof(AstraSkeletonReceiver).GetField("lastPoseTicks", Private).SetValue(live.receiver,
+                ticks - (long)(age * System.Diagnostics.Stopwatch.Frequency));
+            typeof(AstraLivePlayer).GetField("lastBodyAt", Private).SetValue(live, 2f);
+            Pose(facing, 2f);
+            var bones = actor.Bones;
+            float fullLength = Vector3.Distance(bones[u].position, bones[u + 1].position) +
+                Vector3.Distance(bones[u + 1].position, bones[u + 2].position);
+            Vector3 expected = followsWrist ? facing * new Vector3(offset.x, offset.y, -offset.z) / 600f : Vector3.down;
+            var actual = bones[u + 2].position - bones[u].position;
+            Assert.That(Vector3.Distance(actual, expected * fullLength), Is.LessThan(.004f));
         }
 
         static void Rotation(Quaternion expected, Quaternion actual) =>
@@ -380,6 +483,82 @@ namespace AstraUnity.Editor
             Rotation(Quaternion.Euler(0f, 50f, 0f) * bind, actor.Bones[2].rotation);
         }
 
+        [TestCase(true, 0)]
+        [TestCase(false, 1)]
+        public void ChestFollowsTheMeasuredHalfWhenTheFarShoulderIsLost(bool loseLeft, int status)
+        {
+            var chest = actor.UpperChest ?? actor.Bones[2];
+            Quaternion bind = chest.rotation;
+            var hidden = body.Joint(loseLeft ? JointType.LeftShoulder : JointType.RightShoulder);
+            Vector3 held = hidden.position;
+            TurnPair(JointType.LeftShoulder, JointType.RightShoulder, 42f);
+            hidden.position = held;
+            hidden.status = status;
+            Pose(Quaternion.identity);
+            Rotation(Quaternion.AngleAxis(42f, Vector3.up) * bind, chest.rotation);
+        }
+
+        [TestCase(true, 0f)]
+        [TestCase(false, 180f)]
+        public void UnilateralPunchCarriesChestAndPelvisThenReturns(bool left, float stationYaw)
+        {
+            int side = left ? 0 : 1;
+            float sign = left ? 1f : -1f;
+            Quaternion facing = Quaternion.Euler(0f, stationYaw, 0f);
+            Transform chest = actor.UpperChest != null ? actor.UpperChest : actor.Bones[2];
+            Quaternion chestRest = chest.rotation, hipRest = actor.Bones[0].rotation;
+            float Yaw(Quaternion delta) => Vector3.SignedAngle(Vector3.forward,
+                Vector3.ProjectOnPlane(Quaternion.Inverse(facing) * delta * Vector3.forward, Vector3.up), Vector3.up);
+            var input = live.SensorPose;
+            input.armLength = .6f;
+            int slot = left ? 5 : 8;
+            input.joints[7] = input.joints[5] + new Vector3(0, -.08f, .12f);
+            input.joints[10] = input.joints[8] + new Vector3(0, -.08f, .12f);
+            live.Gestures.ObserveHand(side, .9f, 1f);
+            float chestPeak = 0f, hipPeak = 0f;
+            for (int i = 0; i < 36; i++)
+            {
+                float now = 1f + i / 30f;
+                float progress = Mathf.Clamp01(Mathf.Min((i - 2) / 5f, (14 - i) / 4f));
+                float reach = Mathf.Lerp(.12f, .54f, progress);
+                input.joints[slot + 2] = input.joints[slot] + new Vector3(0f, -.08f, reach);
+                var s = body.Joint(left ? JointType.LeftShoulder : JointType.RightShoulder).position;
+                Vector3 span = new Vector3(0, -80f, -1000f * reach);
+                body.Joint(left ? JointType.LeftWrist : JointType.RightWrist).position = s + span;
+                body.Joint(left ? JointType.LeftElbow : JointType.RightElbow).position = s + .5f * span +
+                    (left ? Vector3.left : Vector3.right) * Mathf.Sqrt(300f * 300f - .25f * span.sqrMagnitude);
+                live.Gestures.Sample(input, now);
+                Pose(facing, now, deltaTime: 1f / 30f);
+                chestPeak = Mathf.Max(chestPeak, sign * Yaw(chest.rotation * Quaternion.Inverse(chestRest)));
+                hipPeak = Mathf.Max(hipPeak, sign * Yaw(actor.Bones[0].rotation * Quaternion.Inverse(hipRest)));
+            }
+            Assert.That(chestPeak, Is.InRange(10f, 20.2f));
+            Assert.That(hipPeak, Is.InRange(2f, 7.4f));
+            Assert.That(Mathf.Abs(Yaw(chest.rotation * Quaternion.Inverse(chestRest))), Is.LessThan(.5f));
+            Assert.That(Mathf.Abs(Yaw(actor.Bones[0].rotation * Quaternion.Inverse(hipRest))), Is.LessThan(.5f));
+        }
+
+        [Test]
+        public void ExistingMeasuredPunchRotationIsNotAppliedTwice()
+        {
+            Transform chest = actor.UpperChest != null ? actor.UpperChest : actor.Bones[2];
+            Quaternion chestRest = chest.rotation, hipsRest = actor.Bones[0].rotation;
+            var p = live.SensorPose;
+            p.joints[7] = p.joints[5] + Vector3.forward * .10f;
+            p.joints[10] = p.joints[8] + Vector3.forward * .10f;
+            live.Gestures.ObserveHand(0, 1f, 1f);
+            live.Gestures.Sample(p, 1f);
+            Pose(Quaternion.identity, 1f);
+            TurnPair(JointType.LeftHip, JointType.RightHip, 12f);
+            TurnPair(JointType.LeftShoulder, JointType.RightShoulder, 36f);
+            p.joints[7] = p.joints[5] + Vector3.forward * .52f;
+            live.Gestures.Sample(p, 1.10f);
+            Assert.That(live.Gestures.PunchDrive(1.10f, p.armLength), Is.GreaterThan(.9f));
+            Pose(Quaternion.identity, 1.10f);
+            Rotation(Quaternion.AngleAxis(36f, Vector3.up) * chestRest, chest.rotation);
+            Rotation(Quaternion.AngleAxis(12f, Vector3.up) * hipsRest, actor.Bones[0].rotation);
+        }
+
         [Test]
         public void StraightArmCrossesTheOppositeBindDirectionWithoutRollingOver()
         {
@@ -519,6 +698,35 @@ namespace AstraUnity.Editor
                 previous = actor.Bones[u].rotation;
             }
             Assert.That(Vector3.Angle(actor.Bones[u+2].position - actor.Bones[u+1].position, wanted), Is.LessThan(.25f));
+        }
+
+        [TestCase(30)]
+        [TestCase(60)]
+        public void ReturningWristRejoinsElbowFlexWithoutAnInstantFold(int fps)
+        {
+            var joints = actor.Bones;
+            var shoulder = body.Joint(JointType.LeftShoulder);
+            var elbow = body.Joint(JointType.LeftElbow);
+            var wrist = body.Joint(JointType.LeftWrist);
+            shoulder.orientation = null;
+            elbow.position = shoulder.position + Vector3.down * 300f;
+            wrist.position = elbow.position + Vector3.down * 290f;
+            float dt = 1f / fps;
+            Pose(Quaternion.identity, 1f, deltaTime: dt);
+            wrist.status = 0;
+            Pose(Quaternion.identity, 1f + dt, deltaTime: dt);
+            wrist.status = 2;
+            Vector3 folded = Quaternion.AngleAxis(130f, Vector3.right) * Vector3.down;
+            wrist.position = elbow.position + 290f * new Vector3(folded.x, folded.y, -folded.z);
+            float before = 0f;
+            for (int i = 0; i < fps / 2; i++)
+            {
+                Pose(Quaternion.identity, 1f + (2 + i) * dt, deltaTime: dt);
+                float angle = Vector3.Angle(joints[6].position - joints[5].position, joints[7].position - joints[6].position);
+                Assert.That(Mathf.Abs(angle - before), Is.LessThanOrEqualTo(720f * dt + .25f));
+                before = angle;
+            }
+            Assert.That(before, Is.EqualTo(130f).Within(.3f));
         }
 
         [Test]
@@ -708,6 +916,9 @@ namespace AstraUnity.Editor
             body.Joint(JointType.LeftElbow).position = leftSh + Vector3.up * 290f;
             body.Joint(JointType.LeftWrist).position = leftSh + Vector3.up * 580f;
             Pose(Quaternion.identity, 2f);
+            // The first RGB heading starts a 350 ms calibration transition.
+            Pose(Quaternion.identity, 2.18f);
+            Pose(Quaternion.identity, 2.36f);
 
             Quaternion expectedTurn = Quaternion.AngleAxis(30f, Vector3.up);
             Assert.That(Quaternion.Angle(expectedTurn * bindPelvis, actor.Bones[0].rotation), Is.LessThan(2f));
@@ -717,7 +928,7 @@ namespace AstraUnity.Editor
             // A noisy low-confidence spine collapse during a fast spin is clamped to <= 45 deg tilt.
             body.Joint(JointType.MidSpine).status = 1;
             body.Joint(JointType.MidSpine).position = body.Joint(JointType.BaseSpine).position + new Vector3(260f, 20f, 0f);
-            Pose(Quaternion.identity, 2.05f);
+            Pose(Quaternion.identity, 2.40f);
             Assert.That(Vector3.Angle(Vector3.up, actor.Bones[0].rotation * Quaternion.Inverse(bindPelvis) * Vector3.up), Is.LessThanOrEqualTo(46f));
         }
 
@@ -770,6 +981,130 @@ namespace AstraUnity.Editor
             actor.Bones[0].position = buried;
             Assert.That(live.Calibrate(body), Is.True);
             Assert.That(actor.SoleContact.LowestSole(), Is.EqualTo(0f).Within(0.002f));
+        }
+
+        [Test]
+        public void SupportAnklesStayOnTheirWorldPatchesWhenArenaMovesTheHips()
+        {
+            typeof(AstraLivePlayer).GetMethod("ObserveGait", Private).Invoke(live,
+                new object[] { live.receiver.LatestFrame, Time.unscaledTime });
+            typeof(AstraLivePlayer).GetMethod("PrepareGaitPose", Private).Invoke(live,
+                new object[] { Time.unscaledTime, 1f / 30f });
+            var bones = actor.Bones;
+            var left = bones[13].position;
+            var right = bones[17].position;
+            Vector3 advance = Vector3.right * .09f;
+            bones[0].position += advance;
+            live.AfterArenaMove(advance);
+            Assert.That(Vector3.Distance(left, bones[13].position), Is.LessThan(.005f));
+            Assert.That(Vector3.Distance(right, bones[17].position), Is.LessThan(.005f));
+        }
+
+        [Test]
+        public void SerializedRgbLandmarkWithNoNativePixelStillDrivesRelativeGait()
+        {
+            var joint = JsonUtility.FromJson<SkeletonJoint>(
+                "{\"type\":15,\"status\":1,\"position\":{\"x\":-90,\"y\":-362,\"z\":2216}}");
+            TestContext.WriteLine("Absent depth pixel decoded as " + (joint.depth == null ? "null" : "an inline object"));
+            var observed = typeof(AstraLivePlayer).GetMethod("IsObservedLegJoint", BindingFlags.Static | BindingFlags.NonPublic);
+            Assert.That(observed.Invoke(null, new object[]{joint, true, null}), Is.EqualTo(true));
+            Assert.That(observed.Invoke(null, new object[]{joint, false, null}), Is.EqualTo(false));
+            joint.status = 2;
+            Assert.That(observed.Invoke(null, new object[]{joint, false, null}), Is.EqualTo(true),
+                "Legacy sender with no pixel metadata");
+            joint.screen = new DepthPixel {ok=true, x=800, y=550};
+            Assert.That(observed.Invoke(null, new object[]{joint, false, new SkeletonImageSize {width=1280,height=720}}),
+                Is.EqualTo(true), "Use the sender's declared image size");
+            Assert.That(observed.Invoke(null, new object[]{joint, false, new SkeletonImageSize {width=640,height=480}}),
+                Is.EqualTo(false), "Explicitly out-of-frame screen coordinate");
+        }
+
+        [Test]
+        public void CroppedAnklesCannotCreateArenaTravelEvenWhenSdkLabelsThemTracked()
+        {
+            foreach (var ankle in new[] {JointType.LeftFoot, JointType.RightFoot})
+                body.Joint(ankle).depth = new DepthPixel { ok = true, x = 320, y = 510 };
+            var observe = typeof(AstraLivePlayer).GetMethod("ObserveGait", Private);
+            for (int i = 0; i < 20; i++)
+            {
+                foreach (var joint in body.joints) joint.position.z += 10;
+                var frame = new SkeletonFrame { sequence=i, session="retarget", bodies=new[] {body} };
+                observe.Invoke(live, new object[] { frame, 1f+i/30f });
+            }
+            Assert.That(live.StationStep, Is.EqualTo(Vector2.zero));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void RaisedLegLandsThroughLongOcclusionAndTheOtherShoeKeepsSupporting(bool rgbOnly)
+        {
+            var observe = typeof(AstraLivePlayer).GetMethod("ObserveGait", Private);
+            var solve = typeof(AstraLivePlayer).GetMethod("PrepareGaitPose", Private);
+            var bones = actor.Bones;
+            Vector3 restKnee = body.Joint(JointType.LeftKnee).position;
+            Vector3 restAnkle = body.Joint(JointType.LeftFoot).position;
+            float raised = 0f, grounded = 0f, support = 0f;
+            for (int i = 0; i <= 75; i++)
+            {
+                float phase = Mathf.Clamp01(i / 15f);
+                float now = 1f + i / 30f;
+                body.Joint(JointType.LeftKnee).position = restKnee + new Vector3(0, 140, -210) * phase;
+                body.Joint(JointType.LeftFoot).position = restAnkle + new Vector3(0, 250, -250) * phase;
+                // Each RGB exposure has an independent observation; during the
+                // visual-only phase its entire guessed root wanders in range.
+                var exposure = new SkeletonBody { id=body.id, status=2, rgbRecovered=rgbOnly,
+                    rootDepthMeasured=false, joints=new SkeletonJoint[19] };
+                for (int j = 0; j < 19; j++)
+                {
+                    var source = body.joints[j];
+                    bool hidden = i > 28 && (j == (int)JointType.LeftKnee || j == (int)JointType.LeftFoot);
+                    exposure.joints[j] = new SkeletonJoint { type=j, status=hidden ? 0 : rgbOnly ? 1 : 2,
+                        depth=rgbOnly ? new DepthPixel() : null,
+                        position=source.position + (rgbOnly ? Vector3.forward * i * 6f : Vector3.zero) };
+                }
+                var frame = new SkeletonFrame { sequence=i, session="retarget", bodies=new[] {exposure} };
+                observe.Invoke(live, new object[] { frame, now });
+                solve.Invoke(live, new object[] { now, 1f/30f });
+                if (i == 0) { grounded = bones[13].position.y; support = bones[17].position.y; }
+                if (i == 28) raised = bones[13].position.y;
+                Assert.That(Mathf.Abs(bones[17].position.y - support), Is.LessThan(.035f));
+            }
+            Assert.That(raised - grounded, Is.GreaterThan(.09f));
+            Assert.That(Mathf.Abs(bones[13].position.y - grounded), Is.LessThan(.035f));
+            Assert.That(live.StationStep, Is.EqualTo(Vector2.zero));
+        }
+
+        [Test]
+        public void MeasuredTakeoffReleasesBothAvatarFeetOnTheFirstAirborneExposure()
+        {
+            var observe = typeof(AstraLivePlayer).GetMethod("ObserveGait", Private);
+            var prepare = typeof(AstraLivePlayer).GetMethod("PrepareGaitPose", Private);
+            const float dt = 1f / 12f;
+            void Sample(int index)
+            {
+                var frame = new SkeletonFrame { sequence=index, session="retarget", bodies=new[] { body } };
+                float now = 1f + index * dt;
+                observe.Invoke(live, new object[] { frame, now });
+                prepare.Invoke(live, new object[] { now, dt });
+            }
+            Sample(0);
+            Sample(1);
+            float left = actor.Bones[13].position.y, right = actor.Bones[17].position.y;
+            foreach (var joint in body.joints) joint.position.y += 160f;
+            for (int side = 0; side < 2; side++)
+            {
+                var hip = body.joints[10 + 3 * side].position;
+                var knee = body.joints[11 + 3 * side];
+                var ankle = body.joints[12 + 3 * side];
+                // Opposing leg directions exercise the case where neither ankle
+                // can be corroborated by a planted shoe on the other side.
+                var rotation = Quaternion.AngleAxis(side == 0 ? 68f : -58f, Vector3.right);
+                knee.position = hip + rotation * (knee.position - hip);
+                ankle.position = hip + rotation * (ankle.position - hip);
+            }
+            Sample(2);
+            Assert.That(actor.Bones[13].position.y - left, Is.GreaterThan(.12f));
+            Assert.That(actor.Bones[17].position.y - right, Is.GreaterThan(.12f));
         }
 
         [Test]

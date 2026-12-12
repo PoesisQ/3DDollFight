@@ -25,6 +25,7 @@ import socket
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import body_orientation
@@ -37,6 +38,7 @@ import skeleton
 from bodyfeed import BodyFeed
 from feed import ColorFeed, ColorFeedError, UvcFeed, astra_uvc_indices, directshow_names
 from preview import PreviewWindow
+from rgb_recovery import BodyRecovery, usable_native_torso
 from tracker import HandTracker
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -276,6 +278,24 @@ def uses_uvc(args: argparse.Namespace) -> bool:
     return args.uvc_ordinal > 0 or args.uvc_index >= 0
 
 
+def local_preview_order() -> tuple[int, int] | None:
+    """Optional P1/P2 UVC ordinals for this Windows account and USB setup."""
+    local = os.getenv("LOCALAPPDATA")
+    if not local:
+        return None
+    path = Path(local) / "3DDollFight" / "preview-cameras.txt"
+    try:
+        first, second = map(int, path.read_text(encoding="utf-8-sig").split(","))
+        if min(first, second) < 1 or first == second:
+            raise ValueError
+        return first, second
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        print(f"无法读取本机彩色配对 {path}，沿用启动参数。文件格式示例：2,1")
+        return None
+
+
 def connect_uvc(args: argparse.Namespace) -> UvcFeed:
     """Open this rig's UVC camera, riding out the USB resets a bridge causes.
 
@@ -286,11 +306,19 @@ def connect_uvc(args: argparse.Namespace) -> UvcFeed:
     vanish without a word, so this keeps knocking for twenty-five seconds.
     """
     index = args.uvc_index
+    ordinal = required = args.uvc_ordinal
+    if index < 0 and ordinal > 0 and args.label in ("P1", "P2"):
+        order = local_preview_order()
+        if order is not None:
+            ordinal = order[0 if args.label == "P1" else 1]
+            # A temporarily missing interface changes the ordinals of the others.
+            required = max(order)
+            print(f"本机双摄配对 {args.label}：使用第 {ordinal} 台 Astra 彩色摄像头。")
     deadline = time.time() + 25.0
     last = None
     while True:
         try:
-            if index < 0:
+            if args.uvc_index < 0:
                 cameras = astra_uvc_indices()
                 if not cameras:
                     names = directshow_names()
@@ -303,11 +331,11 @@ def connect_uvc(args: argparse.Namespace) -> UvcFeed:
                     raise ColorFeedError(
                         "没有认出 Astra 彩色摄像头（当前：" + "、".join(names) + "）"
                     )
-                if args.uvc_ordinal > len(cameras):
+                if required > len(cameras):
                     raise ColorFeedError(
-                        f"现在只认出 {len(cameras)} 台 Astra 彩色摄像头，等第 {args.uvc_ordinal} 台"
+                        f"现在只认出 {len(cameras)} 台 Astra 彩色摄像头，等第 {required} 台"
                     )
-                index = cameras[args.uvc_ordinal - 1]
+                index = cameras[ordinal - 1]
             feed = UvcFeed(index)
             feed.connect()
             print(f"彩色来自 UVC 摄像头 {index}（MJPG {feed.width}×{feed.height}@{feed.fps}）")
@@ -529,9 +557,7 @@ def palm_facing(hand: dict) -> str:
     return "palm" if sign * hand3d.PALM_SIDE[hand["side"]] < 0.0 else "back"
 
 
-def split_shared_sides(
-    detected: list[dict], mirrored_back_facing: bool | None = None
-) -> bool:
+def split_shared_sides(detected: list[dict], mirrored_back_facing: bool | None = None) -> bool:
     """Give two hands different sides when MediaPipe called both the same one.
 
     One person has one left hand, but on the 2026-11-11 recording the model
@@ -557,9 +583,7 @@ def split_shared_sides(
     return True
 
 
-def assign_sides(
-    detected: list[dict], body: BodyFeed | None, swapped: bool = False
-) -> bool:
+def assign_sides(detected: list[dict], body: BodyFeed | None, swapped: bool = False) -> bool:
     """Pair two detected hands with the body's two wrists, in place.
 
     Astra's +x is the camera's right and image x grows to the right, so the
@@ -1154,6 +1178,7 @@ def main() -> int:
     wrist_depth = None
     tracker = None
     pose_tracker = None
+    hand_worker = None
     preview = None
     trace = None
     joints_trace = None
@@ -1166,6 +1191,7 @@ def main() -> int:
                 model_path=args.pose_model, pose_every=args.pose_every
             )
             if pose_tracker.available:
+                hand_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hand-inference")
                 print(f"360° 身体正反面与朝向追踪已启用（每 {args.pose_every} 帧更新）。")
             else:
                 pose_tracker = None
@@ -1206,6 +1232,8 @@ def main() -> int:
         # tracked point, so a low-confidence joint is a bounded answer, not a
         # ticket to fly across the room.
         joints_kept = overlay.JointTrack()
+        recovery = BodyRecovery()
+        showing_recovery = False
         arms = ArmSolver()
         # Tracing is off by default: it writes a row per body per frame, which
         # is only worth doing while "the skeleton is beside the player" is an
@@ -1272,6 +1300,12 @@ def main() -> int:
             now = time.perf_counter()
             delta = max(1e-3, now - previous)
             previous = now
+            video_stamp = int((now - started) * 1000)
+            # Both models read the same immutable exposure. Join before fusion, so
+            # a slow hand frame never queues or gets paired with a later body.
+            hand_job = (
+                hand_worker.submit(tracker.process, image, video_stamp) if hand_worker else None
+            )
 
             depth_frame = None
             if body is not None:
@@ -1286,6 +1320,7 @@ def main() -> int:
                     joints_kept.reset()
                     arms.reset()
                     print(f"{prefix}骨架跟随的人体已切换为 id={body.body_id}")
+            scene_coverage = depth_frame.range_coverage() if depth_frame is not None else None
             # What the sensor reported this frame, and what it stands behind.
             # Both are cheap, and both the preview and the console line want
             # them: the gap between the two numbers is the sensor losing limbs.
@@ -1332,7 +1367,7 @@ def main() -> int:
             orientation_fresh = False
             if pose_tracker is not None:
                 torso_uv = None
-                if body is not None and live_screens:
+                if body is not None and live_screens and usable_native_torso(body.body):
                     grid_w, grid_h = body.screen_size()
                     anchor_px = live_screens.get(1) or live_screens.get(8) or live_screens.get(9)
                     if anchor_px is not None and grid_w > 0 and grid_h > 0:
@@ -1341,14 +1376,50 @@ def main() -> int:
                             min(1.0, max(0.0, anchor_px[1] / grid_h)),
                         )
                 orientation, orientation_fresh = pose_tracker.update(
-                    image, now, int((now - started) * 1000), body_torso_uv=torso_uv
+                    image,
+                    now,
+                    int((now - started) * 1000),
+                    body_torso_uv=torso_uv,
+                    recovery_torso=recovery.reference_torso(_stamp),
                 )
             astra_swapped = body_orientation.is_astra_side_swapped(body, orientation)
+            recovered = None
+            recovered_view = None
+            if uses_uvc(args) and _width * 3 == _height * 4 and body is not None:
+                calibration = None
+                if wrist_depth is not None and wrist_depth.calibration_key is not None:
+                    if wrist_depth.calibration_key[0] == body.session:
+                        calibration = wrist_depth.calibration
+                recovered = recovery.update(
+                    body, orientation, orientation_fresh, depth_frame, calibration, _stamp
+                )
+                recovered_view = recovery.preview(_stamp)
+            if (recovered_view is not None) != showing_recovery:
+                joints_kept.reset()
+                arms.reset()
+                showing_recovery = recovered_view is not None
+            recovery_tag = ""
+            display_body_id = body.body_id if body else 0
+            if recovered_view is not None:
+                recovered_frame, live_screens = recovered_view
+                recovered_user = recovered_frame["bodies"][0]
+                display_body_id = recovered_user["id"]
+                body_screens = live_screens
+                sure_screens = {
+                    joint["type"]: live_screens[joint["type"]]
+                    for joint in recovered_user["joints"]
+                    if joint["status"] == 2
+                }
+                recovery_tag = (
+                    " RGB+depth" if recovered_user["rootDepthMeasured"] else " RGB-relative"
+                )
             rays = None
             if orientation_fresh and depth_frame is not None and _width * 3 == _height * 4:
                 rays = pose_rays(depth_frame, body, orientation, astra_swapped, _stamp)
 
-            detected = tracker.process(image, int((now - started) * 1000))
+            detected = (
+                hand_job.result() if hand_job is not None else tracker.process(image, video_stamp)
+            )
             pose_paired = body_orientation.pair_hands_with_pose(detected, orientation)
             body_paired = not pose_paired and assign_sides(detected, body, swapped=astra_swapped)
             if body_paired and not paired:
@@ -1468,6 +1539,9 @@ def main() -> int:
                         entries,
                         orientation=orientation,
                         pose_rays=rays,
+                        recovered_body=recovered,
+                        capture_host_ms=_stamp if isinstance(feed, UvcFeed) else None,
+                        processing_ms=(time.perf_counter() - now) * 1000,
                     ),
                     (args.host, args.hand_port),
                 )
@@ -1563,10 +1637,10 @@ def main() -> int:
                 )
                 preview.putText(
                     frame,
-                    f"{rate:.1f} fps  hands={len(entries)}  body={len(body_screens)}"
+                    f"{rate:.1f} fps{recovery_tag}  hands={len(entries)}  body={len(body_screens)}"
                     f" sure={len(sure_screens)}"
-                    f"  id={body.body_id if body is not None else 0}"
-                    f"  people={body.tracked_count if body is not None else 0}"
+                    f"  id={display_body_id}"
+                    f"  sdkPeople={body.tracked_count if body is not None else 0}"
                     f"  arm={len(arms.placed)}{facing_tag}",
                     (8, 24),
                     preview.FONT_HERSHEY_SIMPLEX,
@@ -1576,6 +1650,9 @@ def main() -> int:
                 )
                 if wrist_depth is not None:
                     depth_line = wrist_depth_line(entries, body, swapped=astra_swapped)
+                    if not depth_line and scene_coverage is not None:
+                        view, center = scene_coverage
+                        depth_line = f"Depth returns   view {view:.1%}   center {center:.1%}"
                     if depth_line:
                         preview.putText(
                             frame,
@@ -1600,10 +1677,6 @@ def main() -> int:
                         (255, 255, 255),
                         2,
                     )
-                # An empty body list is not a rendering fault: either the body
-                # channel never started, or the sensor cannot see a person.
-                # Saying which one on the image stops "the skeleton vanished"
-                # from being read as a bug in the retargeter.
                 hint = None
                 if body is None:
                     hint = "身体通道未启动：端口 " + str(args.body_port) + " 被占用"
@@ -1616,6 +1689,11 @@ def main() -> int:
                     hint = (
                         "没收到身体数据：桥没在跑，看 Astra " + (args.label or "P1") + " 窗口的报错"
                     )
+                elif wrist_depth is not None and wrist_depth.blank_depth(_stamp):
+                    hint = "Depth: no range"
+                    if recovered_view is not None:
+                        hint += " | RGB tracking"
+                    hint += " | Wall 1-2 m"
                 elif not body_screens:
                     hint = "未检测到人体：请退后，让全身入镜"
                 if hint is not None:
@@ -1628,6 +1706,10 @@ def main() -> int:
                         (0, 0, 255),
                         2,
                     )
+                # Keep the camera view compact after tracking and drawing at full resolution.
+                if frame.shape[1] > 360:
+                    height = round(frame.shape[0] * 360 / frame.shape[1])
+                    frame = cv2.resize(frame, (360, height), interpolation=cv2.INTER_AREA)
                 preview.show(frame)
                 if preview.closed:
                     if preview.error is not None:
@@ -1642,12 +1724,20 @@ def main() -> int:
                 # processing rate alone cannot.
                 elapsed = max(1e-3, now - started)
                 camera = (_index - first_index) / elapsed if first_index is not None else 0.0
+                depth_note = (
+                    "  深度帧连续全零，请清空镜头前方并对准 1–2 米外的墙面"
+                    if wrist_depth is not None and wrist_depth.blank_depth(_stamp)
+                    else ""
+                )
+                if scene_coverage is not None:
+                    view, center = scene_coverage
+                    depth_note += f"  深度有效像素 全图 {view:.1%} / 中央 {center:.1%}"
                 print(
                     f"{counted} 帧  {rate:.1f} fps  相机 {camera:.1f} fps  "
                     f"手: {[e['side'] for e in entries]}  "
                     f"人体: {body.tracked_count if body is not None else '-'}  "
                     f"包: {body.received if body is not None else '-'}  "
-                    f"关节: {len(body_screens)} (确信 {len(sure_screens)})"
+                    f"关节: {len(body_screens)} (确信 {len(sure_screens)}){depth_note}"
                 )
     except KeyboardInterrupt:
         pass
@@ -1662,6 +1752,8 @@ def main() -> int:
             hands_trace.close()
         if preview is not None:
             preview.close()
+        if hand_worker is not None:
+            hand_worker.shutdown(wait=True)
         if tracker is not None:
             tracker.close()
         if pose_tracker is not None:

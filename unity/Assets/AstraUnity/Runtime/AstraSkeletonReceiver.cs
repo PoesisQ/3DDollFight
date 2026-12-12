@@ -25,6 +25,7 @@ namespace AstraUnity
         public TextAsset manifoldPoseWeights;
 
         public SkeletonFrame LatestFrame { get; private set; }
+        public double LastMainWaitMs { get; private set; }
         public long AcceptedFrames { get; private set; }
         /// <summary>Accepted frames whose body list actually carried a tracked person.</summary>
         public long FramesWithBody { get; private set; }
@@ -42,10 +43,19 @@ namespace AstraUnity
         public int ManifoldHistoryCount => poseEstimator.ManifoldHistoryCount;
         public event Action<SkeletonFrame> FrameReceived;
         readonly AstraPoseEstimator poseEstimator = new AstraPoseEstimator();
+        readonly RgbBodyFusion rgbFusion = new RgbBodyFusion();
+        public long RecoveredObservations { get; private set; }
+        long lastPoseTicks;
+        // Only the RGB fallback holds one exposure across multiple depth packets.
+        internal double PoseAge => LatestFrame?.bodies?.Length > 0 && LatestFrame.bodies[0].rgbRecovered && lastPoseTicks > 0
+            ? (Stopwatch.GetTimestamp() - lastPoseTicks) / (double)Stopwatch.Frequency : AgeSeconds;
         TextAsset configuredWeightsAsset;
         bool configuredDefaultWeights;
         internal AstraHandReceiver RaySource { get; set; }
+        internal double BodyExposureMs { get; private set; } = double.NaN;
         PoseRayFrame lastFusedRays;
+        long lastLegRangeStamp;
+        readonly LegRangeHistory legRanges = new LegRangeHistory();
         // The body clock is relative to the sender session. AgeSeconds is measured
         // locally from arrival, so the sender and Unity clocks need no shared epoch.
         const double DisplayStallGrace = .45, BodySwitchGrace = .45;
@@ -54,12 +64,14 @@ namespace AstraUnity
         double poseTime, lastSelectedSeenTime;
         Vector3 lastSelectedHipMm;
         bool hasSelectedHip;
+        readonly bool[] otherPeople = new bool[256];
 
         public SkeletonBody SampleBody(bool displayLead)
         {
             if (!IsReceiving) return null;
+            double poseAge = PoseAge;
             double age = displayLead
-                ? (AgeSeconds <= DisplayStallGrace ? Math.Min(AgeSeconds, AstraPoseEstimator.Horizon) : AgeSeconds)
+                ? (poseAge <= DisplayStallGrace ? Math.Min(poseAge, AstraPoseEstimator.Horizon) : poseAge)
                 : 0;
             return poseEstimator.Sample(age, displayLead);
         }
@@ -67,7 +79,7 @@ namespace AstraUnity
         public bool IsJointRecovering(JointType type) => poseEstimator.IsRecovering(type);
 
         public bool TryPredictPosition(JointType type, out Vector3 millimeters) =>
-            poseEstimator.TryPredictPosition(type, AgeSeconds, out millimeters);
+            poseEstimator.TryPredictPosition(type, PoseAge, out millimeters);
 
         private sealed class Datagram
         {
@@ -288,6 +300,7 @@ namespace AstraUnity
             if (frame.session != sessionSeen) { sessionSeen = frame.session; ++SessionsSeen; }
             bool hasBody = HasTrackedBody(frame);
             if (!Accept(frame, hasBody)) return false;
+            LastMainWaitMs = (Stopwatch.GetTimestamp() - ticks) * (1000.0 / Stopwatch.Frequency);
             bool newSession = LatestFrame == null || frame.session != LatestFrame.session;
             if (newSession)
             {
@@ -295,6 +308,12 @@ namespace AstraUnity
                 lastSelectedSeenTime = double.NegativeInfinity;
                 hasSelectedHip = false;
                 poseEstimator.Reset();
+                rgbFusion.Reset();
+                legRanges.Select(null, 0);
+                lastLegRangeStamp = lastPoseTicks = 0;
+                BodyExposureMs = double.NaN;
+                lastFusedRays = null;
+                RecoveredObservations = 0;
                 poseTime = 0;
             }
             else
@@ -303,11 +322,32 @@ namespace AstraUnity
                 if (interval <= 0) interval = (ticks - lastAcceptedTicks) / (double)Stopwatch.Frequency;
                 poseTime += Math.Max(0, interval);
             }
-            SelectOneBody(frame);
+            SelectOneBody(frame, poseTime);
             var rays = RaySource != null ? RaySource.RecentPoseRays : null;
-            var body = frame.bodies.Length > 0 ? frame.bodies[0] : null;
-            bool fuse = body != null && rays != null && rays != lastFusedRays && rays.Matches(frame, body.id);
-            poseEstimator.Observe(body, poseTime, fuse ? rays.joints : null);
+            var recovery = RaySource != null ? RaySource.RecentRecovery : null;
+            legRanges.Select(frame.session, SelectedBodyId);
+            if (frame.bodies.Length > 0)
+            {
+                var native = frame.bodies[0];
+                if (rays != null && rays != lastFusedRays)
+                    rays.ApplyLegDepth(frame, native, ref lastLegRangeStamp, legRanges);
+                legRanges.RejectRepeatedPositions(frame, native);
+            }
+            var body = rgbFusion.Select(frame, recovery, poseTime, out bool observe);
+            if (body == null)
+                frame.bodies = Array.Empty<SkeletonBody>();
+            else if (frame.bodies.Length == 0 || frame.bodies[0] != body)
+                frame.bodies = new[] { body };
+            bool fuse = body != null && !body.rgbRecovered && rays != null && rays != lastFusedRays && rays.Matches(frame, body.id);
+            if (observe)
+            {
+                BodyExposureMs = body != null && body.rgbRecovered && recovery != null
+                    ? recovery.timestampMs : frame.timestampMs;
+                if (rgbFusion.SourceChanged) poseEstimator.Reset();
+                poseEstimator.Observe(body, poseTime, fuse ? rays.joints : null);
+                lastPoseTicks = ticks;
+                if (body != null && body.rgbRecovered) RecoveredObservations++;
+            }
             if (fuse) lastFusedRays = rays;
             LatestFrame = frame; lastAcceptedTicks = ticks; ++AcceptedFrames; LastError = null;
             lastAcceptedHadBody = hasBody;
@@ -351,7 +391,7 @@ namespace AstraUnity
             return AgeSeconds > timeoutSeconds;
         }
 
-        private void SelectOneBody(SkeletonFrame frame)
+        private void SelectOneBody(SkeletonFrame frame, double now)
         {
             SkeletonBody selected = null;
             foreach (var body in frame.bodies)
@@ -360,15 +400,17 @@ namespace AstraUnity
             if (selected == null && SelectedBodyId != 0)
             {
                 // Adopt a mid-spin SDK ID reassignment within 0.75 m horizontal pelvis radius immediately.
-                if (hasSelectedHip)
+                if (hasSelectedHip && now - lastSelectedSeenTime < BodySwitchGrace)
                 {
                     float bestDistSq = NearPelvisRadiusMm * NearPelvisRadiusMm;
                     foreach (var body in frame.bodies)
                     {
-                        if (body == null || !body.IsTracked || !TryGetTorsoMm(body, out var hip)) continue;
+                        if (body == null || otherPeople[body.id] || !RgbBodyFusion.UsableNativeTorso(body) ||
+                            !TryGetTorsoMm(body, out var hip)) continue;
                         float dx = hip.x - lastSelectedHipMm.x, dz = hip.z - lastSelectedHipMm.z;
                         float horizSq = dx * dx + dz * dz;
-                        if (horizSq <= bestDistSq && Mathf.Abs(hip.y - lastSelectedHipMm.y) <= NearPelvisVerticalMm)
+                        if (horizSq <= bestDistSq && Mathf.Abs(hip.y - lastSelectedHipMm.y) <= NearPelvisVerticalMm &&
+                            (selected == null || horizSq < bestDistSq || body.id < selected.id))
                         {
                             bestDistSq = horizSq;
                             selected = body;
@@ -376,7 +418,7 @@ namespace AstraUnity
                     }
                 }
                 // Hold the pinned ID across short blinks instead of jumping onto a foreground bystander.
-                if (selected == null && poseTime - lastSelectedSeenTime < BodySwitchGrace)
+                if (selected == null && now - lastSelectedSeenTime < BodySwitchGrace)
                 {
                     frame.bodies = Array.Empty<SkeletonBody>();
                     return;
@@ -394,8 +436,11 @@ namespace AstraUnity
 
             if (selected != null)
             {
+                Array.Clear(otherPeople, 0, otherPeople.Length);
+                foreach (var body in frame.bodies)
+                    if (body != null && body != selected && body.IsTracked) otherPeople[body.id] = true;
                 SelectedBodyId = selected.id;
-                lastSelectedSeenTime = poseTime;
+                lastSelectedSeenTime = now;
                 if (TryGetTorsoMm(selected, out var hip))
                 {
                     lastSelectedHipMm = hip;
@@ -406,7 +451,7 @@ namespace AstraUnity
             else
             {
                 SelectedBodyId = 0;
-                if (poseTime - lastSelectedSeenTime >= 3.5) hasSelectedHip = false;
+                if (now - lastSelectedSeenTime >= 3.5) hasSelectedHip = false;
                 frame.bodies = Array.Empty<SkeletonBody>();
             }
         }
@@ -434,12 +479,18 @@ namespace AstraUnity
                    Mathf.Abs(hip.y - lastSelectedHipMm.y) <= NearPelvisVerticalMm;
         }
 
-        private static int PlayZoneRank(SkeletonBody body, out int confidentJoints)
+        private static int PlayZoneRank(SkeletonBody body, out int confidentJoints, out float meanDepth)
         {
             confidentJoints = 0;
-            if (body.joints != null)
-                foreach (var j in body.joints)
-                    if (j != null && j.status >= 2) confidentJoints++;
+            int count = 0;
+            float depths = 0f;
+            foreach (var j in body.joints)
+            {
+                if (j == null) continue;
+                if (j.status >= 2) confidentJoints++;
+                if (j.position.z > 1) { depths += j.position.z; count++; }
+            }
+            meanDepth = count > 0 ? depths / count : float.PositiveInfinity;
             if (!TryGetTorsoMm(body, out var hip)) return 0;
             bool depthOk = hip.z >= PlayZoneMinZ && hip.z <= PlayZoneMaxZ;
             bool centerOk = Mathf.Abs(hip.x) <= PlayZoneMaxXRatio * hip.z;
@@ -451,10 +502,11 @@ namespace AstraUnity
             bool candNear = IsNearLastPelvis(candidate);
             bool currNear = IsNearLastPelvis(current);
             if (candNear != currNear) return candNear;
-            int candZone = PlayZoneRank(candidate, out int candSure);
-            int currZone = PlayZoneRank(current, out int currSure);
+            int candZone = PlayZoneRank(candidate, out int candSure, out float candDepth);
+            int currZone = PlayZoneRank(current, out int currSure, out float currDepth);
             if (candZone != currZone) return candZone > currZone;
             if (candSure != currSure) return candSure > currSure;
+            if (candDepth != currDepth) return candDepth < currDepth;
             return candidate.id < current.id;
         }
 

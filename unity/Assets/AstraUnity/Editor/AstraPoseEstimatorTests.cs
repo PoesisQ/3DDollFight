@@ -32,6 +32,219 @@ namespace AstraUnity.Editor
             return filter;
         }
 
+        [Test]
+        public void TwoIndependentLegRangesCanSpanWeakSdkPacketsAtHalfCadence()
+        {
+            var filter = History(step: 0);
+            var body = Body(0);
+            var foot = body.Joint(JointType.LeftFoot);
+            Vector3 rest = foot.position;
+            Vector3 target = body.Joint(JointType.LeftKnee).position + new Vector3(-100, -160, -360);
+            for (int n = 8; n < 24; n++)
+            {
+                foot.rangeVerified = n % 2 == 0;
+                foot.status = foot.rangeVerified ? 2 : 1;
+                foot.position = foot.rangeVerified ? target : rest;
+                filter.Observe(body, n / 30.0);
+                if (n == 8)
+                    Assert.That(Vector3.Distance(filter.Sample(0).Joint(JointType.LeftFoot).position, rest), Is.LessThan(20));
+            }
+            Assert.That(Vector3.Distance(filter.Sample(0).Joint(JointType.LeftFoot).position, target), Is.LessThan(35));
+        }
+
+        [Test]
+        public void TwoOwnedExposuresReplaceAConfidentWrongFootAndTheNextNativeRepeatIsMissing()
+        {
+            var actor = Body(0);
+            var knee = actor.Joint(JointType.LeftKnee);
+            var foot = actor.Joint(JointType.LeftFoot);
+            Vector3 floor = foot.position, lifted = knee.position + new Vector3(-100, -160, -360);
+            var frame = new SkeletonFrame { session = "station", sequence = 16, timestampMs = 1000 };
+            var ray = new PoseRayJoint { type = foot.type, x = lifted.x, y = lifted.y, depthMm = lifted.z };
+            var packet = new PoseRayFrame { bodySession = frame.session, bodyId = actor.id,
+                bodySequence = 16, bodyTimestampMs = 1000, rangeStampMs = 10000, joints = new[] { ray } };
+            var history = new LegRangeHistory();
+            long last = 0;
+            packet.ApplyLegDepth(frame, actor, ref last, history);
+            Assert.That(foot.position, Is.EqualTo(floor));
+            packet.rangeStampMs++;
+            packet.ApplyLegDepth(frame, actor, ref last, history);
+            Assert.That(foot.rangeCorrected, Is.False, "Repeating a single body exposure cannot confirm a lift");
+            packet.bodySequence = frame.sequence = 18;
+            packet.bodyTimestampMs = frame.timestampMs = 1067;
+            packet.rangeStampMs = 10067;
+            packet.ApplyLegDepth(frame, actor, ref last, history);
+            Assert.That(foot.position, Is.EqualTo(lifted));
+            Assert.That(foot.rangeCorrected && foot.rangeVerified, Is.True);
+            var next = Body(0);
+            frame.timestampMs = 1100;
+            history.RejectRepeatedPositions(frame, next);
+            Assert.That(next.Joint(JointType.LeftFoot).status, Is.Zero);
+            Assert.That(next.Joint(JointType.RightFoot).status, Is.EqualTo(2));
+            frame.timestampMs = 1234;
+            next = Body(0);
+            history.RejectRepeatedPositions(frame, next);
+            Assert.That(next.Joint(JointType.LeftFoot).status, Is.EqualTo(2));
+            // A new owned floor measurement ends the discrepancy before its timeout.
+            packet.bodySequence = frame.sequence = 19;
+            packet.bodyTimestampMs = frame.timestampMs = 1100;
+            packet.rangeStampMs = 10100;
+            ray.x = floor.x; ray.y = floor.y; ray.depthMm = floor.z;
+            next = Body(0);
+            packet.ApplyLegDepth(frame, next, ref last, history);
+            history.RejectRepeatedPositions(frame, next);
+            Assert.That(next.Joint(JointType.LeftFoot).status, Is.EqualTo(2));
+            Assert.That(next.Joint(JointType.LeftFoot).rangeVerified, Is.False, "standing is not a lift");
+            history.Select(frame.session, 2);
+            frame.timestampMs = 1110;
+            history.RejectRepeatedPositions(frame, next);
+            Assert.That(next.Joint(JointType.LeftFoot).status, Is.EqualTo(2));
+        }
+
+        [TestCase(0)]
+        [TestCase(1)]
+        [TestCase(2)]
+        public void PairedFootSurfaceReachesTheNormalNativeBodyAndFilter(int sdkStatus)
+        {
+            var actor = Body(0);
+            var foot = actor.Joint(JointType.LeftFoot);
+            foot.status = sdkStatus;
+            Vector3 before = foot.position;
+            var point = actor.Joint(JointType.LeftKnee).position + new Vector3(-100, -160, -360);
+            var frame = new SkeletonFrame { session = "p1", sequence = 17, timestampMs = 1100 };
+            var packet = new PoseRayFrame { bodySession = "p1", bodyId = 1, bodySequence = 16,
+                bodyTimestampMs = 1075, rangeStampMs = 88004, rangeSkewMs = 10,
+                joints = new[] { new PoseRayJoint { type = (int)JointType.LeftFoot, x = point.x,
+                    y = point.y, depthMm = point.z } } };
+            long last = 0;
+            Assert.That(packet.IsValid(), Is.True);
+            packet.ApplyLegDepth(frame, actor, ref last);
+            var filter = new AstraPoseEstimator();
+            filter.Observe(actor, 1);
+            var rendered = filter.Sample(0).Joint(JointType.LeftFoot);
+            Assert.That(rendered.status, Is.EqualTo(2));
+            Assert.That(Vector3.Distance(rendered.position, sdkStatus == 2 ? before : point), Is.LessThan(.1f));
+            foot.status = 0;
+            packet.ApplyLegDepth(frame, actor, ref last);
+            Assert.That(foot.status, Is.Zero, "one exposure cannot confirm itself twice");
+        }
+
+        [Test]
+        public void RejectedKneeCannotReintroduceTheRejectedFootOnTheNextPacket()
+        {
+            var history = new LegRangeHistory();
+            var frame = new SkeletonFrame { session = "station" };
+            var rays = new PoseRayFrame { bodySession = frame.session, bodyId = 1,
+                joints = new[] {
+                    new PoseRayJoint { type = (int)JointType.LeftFoot, x = -190, y = 65, depthMm = 1440 },
+                    new PoseRayJoint { type = (int)JointType.LeftKnee, x = -130, y = -150, depthMm = 1800 }
+                } };
+            long last = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                frame.sequence = rays.bodySequence = i + 1;
+                frame.timestampMs = rays.bodyTimestampMs = 1000 + 67 * i;
+                rays.rangeStampMs = frame.timestampMs + 5000;
+                var actor = Body(0);
+                rays.ApplyLegDepth(frame, actor, ref last, history);
+                if (i == 2) Assert.That(actor.Joint(JointType.LeftFoot).rangeCorrected, Is.True);
+            }
+            frame.timestampMs += 33;
+            var next = Body(40);
+            history.RejectRepeatedPositions(frame, next);
+            Assert.That(next.Joint(JointType.LeftKnee).status, Is.Zero);
+            Assert.That(next.Joint(JointType.LeftFoot).status, Is.Zero);
+            var other = Body(40, 2);
+            history.RejectRepeatedPositions(frame, other);
+            Assert.That(other.Joint(JointType.LeftFoot).status, Is.EqualTo(2));
+        }
+
+        [TestCase(28f, true)]
+        [TestCase(200f, false)]
+        public void TrackedShoeCorroborationKeepsTheNativeJoint(float depthDifference, bool agrees)
+        {
+            var actor = Body(0);
+            var foot = actor.Joint(JointType.LeftFoot);
+            Vector3 before = foot.position = actor.Joint(JointType.LeftKnee).position + new Vector3(-100, -160, -360);
+            var frame = new SkeletonFrame { session = "p1", sequence = 16, timestampMs = 1075 };
+            var packet = new PoseRayFrame { bodySession = "p1", bodyId = 1, bodySequence = 16,
+                bodyTimestampMs = 1075, rangeStampMs = 88004, rangeSkewMs = 10,
+                joints = new[] { new PoseRayJoint { type = (int)JointType.LeftFoot, x = before.x,
+                    y = before.y, depthMm = before.z + depthDifference } } };
+            long last = 0;
+            packet.ApplyLegDepth(frame, actor, ref last);
+            Assert.That(foot.rangeVerified, Is.EqualTo(agrees));
+            Assert.That(foot.position, Is.EqualTo(before));
+            foot.rangeVerified = false;
+            packet.ApplyLegDepth(frame, actor, ref last);
+            Assert.That(foot.rangeVerified, Is.False);
+        }
+
+        [TestCase("p2", 1, 1020, 1750)]
+        [TestCase("p1", 2, 1020, 1750)]
+        [TestCase("p1", 1, 1060, 1750)]
+        [TestCase("p1", 1, 1020, 750)]
+        public void StaleForeignOrUnreachableNativeSurfaceLeavesTheFootMissing(string session, int id, int time, float depth)
+        {
+            var actor = Body(0, id);
+            actor.Joint(JointType.LeftFoot).status = 0;
+            var frame = new SkeletonFrame { session = session, sequence = 6, timestampMs = time };
+            var rays = new PoseRayFrame { bodySession = "p1", bodyId = 1, bodySequence = 5,
+                bodyTimestampMs = 1000, rangeStampMs = 400, rangeSkewMs = 12,
+                joints = new[] { new PoseRayJoint { type = (int)JointType.LeftFoot, x = -135, y = -575, depthMm = depth } } };
+            long last = 0;
+            rays.ApplyLegDepth(frame, actor, ref last);
+            Assert.That(actor.Joint(JointType.LeftFoot).status, Is.Zero);
+            rays.joints[0].type = (int)JointType.LeftElbow;
+            Assert.That(rays.IsValid(), Is.False);
+        }
+
+        static SkeletonBody RgbSwing(float yaw)
+        {
+            var body = Body(0);
+            body.rgbRecovered = true;
+            foreach (var joint in body.joints) joint.status = 1;
+            var shoulder = body.joints[Shoulder].position;
+            var rotation = Quaternion.AngleAxis(yaw, Vector3.up);
+            body.joints[Elbow].position = shoulder + rotation * new Vector3(0, -80, -240);
+            body.joints[Wrist].position = shoulder + rotation * new Vector3(0, -100, -450);
+            body.Joint(JointType.LeftHand).position = body.joints[Wrist].position + rotation * Vector3.back * 45f;
+            return body;
+        }
+
+        [Test]
+        public void RgbArmFollowsSwingPauseAndRecoilAtTwelveHertz()
+        {
+            var filter = new AstraPoseEstimator();
+            int frame = 0;
+            for (; frame < 8; frame++) filter.Observe(RgbSwing(0), frame / 12.0);
+            foreach (float yaw in new[] { 38f, 38f, -13f, -38f, -38f, 10f })
+            {
+                var body = RgbSwing(yaw);
+                filter.Observe(body, frame++ / 12.0);
+                var wrist = filter.Sample(.01, true).joints[Wrist];
+                Assert.That(wrist.status, Is.EqualTo(1));
+                Assert.That(Vector3.Distance(wrist.position, body.joints[Wrist].position),
+                    Is.LessThan(85f), $"Wrist failed to follow yaw {yaw} at frame {frame}");
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AFlyingRgbWristNeedsAVisibleElbowAndConsistentSegmentLengths(bool elbowVisible)
+        {
+            var filter = new AstraPoseEstimator();
+            for (int i = 0; i < 8; i++) filter.Observe(RgbSwing(0), i / 12.0);
+            var rest = filter.Sample(0).joints[Wrist].position;
+            var corrupt = RgbSwing(38f);
+            if (elbowVisible)
+                corrupt.joints[Wrist].position += Vector3.back * 240f;
+            else
+                corrupt.joints[Elbow].status = 0;
+            filter.Observe(corrupt, 8 / 12.0);
+            Assert.That(Vector3.Distance(filter.Sample(0, true).joints[Wrist].position, rest), Is.LessThan(35f));
+        }
+
         [TestCase(1.0 / 30)]
         [TestCase(.071)]
         public void NormalCadenceEnablesBoundedLeadWithoutMutatingCombatSample(double interval)
@@ -43,6 +256,8 @@ namespace AstraUnity.Editor
             Assert.That(render, Is.Not.SameAs(sample));
             Assert.That(render.joints[Wrist].status, Is.EqualTo(2));
             Assert.That((render.joints[Wrist].position - saved).magnitude, Is.InRange(20f, 80.01f));
+            Assert.That(render.joints[Shoulder].position.x - sample.joints[Shoulder].position.x,
+                Is.InRange(20f, 80.01f), "Both shoulders should advance during translation.");
             Vector3 first = render.joints[Wrist].position;
             Assert.That(filter.Sample(interval * .8, true).joints[Wrist].position, Is.EqualTo(first));
             Assert.That(sample.joints[Wrist].position, Is.EqualTo(saved));
@@ -50,6 +265,63 @@ namespace AstraUnity.Editor
             var stale = filter.Sample(1.65 * interval, true).joints[Wrist];
             Assert.That(stale.status, Is.EqualTo(1));
             Assert.That(stale.position, Is.EqualTo(filter.Sample(1.65 * interval).joints[Wrist].position));
+        }
+
+        [TestCase(15f)]
+        [TestCase(-15f)]
+        public void FastTurningTorsoKeepsMeasuredHeadingAcrossAFullRotation(float step)
+        {
+            var filter = new AstraPoseEstimator();
+            for (int i = 0; i < 48; i++)
+            {
+                var body = Body(0f);
+                var rotation = Quaternion.AngleAxis(Mathf.Max(0, i - 10) * step, Vector3.up);
+                var origin = new Vector3(10f * i, 0f, 2200f);
+                for (int j = 0; j < body.joints.Length; j++)
+                    body.joints[j].position = origin + rotation * Offsets[j];
+                filter.Observe(body, i / 30.0);
+                if (i < 15) continue;
+                var render = filter.Sample(.025, true);
+                void Check(JointType left, JointType right)
+                {
+                    var raw = body.Joint(right).position - body.Joint(left).position;
+                    var span = render.Joint(right).position - render.Joint(left).position;
+                    Assert.That(Vector3.Angle(raw, span), Is.LessThan(10f), $"{left} at frame {i}");
+                }
+                Check(JointType.LeftShoulder, JointType.RightShoulder);
+                Check(JointType.LeftHip, JointType.RightHip);
+            }
+        }
+
+        [Test]
+        public void OnlyRepeatedAnatomicallySupportedRgbCanReacquireALostInferredHip()
+        {
+            var filter = new AstraPoseEstimator();
+            SkeletonBody Visual(float x)
+            {
+                var body = Body(x);
+                body.rgbRecovered = true;
+                foreach (var joint in body.joints) joint.status = 1;
+                return body;
+            }
+            for (int i = 0; i < 6; i++) filter.Observe(Visual(0), i * .04);
+            filter.Observe(Visual(520), .44);
+            Assert.That(filter.Sample(0)?.joints[Pelvis].status ?? 0, Is.Zero);
+            // Moving the pelvis alone is a broken skeleton even if the point repeats.
+            for (int i = 0; i < 4; i++)
+            {
+                var broken = Visual(0);
+                broken.joints[Pelvis].position.x += 520;
+                filter.Observe(broken, .50 + i * .04);
+            }
+            Assert.That(filter.Sample(0)?.joints[Pelvis].status ?? 0, Is.Zero);
+            filter.Observe(Visual(505), .70);
+            filter.Observe(Visual(515), .74);
+            Assert.That(filter.Sample(0)?.joints[Pelvis].status ?? 0, Is.Zero);
+            filter.Observe(Visual(525), .78);
+            var recovered = filter.Sample(.085)?.joints[Pelvis];
+            Assert.That(recovered?.status, Is.EqualTo(1));
+            Assert.That(recovered.position.x, Is.EqualTo(525f).Within(2f));
         }
 
         [Test]
@@ -112,6 +384,112 @@ namespace AstraUnity.Editor
             Assert.That(Vector3.Distance(sample.joints[Wrist].position, replacement.joints[Wrist].position), Is.LessThan(.01f));
             filter.Reset();
             Assert.That(filter.Sample(0), Is.Null);
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void TrackedButImpossibleArmSegmentKeepsItsValidAnchor(bool collapsedWrist)
+        {
+            var filter = History(step: 0f);
+            var body = Body(0);
+            if (collapsedWrist)
+                body.joints[Wrist].position = body.joints[Elbow].position +
+                    .35f * (body.joints[Wrist].position - body.joints[Elbow].position);
+            else
+                body.joints[Elbow].position = body.joints[Shoulder].position +
+                    .32f * (body.joints[Elbow].position - body.joints[Shoulder].position);
+            filter.Observe(body, 8 / 30.0);
+            var joints = filter.Sample(0).joints;
+            int rejected = collapsedWrist ? Wrist : Elbow;
+            int anchor = collapsedWrist ? Elbow : Wrist;
+            Assert.That(joints[rejected].status, Is.EqualTo(1));
+            Assert.That(joints[anchor].status, Is.EqualTo(2));
+            Assert.That(Vector3.Distance(joints[anchor].position, body.joints[anchor].position), Is.LessThan(.1f));
+            Assert.That(Vector3.Distance(joints[Wrist].position, joints[Elbow].position), Is.EqualTo(
+                Vector3.Distance(Offsets[Elbow], Offsets[Wrist])).Within(.5f));
+            Assert.That(body.joints[rejected].status, Is.EqualTo(2), "keep original sensor confidence for diagnosis");
+        }
+
+        [Test]
+        public void RecentlyStraightWristFollowsVisibleElbowThroughShortOutOfFrameGap()
+        {
+            var filter = new AstraPoseEstimator();
+            var body = Body(0);
+            var upper = body.joints[Shoulder].position;
+            body.joints[Elbow].position = upper + Vector3.left * 270f;
+            body.joints[Wrist].position = upper + Vector3.left * 510f;
+            for (int i = 0; i < 8; i++) filter.Observe(body, i / 30.0);
+            body.joints[Wrist].status = 0;
+            for (int i = 1; i <= 7; i++)
+            {
+                float angle = i * 5f * Mathf.Deg2Rad;
+                body.joints[Elbow].position = upper + 270f * new Vector3(-Mathf.Cos(angle), Mathf.Sin(angle), 0);
+                filter.Observe(body, (7 + i) / 30.0);
+            }
+            var rendered = filter.Sample(0, true).joints;
+            Assert.That(rendered[Wrist].status, Is.EqualTo(1));
+            Vector3 a = rendered[Elbow].position - rendered[Shoulder].position;
+            Vector3 b = rendered[Wrist].position - rendered[Elbow].position;
+            Assert.That(Vector3.Angle(a, b), Is.LessThan(1f));
+            Assert.That(b.magnitude, Is.EqualTo(240f).Within(.5f));
+            Assert.That(filter.Sample(0).joints[Wrist].status, Is.Zero, "bounded visual completion cannot create a punch");
+            for (int i = 15; i <= 20; i++) filter.Observe(body, i / 30.0);
+            Assert.That(filter.Sample(0, true).joints[Wrist].status, Is.Zero);
+        }
+
+        [Test]
+        public void SuddenReversalOfBentElbowBehindAFixedWristIsTreatedAsOcclusion()
+        {
+            var filter = new AstraPoseEstimator();
+            var body = Body(0);
+            var s = body.joints[Shoulder].position;
+            body.joints[Wrist].position = s + Vector3.back * 360f;
+            body.joints[Elbow].position = s + new Vector3(-90, 0, -180);
+            for (int i = 0; i < 8; i++) filter.Observe(body, i / 30.0);
+            body.joints[Elbow].position = s + new Vector3(90, 0, -180);
+            filter.Observe(body, 8 / 30.0);
+            var posed = filter.Sample(0).joints;
+            Assert.That(posed[Elbow].status, Is.EqualTo(1));
+            Assert.That(posed[Elbow].position.x, Is.LessThan(s.x - 70f));
+            Assert.That(posed[Wrist].status, Is.EqualTo(2));
+            Assert.That(Vector3.Distance(posed[Wrist].position, body.joints[Wrist].position), Is.LessThan(.5f));
+        }
+
+        [Test]
+        public void SustainedMeasuredReachCanLocateNearlyStraightElbowPastThePredictionHorizon()
+        {
+            var filter = new AstraPoseEstimator();
+            var b = Body(0);
+            Vector3 shoulder = b.joints[Shoulder].position;
+            b.joints[Elbow].position = shoulder + Vector3.back * 260f;
+            b.joints[Wrist].position = shoulder + Vector3.back * 509f;
+            for (int i = 0; i < 10; i++) filter.Observe(b, i / 30.0);
+            b.joints[Elbow].status = 0;
+            b.joints[Wrist].position = shoulder + Vector3.back * 498f;
+            for (int i = 10; i <= 29; i++) filter.Observe(b, i / 30.0);
+            var joints = filter.Sample(0, true).joints;
+            Assert.That(joints[Elbow].status, Is.EqualTo(1));
+            Assert.That(joints[Elbow].position.x, Is.LessThan(shoulder.x), "left elbow bends outwards");
+            Assert.That((joints[Elbow].position - shoulder).magnitude, Is.EqualTo(260f).Within(1f));
+            Assert.That((joints[Wrist].position - joints[Elbow].position).magnitude, Is.EqualTo(249f).Within(1f));
+            Assert.That(filter.Sample(0).joints[Elbow].status, Is.Zero);
+        }
+
+        [Test]
+        public void EstimatedBodyRetainsRecoveryAndRootProvenance()
+        {
+            var filter = new AstraPoseEstimator();
+            var recovered = Body(0);
+            recovered.rgbRecovered = true;
+            recovered.rootDepthMeasured = false;
+            filter.Observe(recovered, 1);
+            Assert.That(filter.Sample(0, true).rgbRecovered, Is.True);
+            Assert.That(filter.Sample(0).rootDepthMeasured, Is.False);
+            recovered.rgbRecovered = false;
+            recovered.rootDepthMeasured = true;
+            filter.Observe(recovered, 1.04);
+            Assert.That(filter.Sample(0).rgbRecovered, Is.False);
+            Assert.That(filter.Sample(0, true).rootDepthMeasured, Is.True);
         }
 
         [Test]

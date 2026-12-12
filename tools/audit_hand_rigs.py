@@ -53,8 +53,8 @@ def prefab_bones(path: Path) -> set[str]:
     return names
 
 
-def vrm_bones(path: Path) -> set[str]:
-    """Node names plus the humanoid map of a VRM 1.0 file."""
+def vrm_bones(path: Path) -> tuple[set[str], tuple[str, ...]]:
+    """Return bone names and the thumb convention used by this VRM file."""
     data = path.read_bytes()
     if data.startswith(LFS_POINTER):
         # A clone that has not run `git lfs pull` has the pointer on disk, not
@@ -64,14 +64,25 @@ def vrm_bones(path: Path) -> set[str]:
         # so the audit skips it, the same way it does before the first pull.
         raise FileNotFoundError(f"{path.name} is a Git LFS pointer, run git lfs pull")
     if len(data) < 20:
-        return set()
+        return set(), VRM_THUMB
     offset = 12
     length, _kind = struct.unpack_from("<II", data, offset)
     document = json.loads(data[offset + 8 : offset + 8 + length].decode("utf-8"))
-    names = {normalise(node.get("name", "")) for node in document.get("nodes", [])}
-    humanoid = document.get("extensions", {}).get("VRMC_vrm", {}).get("humanoid", {})
-    names |= {normalise(key) for key in humanoid.get("humanBones", {})}
-    return names
+    nodes = document.get("nodes", [])
+    names = {normalise(node.get("name", "")) for node in nodes}
+    extensions = document.get("extensions", {})
+    if "VRM" in extensions and "VRMC_vrm" not in extensions:
+        entries = extensions["VRM"].get("humanoid", {}).get("humanBones", [])
+        bindings = ((entry.get("bone"), entry.get("node")) for entry in entries)
+        thumb = SEGMENTS
+    else:
+        mapping = extensions.get("VRMC_vrm", {}).get("humanoid", {}).get("humanBones", {})
+        bindings = ((bone, entry.get("node")) for bone, entry in mapping.items())
+        thumb = VRM_THUMB
+    for bone, index in bindings:
+        if isinstance(bone, str) and type(index) is int and 0 <= index < len(nodes):
+            names.add(normalise(bone))
+    return names, thumb
 
 
 def audit(entry: dict) -> tuple[int, int, list[str]]:
@@ -79,14 +90,11 @@ def audit(entry: dict) -> tuple[int, int, list[str]]:
     if entry.get("modelKind") == "vrm":
         path = VRM_FOLDER / entry["modelFile"]
         pattern = "{side}{finger}{segment}"
-        thumb = VRM_THUMB
+        bones, thumb = vrm_bones(path)
     else:
         path = ROOT / "unity/Assets/Resources" / (entry["resourcePath"] + ".prefab")
         pattern = "{side}_{finger}{segment}"
-        thumb = SEGMENTS
-    if not path.exists():
-        raise FileNotFoundError(path)
-    bones = vrm_bones(path) if entry.get("modelKind") == "vrm" else prefab_bones(path)
+        bones, thumb = prefab_bones(path), SEGMENTS
 
     counts, missing = [], []
     for side in SIDES:

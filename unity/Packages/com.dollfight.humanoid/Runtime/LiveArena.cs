@@ -81,9 +81,11 @@ namespace DollFight
         static float DeadZone(float value, float limit) =>
             Mathf.Sign(value) * Mathf.Min(limit, Mathf.Max(0, Mathf.Abs(value) - .03f));
 
-        public void SetStep(int player, Vector2 sensorStep, float gain, bool strikingAndLeaning, float dt)
+        public void SetStep(int player, Vector2 sensorStep, float gain, bool strikingAndLeaning, float dt,
+            bool confirmedFootwork = false)
         {
-            Vector2 target = new Vector2(DeadZone(sensorStep.x, .35f), DeadZone(sensorStep.y, .55f) * gain);
+            float strideLimit = confirmedFootwork ? OpeningGap : .55f;
+            Vector2 target = new Vector2(DeadZone(sensorStep.x, .35f), DeadZone(sensorStep.y, strideLimit) * gain);
             if (Cover != null) target.x *= 3; // A station sidestep must clear a scan pillar.
             float oldAdvance = Mathf.Max(0, steps[player].y);
             steps[player] = Vector2.Lerp(steps[player], target, 1f - Mathf.Exp(-dt / .065f));

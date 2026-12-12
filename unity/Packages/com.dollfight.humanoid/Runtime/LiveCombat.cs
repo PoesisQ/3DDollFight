@@ -102,6 +102,8 @@ namespace DollFight
         public float knockDistance;
         public Vector3 slide;
         public bool interrupted, effectiveHit, knockout;
+        public bool HeavyImpact => move == LiveMove.Heavy ||
+            (move == LiveMove.Kick && effectiveHit && contact != null && contact.damage > 0);
     }
 
     /// <summary>Local two-player simulation. Times are seconds on the active match clock.</summary>
@@ -134,6 +136,7 @@ namespace DollFight
             public Command command;
             public LiveMove move;
             public float end;
+            public float footExtensionTime = float.PositiveInfinity;
             public readonly LiveCombatFrame targetStart = new LiveCombatFrame();
             public bool avoided, clashed;
             public Vector3 dodgePoint;
@@ -241,6 +244,16 @@ namespace DollFight
                 forceGlancing = forceGlancing, releaseTime = releaseTime });
         }
 
+        // A chamber can unfold before contact. The original strike owns its expiry,
+        // target history and single contact through the change of striking surface.
+        public void ExtendKick(int player, int side, float sampleTime)
+        {
+            foreach (var strike in strikes)
+                if (strike.Leg && strike.command.player == player && strike.command.side == side &&
+                    strike.command.knee && sampleTime >= strike.command.releaseTime && sampleTime <= strike.end)
+                    strike.footExtensionTime = Mathf.Min(strike.footExtensionTime, sampleTime);
+        }
+
         public void Step(float now, LiveCombatFrame p0, LiveCombatFrame p1, bool legsEnabled = true,
             int round = 1, bool suddenDeath = false)
         {
@@ -333,7 +346,10 @@ namespace DollFight
                 {
                     next = grid;
                     foreach (var strike in strikes)
+                    {
                         if (strike.end > time && strike.end < next) next = strike.end;
+                        if (strike.footExtensionTime > time && strike.footExtensionTime < next) next = strike.footExtensionTime;
+                    }
                     if (!SampleAt(next, start, span, legs)) return;
                     time = next;
                 } while (next < grid);
@@ -353,6 +369,7 @@ namespace DollFight
             for (int i = strikes.Count - 1; i >= 0; i--)
             {
                 var strike = strikes[i];
+                if (time >= strike.footExtensionTime) strike.command.knee = false;
                 if (strike.clashed || (!legs && strike.Leg) || time > strike.end || Evaluate(strike, time, legs))
                     strikes.RemoveAt(i);
                 else if (time >= strike.end)

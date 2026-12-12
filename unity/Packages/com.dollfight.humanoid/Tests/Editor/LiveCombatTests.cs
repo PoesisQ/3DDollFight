@@ -459,6 +459,7 @@ namespace DollFight.Tests
             Assert.That(combat.Events, Is.Empty);
             combat.Submit(0, LiveMove.Kick, 0); Tick(.04f); var kick = One();
             Assert.That(kick.contact.action, Is.EqualTo("kick"));
+            Assert.That(kick.HeavyImpact, Is.True);
             Assert.That(kick.contact.damage, Is.EqualTo(9));
             combat.ResetRound(.05f);
             pose[0].visible[12] = true;
@@ -467,6 +468,35 @@ namespace DollFight.Tests
             var kneeHit = One();
             Assert.That(kneeHit.zone, Is.EqualTo("head"));
             Assert.That(kneeHit.contact.damage, Is.EqualTo(11));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void AChamberedKickChangesSurfaceOnlyBeforeItsFirstContact(bool kneeAlreadyHit)
+        {
+            int starts = 0;
+            combat.StrikeStarted += (_, __) => starts++;
+            var p = pose[0];
+            p.visible[12] = p.visible[13] = true;
+            p.bones[12] = new Vector3(kneeAlreadyHit ? 2 : .2f, 1.85f, 0);
+            p.bones[13] = new Vector3(2, 1f, 0);
+            combat.Submit(0, LiveMove.Kick, 0, knee: true);
+            Tick(0);
+            combat.FlushContacts();
+            int before = combat.Fighters[1].hp;
+            Assert.That(before < 100, Is.EqualTo(kneeAlreadyHit));
+            combat.ExtendKick(0, 0, .08f);
+            Tick(.12f);
+            combat.FlushContacts();
+            if (kneeAlreadyHit)
+                Assert.That(combat.Fighters[1].hp, Is.EqualTo(before));
+            else
+            {
+                Assert.That(combat.Events.Count, Is.EqualTo(1));
+                Assert.That(combat.Events[0].contact.time, Is.EqualTo(.08f).Within(.001f));
+                Assert.That(combat.Events[0].zone, Is.EqualTo("torso"));
+            }
+            Assert.That(starts, Is.EqualTo(1));
         }
 
         [TestCase(0)]

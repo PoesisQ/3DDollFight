@@ -20,6 +20,9 @@ namespace AstraUnity
             Time.unscaledTime - lastBodyAt <= .45f;
         SkeletonFrame sampledBody;
         int sampledPerson;
+        double lastLegExposureMs = double.NaN;
+        readonly double[] lastAcceptedLegExposureMs = { double.NaN, double.NaN };
+        bool lastLegRgb;
         HandFrame sampledHands;
         readonly HandEntry[] measuredHands = new HandEntry[2];
         readonly float[] wristAt = new float[2];
@@ -80,13 +83,18 @@ namespace AstraUnity
             for (int side = 0; side < 2; side++)
             {
                 int hip = side == 0 ? 11 : 15;
-                pose.standingAnkleY[side] = pose.visible[hip + 2] ? p[hip + 2].y : float.NaN;
-                if (!pose.visible[hip] || !pose.visible[hip + 1] || !pose.visible[hip + 2]) continue;
-                legs += Vector3.Distance(p[hip], p[hip + 1]) + Vector3.Distance(p[hip + 1], p[hip + 2]);
+                var grid = receiver.LatestFrame?.screen;
+                bool ankleSeen = IsObservedLegJoint(body.Joint((JointType)sensorBone[hip + 2]), body.rgbRecovered, grid);
+                pose.standingAnkleY[side] = ankleSeen ? p[hip + 2].y : float.NaN;
+                if (!ankleSeen || !IsObservedLegJoint(body.Joint((JointType)sensorBone[hip + 1]), body.rgbRecovered, grid) || !pose.visible[hip]) continue;
+                float thigh = Vector3.Distance(p[hip], p[hip + 1]), shin = Vector3.Distance(p[hip + 1], p[hip + 2]);
+                if (Mathf.Min(thigh, shin) < .55f * Mathf.Max(thigh, shin) || thigh + shin < .35f) continue;
+                legs += thigh + shin;
                 count++;
             }
             pose.legLength = count > 0 ? Mathf.Clamp(legs / count, .35f, 1.4f) : pose.armLength * 1.45f;
-            float floor = pose.visible[13] ? p[13].y : pose.visible[17] ? p[17].y : -pose.legLength;
+            float floor = float.IsFinite(pose.standingAnkleY[0]) ? pose.standingAnkleY[0] :
+                float.IsFinite(pose.standingAnkleY[1]) ? pose.standingAnkleY[1] : -pose.legLength;
             pose.height = Mathf.Clamp(p[4].y - floor + .18f, .85f, 2.45f);
             BindingVersion++;
         }
@@ -94,7 +102,10 @@ namespace AstraUnity
         public void RecenterStation()
         {
             if (!Tracked) return;
-            var source = lastRawBody ?? lastBody;
+            var frame = receiver.LatestFrame;
+            var current = frame?.bodies != null && frame.bodies.Length > 0 ? frame.bodies[0] : null;
+            var source = current != null && current.id == CalibratedBodyId && frame.session == calibratedSession
+                ? current : lastRawBody ?? lastBody;
             var hip = source.Joint(JointType.BaseSpine);
             if (hip == null || hip.status == 0) return;
             var world = receiver.ToWorldPosition(hip.position);
@@ -102,12 +113,14 @@ namespace AstraUnity
             sensorHip.z = world.z;
             lastSensorHipWorld = world;
             hasLastSensorHipWorld = true;
-            StationStep = Vector2.zero;
+            RecenterGait(world, frame, current, Time.unscaledTime);
         }
 
         public void ResetSamples()
         {
             sampledBody = null;
+            lastLegExposureMs = double.NaN;
+            lastAcceptedLegExposureMs[0] = lastAcceptedLegExposureMs[1] = double.NaN;
             sampledHands = null;
             Array.Clear(measuredHands, 0, 2);
             SensorPose.palmTime[0] = SensorPose.palmTime[1] = float.NegativeInfinity;
@@ -160,6 +173,8 @@ namespace AstraUnity
                 }
             }
             if (frame == null || frame == sampledBody || frame.session != calibratedSession) return false;
+            if (frame.bodies.Length > 0 && frame.bodies[0].rgbRecovered &&
+                sampledBody?.bodies.Length > 0 && frame.bodies[0] == sampledBody.bodies[0]) return false;
             sampledBody = frame;
             // One gesture sample per accepted packet, including a short reported
             // dropout. Display latency compensation must never manufacture strikes.
@@ -171,11 +186,65 @@ namespace AstraUnity
             if (hip == null || hip.status == 0) return false;
             Vector3 origin = receiver.ToWorldPosition(hip.position);
             Vector3 step = ToStation(origin - sensorHip);
-            StationStep = new Vector2(step.x, step.z);
-            SensorPose.hipDrop = -step.y;
+            // Use the measured pelvis and a fixed origin. Recentring the avatar or
+            // filling a missing hip must not look like a running step.
+            var observedBody = frame.bodies.Length > 0 ? frame.bodies[0] : null;
+            var measuredHip = observedBody?.Joint(JointType.BaseSpine);
+            pose.stationForward = observedBody?.id == estimate.id && measuredHip?.status == 2 &&
+                (!observedBody.rgbRecovered || observedBody.rootDepthMeasured)
+                ? ToStation(receiver.ToWorldPosition(measuredHip.position) - receiver.transform.position).z
+                : float.NaN;
+            SensorPose.hipDrop = body.rgbRecovered && !body.rootDepthMeasured ? -relativeHipY : -step.y;
             MapPose(body, origin, now);
-            // Use packet arrival time, so two sensor samples separated by 33 ms
-            // stay 33 ms apart even if the render loop runs at 120 Hz.
+            double exposure = receiver.BodyExposureMs;
+            bool sourceChanged = lastLegRgb != estimate.rgbRecovered;
+            if (sourceChanged) lastAcceptedLegExposureMs[0] = lastAcceptedLegExposureMs[1] = double.NaN;
+            for (int side = 0; side < 2; side++)
+            {
+                pose.legSampleInterval[side] = float.NaN;
+                pose.legGroundClearance[side] = float.NaN;
+                pose.legGrounded[side] = false;
+            }
+            if (game != null && game.LiveMode && gaitReady)
+            {
+                for (int side = 0; side < 2; side++)
+                {
+                    var foot = gaitFeet[side];
+                    var track = foot.track;
+                    int hipIndex = 11 + 4 * side, knee = hipIndex + 1, ankle = hipIndex + 2;
+                    bool observed = gaitFrame == frame && track.Seen && track.LastSeen == lastGaitAt && double.IsFinite(exposure);
+                    pose.visible[ankle] = observed;
+                    pose.visible[knee] = observed && track.KneeSeen;
+                    pose.legSampleInterval[side] = 0f;
+                    if (!observed) continue;
+
+                    // Time since this leg's last accepted sample. Torso and opposite-leg packets
+                    // continue through an occlusion and cannot shorten the strike velocity interval.
+                    double previous = lastAcceptedLegExposureMs[side];
+                    if (exposure == previous) continue;
+                    pose.legSampleInterval[side] = !double.IsFinite(previous) || previous > exposure
+                        ? float.PositiveInfinity : (float)((exposure - previous) * .001);
+                    lastAcceptedLegExposureMs[side] = exposure;
+                    pose.visible[hipIndex] = true;
+                    pose.joints[hipIndex] = foot.stationHip;
+                    pose.joints[knee] = foot.stationHip + ToStation(track.RelativeKnee);
+                    pose.joints[ankle] = foot.stationHip + ToStation(track.ObservedAnkle);
+
+                    // A video-only joint does not measure the shoe's range or ground clearance.
+                    if (floorKnown && foot.ankleMeasured)
+                    {
+                        pose.legGroundClearance[side] = track.Clearance;
+                        pose.legGrounded[side] = track.Contact && track.Clearance <= .08f * pose.legLength;
+                    }
+                }
+            }
+            // RGB may be delivered on a later depth packet. Use the colour exposure
+            // interval for velocity and the local arrival clock for combat deadlines.
+            SensorPose.legObservationInterval = double.IsNaN(lastLegExposureMs) || sourceChanged
+                ? float.PositiveInfinity : exposure > lastLegExposureMs
+                ? (float)((exposure - lastLegExposureMs) * .001) : float.NaN;
+            lastLegExposureMs = exposure;
+            lastLegRgb = estimate.rgbRecovered;
             sampledPerson = estimate.id;
             SampleTime = packetAt;
             Gestures.Sample(SensorPose, SampleTime, weakened);
@@ -230,6 +299,11 @@ namespace AstraUnity
         static void StartRequestedCameras()
         {
             var args = Environment.GetCommandLineArgs();
+            if (Array.IndexOf(args, "-dollfightMute") >= 0)
+            {
+                AudioListener.volume = 0f;
+                AudioListener.pause = true;
+            }
             bool single = Array.IndexOf(args, "-dollfightSingleCamera") >= 0;
             bool dual = Array.IndexOf(args, "-dollfightDualCamera") >= 0 && !single;
             if ((!dual && !single) || Array.IndexOf(args, "-dollfightReplay") >= 0 ||

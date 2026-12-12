@@ -27,6 +27,13 @@ namespace AstraUnity
         readonly Track[] tracks = new Track[Count];
         readonly float[] lengths = new float[Count];
         readonly Vector3[] directions = new Vector3[Count], bendNormals = new Vector3[4], upperAxes = new Vector3[4];
+        // The SDK sometimes reports an elbow and wrist almost coincident, both "tracked".
+        // Bootstrap each arm segment from several observations before using it to reject data.
+        const int SeedSamples = 5;
+        readonly float[,] armSeeds = new float[4, SeedSamples];
+        readonly int[] armSeedCount = new int[4];
+        readonly Vector3[] pairedUpper = new Vector3[2], pairedForearm = new Vector3[2];
+        readonly double[] pairedAt = new double[2];
         readonly SkeletonBody combat = NewBody(), display = NewBody();
         PoseResidualMlp manifoldPredictor;
         readonly SkeletonBody[] mlpRing = new SkeletonBody[PoseResidualMlp.Frames];
@@ -47,6 +54,7 @@ namespace AstraUnity
         float sampleInterval;
         bool hasInterval;
         int id, bodyStatus;
+        bool rgbRecovered, rootDepthMeasured;
 
         public bool HasManifoldPredictor => manifoldPredictor != null;
         public bool HasManifoldForecast => mlpForecastValid;
@@ -61,7 +69,12 @@ namespace AstraUnity
             public double seen, depthSeen, recovered, candidateTime;
             public int status, reliableRun;
             public bool ready, missing, hasCandidate, hasLastRaw, hasParentAtSeen, depthContradicted;
+            public bool rangeCandidate, absentFromPacket;
+            public double rangeAt = double.NegativeInfinity;
             public float[] orientation;
+            public Vector3 pendingVisual;
+            public double visualSince, visualAt;
+            public int visualRun;
         }
 
         public bool IsRecovering(JointType type) =>
@@ -88,6 +101,11 @@ namespace AstraUnity
             Array.Clear(lengths, 0, Count);
             Array.Clear(directions, 0, Count);
             Array.Clear(bendNormals, 0, bendNormals.Length);
+            Array.Clear(armSeedCount, 0, armSeedCount.Length);
+            pairedAt[0] = pairedAt[1] = double.NegativeInfinity;
+            Array.Clear(pairedUpper, 0, pairedUpper.Length);
+            Array.Clear(pairedForearm, 0, pairedForearm.Length);
+            rgbRecovered = rootDepthMeasured = false;
             Array.Clear(upperAxes, 0, upperAxes.Length);
             Array.Clear(mlpJointAvailable, 0, Count);
             Array.Clear(usedManifold, 0, Count);
@@ -138,27 +156,103 @@ namespace AstraUnity
             {
                 id = body.id;
                 bodyStatus = body.status;
+                rgbRecovered = body.rgbRecovered;
+                rootDepthMeasured = body.rootDepthMeasured;
                 lastBodyTime = sampleSeconds;
             }
+            int rejected = body == null ? 0 : ImplausibleArmObservations(body, sampleSeconds);
+            bool visualTorso = HasVisualTorso(body);
+            int movingArms = visualTorso ? CoherentRgbArmMotion(body, sampleSeconds) : 0;
             foreach (int i in RootFirstOrder)
             {
                 Track s = tracks[i];
                 int pIdx = Parent[i];
                 Track parent = pIdx >= 0 ? tracks[pIdx] : null;
                 var joint = body?.Joint((JointType)i);
-                if (joint != null && joint.status > 0)
+                s.absentFromPacket = joint == null || joint.status == 0;
+                if (joint != null && joint.status > 0 && (rejected & (1 << i)) == 0)
                 {
                     PoseRayJoint ray = null;
                     if (joint.status == 1 && s.ready && rays != null)
                         foreach (var candidate in rays)
-                            if (candidate != null && candidate.type == i) { ray = candidate; break; }
-                    if (Assimilate(i, s, parent, joint, sampleSeconds, ray, sampleInterval)) continue;
+                            if (candidate != null && candidate.type == i && candidate.depthMm == 0)
+                            { ray = candidate; break; }
+                    bool supported = visualTorso && HasVisualNeighbour(body, joint);
+                    if (!supported || joint.status != 1) s.visualRun = 0;
+                    if (Assimilate(i, s, parent, joint, sampleSeconds, ray, sampleInterval, supported,
+                        (movingArms & (1 << i)) != 0)) continue;
                 }
+                else s.visualRun = 0;
                 s.missing = true;
                 s.reliableRun = 0;
             }
             if (body != null) LearnAnatomy();
             RecordManifoldSample(sampleSeconds);
+        }
+
+        static int ArmSegment(int joint) => joint switch
+        {
+            (int)JointType.LeftElbow => 0, (int)JointType.LeftWrist => 1,
+            (int)JointType.RightElbow => 2, (int)JointType.RightWrist => 3, _ => -1
+        };
+
+        bool WrongLength(float metres, int child, int segment) =>
+            armSeedCount[segment] == SeedSamples &&
+            Mathf.Abs(metres - lengths[child]) > Mathf.Max(.045f, .24f * lengths[child]);
+
+        int ImplausibleArmObservations(SkeletonBody body, double now)
+        {
+            int rejected = 0;
+            for (int side = 0; side < 2; side++)
+            {
+                int m = Middle[side], e = Tip[side], s = Parent[m];
+                var shoulder = body.Joint((JointType)s);
+                var elbow = body.Joint((JointType)m);
+                var wrist = body.Joint((JointType)e);
+                if (shoulder == null || shoulder.status != 2) continue;
+                bool elbowSeen = elbow != null && elbow.status == 2;
+                bool wristPresent = wrist != null && wrist.status > 0;
+                bool badElbow = elbowSeen && WrongLength(.001f * Vector3.Distance(shoulder.position, elbow.position), m, 2 * side);
+                bool badWrist = wristPresent && armSeedCount[2 * side] == SeedSamples &&
+                    armSeedCount[2 * side + 1] == SeedSamples &&
+                    .001f * Vector3.Distance(shoulder.position, wrist.position) > 1.16f * (lengths[m] + lengths[e]);
+                if (!badElbow && !badWrist && elbowSeen && wristPresent &&
+                    WrongLength(.001f * Vector3.Distance(elbow.position, wrist.position), e, 2 * side + 1))
+                {
+                    // Both ends have nominal confidence. If the elbow jumped away while the
+                    // wrist followed its prior path, keep the wrist as the two-bone IK anchor.
+                    float elbowError = Innovation(m, elbow.position, now);
+                    float wristError = Innovation(e, wrist.position, now);
+                    badElbow = wrist.status == 2 && elbowError >= 0f && wristError >= 0f && elbowError > wristError + .045f;
+                    badWrist = !badElbow;
+                }
+                if (!badElbow && !badWrist && elbowSeen && wristPresent && wrist.status == 2 &&
+                    now - pairedAt[side] <= .095)
+                {
+                    // A bent elbow cannot cross to the opposite side of a nearly fixed
+                    // shoulder-to-wrist line in one observation. Near full extension its
+                    // pole is unobservable, so let the retargeter's transport handle that.
+                    Vector3 span = .001f * (wrist.position - shoulder.position);
+                    Vector3 oldSpan = lengths[m] * pairedUpper[side] + lengths[e] * pairedForearm[side];
+                    if (span.sqrMagnitude > .12f * .12f && (span - oldSpan).sqrMagnitude < .065f * .065f)
+                    {
+                        Vector3 oldPole = lengths[m] * Vector3.ProjectOnPlane(pairedUpper[side], span);
+                        Vector3 newPole = Vector3.ProjectOnPlane(.001f * (elbow.position - shoulder.position), span);
+                        badElbow = oldPole.sqrMagnitude > .06f * .06f && newPole.sqrMagnitude > .06f * .06f &&
+                            Vector3.Dot(oldPole.normalized, newPole.normalized) < -.60f;
+                    }
+                }
+                if (badElbow) rejected |= 1 << m;
+                if (badWrist) rejected |= (1 << e) | (1 << (side == 0 ? (int)JointType.LeftHand : (int)JointType.RightHand));
+            }
+            return rejected;
+        }
+
+        float Innovation(int joint, Vector3 rawMm, double now)
+        {
+            Track t = tracks[joint];
+            float age = (float)(now - t.seen);
+            return t.ready && age <= Horizon ? Vector3.Distance(.001f * rawMm, PredictHierarchy(joint, age)) : -1f;
         }
 
         static void Initialise(Track s, Track parent, Vector3 z)
@@ -179,15 +273,129 @@ namespace AstraUnity
             s.ready = true;
         }
 
-        bool Assimilate(int jointIndex, Track s, Track parent, SkeletonJoint joint, double now, PoseRayJoint ray, float cadence)
+        static bool HasVisualTorso(SkeletonBody body)
+        {
+            if (body == null || !body.rgbRecovered) return false;
+            var hip = body.Joint(JointType.BaseSpine);
+            var chest = body.Joint(JointType.ShoulderSpine);
+            var left = body.Joint(JointType.LeftShoulder);
+            var right = body.Joint(JointType.RightShoulder);
+            if (hip == null || chest == null || left == null || right == null ||
+                hip.status <= 0 || chest.status <= 0 || left.status <= 0 || right.status <= 0) return false;
+            var leftHip = body.Joint(JointType.LeftHip);
+            var rightHip = body.Joint(JointType.RightHip);
+            if (leftHip == null || rightHip == null || leftHip.status == 0 || rightHip.status == 0 ||
+                Vector3.Distance(hip.position, (leftHip.position + rightHip.position) * .5f) > 125 ||
+                Vector3.Distance(chest.position, (left.position + right.position) * .5f) > 125) return false;
+            float torso = Vector3.Distance(hip.position, chest.position);
+            float shoulders = Vector3.Distance(left.position, right.position);
+            return torso >= 140 && torso <= 900 && shoulders >= 85 && shoulders <= 680;
+        }
+
+        static bool HasVisualNeighbour(SkeletonBody body, SkeletonJoint joint)
+        {
+            int parent = Parent[joint.type];
+            if (parent < 0) return true;
+            var proximal = body.Joint((JointType)parent);
+            if (proximal == null || proximal.status == 0) return false;
+            float length = Vector3.Distance(proximal.position, joint.position);
+            return length >= 10 && length <= 725;
+        }
+
+        // The generic inferred-point gate is too short for a sweep at 12 Hz.
+        // Compare two complete, shoulder-relative chains before updating either joint.
+        int CoherentRgbArmMotion(SkeletonBody body, double now)
+        {
+            int mask = 0;
+            for (int side = 0; side < 2; side++)
+            {
+                int elbowIndex = Middle[side], wristIndex = Tip[side], shoulderIndex = Parent[elbowIndex];
+                var elbow = tracks[elbowIndex];
+                var wrist = tracks[wristIndex];
+                var shoulder = tracks[shoulderIndex];
+                float dt = (float)(now - shoulder.seen);
+                if (!shoulder.ready || !elbow.ready || !wrist.ready || dt <= 0 || dt > Horizon ||
+                    elbow.seen != shoulder.seen || wrist.seen != shoulder.seen) continue;
+                var shoulderJoint = body.Joint((JointType)shoulderIndex);
+                var elbowJoint = body.Joint((JointType)elbowIndex);
+                var wristJoint = body.Joint((JointType)wristIndex);
+                if (shoulderJoint == null || shoulderJoint.status == 0 ||
+                    elbowJoint?.status != 1 || wristJoint?.status != 1) continue;
+                Vector3 upper = .001f * (elbowJoint.position - shoulderJoint.position);
+                Vector3 forearm = .001f * (wristJoint.position - elbowJoint.position);
+                Vector3 oldUpper = elbow.measurement - shoulder.measurement;
+                Vector3 oldForearm = wrist.measurement - elbow.measurement;
+                if (!SameSegmentLength(oldUpper, upper) || !SameSegmentLength(oldForearm, forearm) ||
+                    Vector3.Distance(.001f * shoulderJoint.position, shoulder.measurement) > .035f + 2.5f * dt) continue;
+                Vector3 elbowStep = upper - oldUpper;
+                Vector3 wristStep = elbowStep + forearm - oldForearm;
+                float elbowDistance = elbowStep.magnitude, wristDistance = wristStep.magnitude;
+                if (elbowDistance < .035f || wristDistance < .06f ||
+                    elbowDistance > .025f + 4.2f * dt || wristDistance > .035f + 7.5f * dt ||
+                    Vector3.Dot(elbowStep, wristStep) < .45f * elbowDistance * wristDistance) continue;
+                mask |= (1 << elbowIndex) | (1 << wristIndex);
+            }
+            return mask;
+        }
+
+        static bool SameSegmentLength(Vector3 previous, Vector3 current)
+        {
+            float a = previous.magnitude, b = current.magnitude;
+            return Mathf.Min(a, b) >= .10f && Mathf.Max(a, b) <= .53f && Mathf.Abs(a - b) <= .035f + .15f * a;
+        }
+
+        // An expired low-confidence SDK coordinate remains insufficient to move a track.
+        // An independent RGB body has anatomical support; require several new, spatially
+        // consistent exposures before reacquiring a displaced joint. Repeated render samples
+        // never call Observe, so a frozen exposure cannot accumulate confirmations.
+        bool TryReacquireVisual(Track s, Track parent, SkeletonJoint joint, Vector3 z, double now, float cadence)
+        {
+            double gap = now - s.visualAt;
+            float speed = joint.type == (int)JointType.BaseSpine ? 2.8f : 5.0f;
+            bool same = s.visualRun > 0 && gap > 0 && gap <= Mathf.Clamp(2.5f * cadence, .11f, .23f) &&
+                Vector3.Distance(z, s.pendingVisual) <= .035f + speed * gap;
+            if (!same) { s.visualSince = now; s.visualRun = 0; }
+            s.visualRun++;
+            s.pendingVisual = z;
+            s.visualAt = now;
+            if (s.visualRun < 3 || now - s.visualSince < .065) return false;
+            var previous = PredictHierarchy(joint.type, Mathf.Min(Horizon, (float)(now - s.seen)));
+            Initialise(s, parent, z);
+            s.recoveryOffset = Vector3.ClampMagnitude(previous - z, .16f);
+            s.recovered = now;
+            AcceptMeasurement(s, parent, joint, z, now, true);
+            return true;
+        }
+
+        bool Assimilate(int jointIndex, Track s, Track parent, SkeletonJoint joint, double now, PoseRayJoint ray, float cadence, bool visualSupport, bool pairedArm)
         {
             Vector3 z = joint.position * .001f;
             if (!float.IsFinite(z.x) || !float.IsFinite(z.y) || !float.IsFinite(z.z)) return false;
             bool tracked = joint.status == 2, depthObserved = true;
+            if (joint.rangeCorrected)
+            {
+                RepairRangeHistory(joint, now);
+                if (s.ready && OnRejectedBranch(s.p * 1000f, joint))
+                {
+                    // Two time-matched measurements have disproved this track. Do not
+                    // translate an erroneous floor point into velocity or a recovery fade.
+                    Initialise(s, parent, z);
+                    AcceptMeasurement(s, parent, joint, z, now, true);
+                    return true;
+                }
+            }
+            if (!tracked && !visualSupport)
+            {
+                // Weak intermediate SDK coordinates along the wrong branch must
+                // not cancel two distinct registered shoe exposures.
+                if (s.hasCandidate && s.rangeCandidate && now - s.candidateTime < .16 &&
+                    Vector3.Distance(z, s.candidate) > .14f) return false;
+                if (now - s.rangeAt < .16 && Mathf.Abs(z.z - s.measurement.z) > .14f) return false;
+            }
             // Older bridge recordings repeated the last tracked coordinate verbatim with status=1
             // for up to 1.2 s during occlusion. Treat exact bit-for-bit repeats on unassisted
             // low-confidence frames as missing so frozen holds never corrupt velocity or block decay.
-            if (!tracked && ray == null && s.ready && s.hasLastRaw && (z - s.lastRaw).sqrMagnitude == 0f)
+            if (!tracked && !visualSupport && ray == null && s.ready && s.hasLastRaw && (z - s.lastRaw).sqrMagnitude == 0f)
                 return false;
             s.lastRaw = z;
             s.hasLastRaw = true;
@@ -198,7 +406,7 @@ namespace AstraUnity
                 // point by itself cannot relocate an already established track.
                 Vector3 priorPos = s.ready ? PredictHierarchy(jointIndex, Mathf.Min(dt, Horizon)) : z;
                 if (s.ready && !tracked && (z - priorPos).sqrMagnitude > .16f * .16f)
-                    return false;
+                    return visualSupport && TryReacquireVisual(s, parent, joint, z, now, cadence);
                 bool reconnect = s.ready && dt < .45f;
                 Vector3 before = s.ready ? priorPos : z;
                 Initialise(s, parent, z);
@@ -224,6 +432,12 @@ namespace AstraUnity
                 bool hasManifoldRecovery = s.missing && TryEvaluateManifoldPrior(jointIndex, now, out manifoldPrior);
                 if (hasManifoldRecovery) predicted = manifoldPrior;
 
+                if (!tracked && visualSupport && ArmSegment(jointIndex) >= 0)
+                {
+                    Vector3 advance = predicted - s.p;
+                    if (advance.sqrMagnitude > .0001f)
+                        predicted = s.p + Mathf.Clamp01(Vector3.Dot(z - s.measurement, advance) / advance.sqrMagnitude) * advance;
+                }
                 if (ray != null)
                 {
                     Vector3 rgb = RayAtDepth(ray, predicted.z);
@@ -242,16 +456,19 @@ namespace AstraUnity
                 Vector3 residual = z - predicted;
                 float normalGate = Mathf.Clamp(5.5f * dt, .25f, .42f);
                 float gate = tracked ? (recovering ? Mathf.Min(.55f, .25f + 1.2f * dt) : normalGate) : .14f;
-                if (residual.sqrMagnitude > gate * gate)
+                if (!pairedArm && residual.sqrMagnitude > gate * gate)
                 {
+                    if (!tracked && visualSupport) return TryReacquireVisual(s, parent, joint, z, now, cadence);
                     // A genuine abrupt displacement can be confirmed by the next tracked
                     // packet. The first isolated point never updates position or derivatives.
-                    bool confirmed = tracked && s.hasCandidate && now - s.candidateTime < .09 &&
+                    float confirmWindow = joint.rangeVerified && s.rangeCandidate ? .16f : .09f;
+                    bool confirmed = tracked && s.hasCandidate && now - s.candidateTime < confirmWindow &&
                         (z - s.candidate).magnitude <= .04f + 5f * (float)(now - s.candidateTime);
                     s.candidate = z;
                     s.candidateTime = now;
                     s.hasCandidate = tracked;
-                    if (!confirmed) return false;
+                    s.rangeCandidate = joint.rangeVerified;
+                    if (!confirmed && !joint.rangeCorrected) return false;
                     // Reacquire at the confirmed location without interpreting the jump as speed.
                     Vector3 prior = (hasManifoldRecovery ? manifoldPrior : PredictHierarchy(jointIndex, dt)) + RecoveryOffset(s, now);
                     Initialise(s, parent, z);
@@ -266,7 +483,7 @@ namespace AstraUnity
                 Vector3 stepNow = z - s.measurement;
                 // 7 m/s hard limit on derivative channel prevents fly points from blowing open cutoff frequencies.
                 Vector3 rawStepVel = Vector3.ClampMagnitude(stepNow / safeDt, MaxDerivativeSpeed);
-                float currentMotion = s.motionWeight;
+                float currentMotion = pairedArm ? 1f : s.motionWeight;
                 if (tracked && !recovering && s.reliableRun >= 1)
                 {
                     float instantCoherence = 0f;
@@ -285,7 +502,7 @@ namespace AstraUnity
                 }
 
                 float alphaD = LowPassAlpha(DerivCutoffHz, safeDt);
-                if (tracked && !recovering)
+                if ((tracked || pairedArm) && !recovering)
                     s.filteredDeriv = Vector3.Lerp(s.filteredDeriv, rawStepVel, alphaD);
                 else
                     s.filteredDeriv *= Mathf.Exp(-7f * safeDt);
@@ -304,8 +521,8 @@ namespace AstraUnity
                 float speedXY = new Vector2(relDeriv.x, relDeriv.y).magnitude * driveWeight;
                 float speedZ = Mathf.Abs(relDeriv.z) * (.05f + .95f * currentMotion);
 
-                float confidenceScaleXY = tracked ? 1f : (ray != null ? .55f : .08f);
-                float confidenceScaleZ = tracked ? 1f : .05f;
+                float confidenceScaleXY = tracked || pairedArm ? 1f : visualSupport ? .65f : (ray != null ? .55f : .08f);
+                float confidenceScaleZ = tracked || pairedArm ? 1f : visualSupport ? .45f : .05f;
                 float alphaXY = recovering && tracked ? 1f : LowPassAlpha((fcMinXY + BetaLateral * speedXY) * confidenceScaleXY, safeDt);
                 float alphaZ = recovering && tracked ? 1f : LowPassAlpha((fcMinZ + BetaDepth * speedZ) * confidenceScaleZ, safeDt);
 
@@ -444,10 +661,12 @@ namespace AstraUnity
                 s.hasParentAtSeen = true;
             }
             s.measurement = z;
+            if (tracked) s.rangeAt = joint.rangeVerified ? now : double.NegativeInfinity;
             s.status = joint.status;
             s.orientation = tracked ? joint.orientation : null;
             s.reliableRun = tracked ? Mathf.Min(3, s.reliableRun + 1) : 0;
             s.hasCandidate = s.missing = false;
+            s.visualRun = 0;
             s.seen = now;
             if (depthObserved)
             {
@@ -499,6 +718,29 @@ namespace AstraUnity
         }
 
         static bool IsFinite(Vector3 v) => float.IsFinite(v.x) && float.IsFinite(v.y) && float.IsFinite(v.z);
+
+        static bool OnRejectedBranch(Vector3 rawMm, SkeletonJoint joint) =>
+            Vector3.Distance(rawMm, joint.previousRejectedPoint) + 100f < Vector3.Distance(rawMm, joint.previousRangePoint);
+
+        void RepairRangeHistory(SkeletonJoint joint, double now)
+        {
+            // The first confirming surface was withheld at the time. Restore it at
+            // its own exposure; mark intervening contradicted SDK samples missing.
+            // Older frames may show genuine standing and stay in the model window.
+            double first = now - .001 * joint.previousRangeAgeMs;
+            for (int i = 0; i < mlpRingCount; i++)
+            {
+                if (mlpRingTimes[i] < first - .001) continue;
+                var prior = mlpRing[i].joints[joint.type];
+                if (prior.status != 0 && !OnRejectedBranch(prior.position, joint)) continue;
+                if (Math.Abs(mlpRingTimes[i] - first) <= .001)
+                {
+                    prior.position = joint.previousRangePoint;
+                    prior.status = 2;
+                }
+                else prior.status = 0;
+            }
+        }
 
         void RecordManifoldSample(double sampleSeconds)
         {
@@ -605,6 +847,10 @@ namespace AstraUnity
             Track s = tracks[index];
             float age = (float)(now - s.seen);
             double depthHorizon = s.depthContradicted ? ContradictedDepthHorizon : Horizon;
+            // Keep a forecast for rendering while preventing long-unseen joints
+            // from becoming a new packet-time gameplay observation.
+            if (s.missing && (rgbRecovered || (s.absentFromPacket && !displayLead && now == packetTime)))
+                depthHorizon = Math.Min(depthHorizon, EmptyBodyHorizon);
             if (!s.ready || age > Horizon || now - s.depthSeen > depthHorizon) { position = Vector3.zero; return 0; }
             float fresh = Mathf.Clamp(1.5f * sampleInterval, .035f, .125f);
             bool reliable = !s.missing && age <= fresh && s.status == 2 && now - s.recovered >= Recovery;
@@ -697,6 +943,8 @@ namespace AstraUnity
             SkeletonBody result = displayLead ? display : combat;
             result.id = id;
             result.status = bodyStatus;
+            result.rgbRecovered = rgbRecovered;
+            result.rootDepthMeasured = rootDepthMeasured;
 
             var rootDst = result.joints[RootJoint];
             rootDst.status = Estimate(RootJoint, now, displayLead, false, Vector3.zero, Vector3.zero,
@@ -727,17 +975,41 @@ namespace AstraUnity
             // Apply hierarchical parent translation from pelvis outward for biomechanical
             // fallback joints; manifold forecasts already carry parent and pelvis motion.
             ApplyParentTranslation(result.joints);
+            LimitTorsoSpanLead(result.joints, JointType.LeftShoulder, JointType.RightShoulder);
+            LimitTorsoSpanLead(result.joints, JointType.LeftHip, JointType.RightHip);
             bool withinManifoldHorizon = mlpForecastValid && now - packetTime <= MlpHorizon2 + 1e-4;
             foreach (int i in Trunk)
                 if (!(withinManifoldHorizon && usedManifold[i])) ProjectBone(result.joints, i);
             for (int armOrLeg = 0; armOrLeg < Middle.Length; armOrLeg++)
+            {
+                if (displayLead && armOrLeg < 2) CompleteStraightArm(result.joints, armOrLeg, now);
                 ProjectLimb(result.joints, armOrLeg, withinManifoldHorizon);
+            }
             if (!(withinManifoldHorizon && usedManifold[(int)JointType.LeftHand]))
                 ProjectBone(result.joints, (int)JointType.LeftHand);
             if (!(withinManifoldHorizon && usedManifold[(int)JointType.RightHand]))
                 ProjectBone(result.joints, (int)JointType.RightHand);
             foreach (var joint in result.joints) joint.position *= 1000f;
             return result;
+        }
+
+        void LimitTorsoSpanLead(SkeletonJoint[] joints, JointType left, JointType right)
+        {
+            int l = (int)left, r = (int)right;
+            var a = tracks[l];
+            var b = tracks[r];
+            if (joints[l].status == 0 || joints[r].status == 0 || a.status != 2 || b.status != 2 || a.seen != b.seen)
+                return;
+            // The two endpoint predictors can each advance 8 cm in opposite
+            // directions. Preserve their common translation, and bound only the
+            // extra change of their span to about 8 degrees per observation.
+            Vector3 observed = b.p - a.p;
+            Vector3 change = joints[r].position - joints[l].position - observed;
+            float limit = .14f * observed.magnitude;
+            if (change.sqrMagnitude <= limit * limit) return;
+            Vector3 excess = .5f * (change - change.normalized * limit);
+            joints[l].position += excess;
+            joints[r].position -= excess;
         }
 
         void ApplyParentTranslation(SkeletonJoint[] joints)
@@ -796,8 +1068,25 @@ namespace AstraUnity
                 Vector3 delta = tracks[i].measurement - tracks[p].measurement;
                 float length = delta.magnitude;
                 if (length < .015f || length > .85f) continue;
-                if (lengths[i] > 0f && Mathf.Abs(length - lengths[i]) > AnatomyOutlierRatio * lengths[i]) continue;
-                lengths[i] = lengths[i] == 0f ? length : lengths[i] + .035f * Mathf.Clamp(length - lengths[i], -.035f, .035f);
+                int arm = ArmSegment(i);
+                if (arm >= 0 && armSeedCount[arm] < SeedSamples)
+                {
+                    if (length < .08f || length > .60f) continue;
+                    int n = armSeedCount[arm]++;
+                    int slot = n;
+                    while (slot > 0 && armSeeds[arm, slot - 1] > length)
+                    {
+                        armSeeds[arm, slot] = armSeeds[arm, slot - 1];
+                        slot--;
+                    }
+                    armSeeds[arm, slot] = length;
+                    lengths[i] = armSeeds[arm, n / 2];
+                }
+                else
+                {
+                    if (lengths[i] > 0f && Mathf.Abs(length - lengths[i]) > AnatomyOutlierRatio * lengths[i]) continue;
+                    lengths[i] = lengths[i] == 0f ? length : lengths[i] + .035f * Mathf.Clamp(length - lengths[i], -.035f, .035f);
+                }
                 directions[i] = delta / length;
             }
             for (int i = 0; i < Middle.Length; i++)
@@ -807,6 +1096,12 @@ namespace AstraUnity
                     TransportBendNormal(i, directions[mid]);
                 if (!Measured(Parent[mid]) || !Measured(mid) || !Measured(tip)) continue;
                 Vector3 normal = Vector3.Cross(directions[mid], directions[tip]);
+                if (i < 2)
+                {
+                    pairedUpper[i] = directions[mid];
+                    pairedForearm[i] = directions[tip];
+                    pairedAt[i] = packetTime;
+                }
                 if (normal.sqrMagnitude > .04f)
                 {
                     Vector3 unit = normal.normalized;
@@ -814,6 +1109,36 @@ namespace AstraUnity
                         ? SlerpUnit(bendNormals[i], unit, .35f) : unit;
                     upperAxes[i] = directions[mid];
                 }
+            }
+        }
+
+        void CompleteStraightArm(SkeletonJoint[] joints, int side, double now)
+        {
+            int m = Middle[side], e = Tip[side];
+            var shoulder = joints[Parent[m]];
+            var elbow = joints[m];
+            var wrist = joints[e];
+            if (shoulder.status != 2 || lengths[m] <= 0f || lengths[e] <= 0f) return;
+            if (elbow.status == 0 && wrist.status == 2)
+            {
+                // An almost extended arm with both ends visible has little elbow ambiguity.
+                // Supply a display-only seed for the bone-length IK below.
+                float reach = Vector3.Distance(wrist.position, shoulder.position) / (lengths[m] + lengths[e]);
+                float minimumReach = now - pairedAt[side] < .35 ? .88f : .965f;
+                if (reach < minimumReach || reach > 1.16f || pairedUpper[side].sqrMagnitude < .5f) return;
+                elbow.position = shoulder.position + lengths[m] * pairedUpper[side];
+                elbow.status = 1;
+            }
+            else if (elbow.status == 2 && wrist.status != 2 && (tracks[e].missing || tracks[e].status != 2))
+            {
+                float straight = Vector3.Dot(pairedUpper[side], pairedForearm[side]);
+                if (straight < .95f || now - pairedAt[side] > .32) return;
+                Vector3 upper = (elbow.position - shoulder.position).normalized;
+                if (upper.sqrMagnitude < .5f) return;
+                Vector3 bend = Vector3.ProjectOnPlane(pairedForearm[side], pairedUpper[side]);
+                Vector3 turn = Vector3.ProjectOnPlane(bend, upper).normalized;
+                wrist.position = elbow.position + lengths[e] * (straight * upper + bend.magnitude * turn).normalized;
+                wrist.status = 1;
             }
         }
 
@@ -917,6 +1242,18 @@ namespace AstraUnity
                 float flex = Mathf.Min(MaxFlex, Vector3.Angle(upper, lower) * Mathf.Deg2Rad);
                 Vector3 bend = Vector3.ProjectOnPlane(lower, upper);
                 Vector3 remembered = Vector3.Cross(bendNormals[index], upper);
+                if (Vector3.Dot(bend, remembered) < 0f)
+                {
+                    if (index < 2)
+                    {
+                        // A weak/reappearing wrist can cross the elbow's position as two
+                        // Cartesian observations blend. Preserve the last observed hinge
+                        // angle and plane there; straightening a bent guard would snap it.
+                        flex = Mathf.Min(MaxFlex, Vector3.Angle(pairedUpper[index], pairedForearm[index]) * Mathf.Deg2Rad);
+                        bend = remembered;
+                    }
+                    else flex = 0f;
+                }
                 float bendMag = bend.magnitude;
                 if (bendMag > 1e-4f)
                 {
@@ -955,7 +1292,15 @@ namespace AstraUnity
             float along = (a * a - b * b + reach * reach) / (2f * reach);
             Vector3 pole = Vector3.ProjectOnPlane(upper, axis);
             Vector3 previous = Vector3.Cross(axis, bendNormals[index]);
-            if (pole.sqrMagnitude < 1e-6f || (index >= 2 && Vector3.Dot(pole, previous) < 0f))
+            float minPoleSquared = index < 2 ? .0064f * a * a : 1e-8f;
+            if (index < 2 && pole.sqrMagnitude <= minPoleSquared && previous.sqrMagnitude < 1e-6f)
+            {
+                // A player can start with the arm already straight: there is
+                // no previous flex plane yet. Prefer the elbow's own side.
+                var other = joints[Parent[Middle[1 - index]]];
+                if (other.status > 0) previous = Vector3.ProjectOnPlane(start.position - other.position, axis);
+            }
+            if (pole.sqrMagnitude <= minPoleSquared || Vector3.Dot(pole, previous) < 0f)
                 pole = Perpendicular(axis, previous);
             mid.position = start.position + along * axis + Mathf.Sqrt(Mathf.Max(0f, a * a - along * along)) * pole.normalized;
             end.position = start.position + reach * axis;

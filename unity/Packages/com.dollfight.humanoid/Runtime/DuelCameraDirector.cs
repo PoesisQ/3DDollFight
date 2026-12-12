@@ -14,6 +14,7 @@ namespace DollFight
         Vector3 basePosition, baseFocus, position, focus, initialMiddle;
         Quaternion baseRotation;
         float baseFov, baseSeparation, fov, impactAge = ImpactSeconds, impactFov, recoil, knockoutAge = -1;
+        float wideYaw, liveYaw;
         int loser = -1, presentedRound = -1;
         bool captured, slowActive, matchKnockout;
         float previousTimeScale = 1, lastAppliedTimeScale = 1;
@@ -42,6 +43,9 @@ namespace DollFight
             float depth = Mathf.Max(.1f, Vector3.Dot(middle - basePosition, forward));
             baseFocus = focus = basePosition + forward * depth;
             baseSeparation = Horizontal(one - two).magnitude;
+            Vector3 broadside = FightNormal(one - two, -forward);
+            float authoredYaw = Vector3.SignedAngle(broadside, Horizontal(-forward), Vector3.up);
+            wideYaw = Mathf.Abs(authoredYaw) < 12 ? -18 : authoredYaw;
             initialMiddle = middle;
             captured = true;
         }
@@ -70,6 +74,20 @@ namespace DollFight
             Vector3 desiredPosition = basePosition + follow * .68f + back * dolly;
             Vector3 desiredFocus = baseFocus + follow * .55f;
             float desiredFov = baseFov + Mathf.Clamp(spread * 1.25f, -1.8f, 4.5f);
+
+            if (demo.LiveMode)
+            {
+                // A shallow three-quarter view shows movement towards the camera.
+                // At close range, turn towards broadside so the fighters stay apart
+                // on screen. Only their floor positions can steer the camera.
+                if (knockoutAge < 0 && !demo.LivePaused)
+                {
+                    float targetYaw = FramingYaw(one - two, back, wideYaw, liveYaw);
+                    liveYaw = Mathf.MoveTowards(liveYaw, targetYaw, dt * 24);
+                }
+                desiredPosition = desiredFocus + Quaternion.AngleAxis(liveYaw, Vector3.up) *
+                    (desiredPosition - desiredFocus);
+            }
 
             float push = 0;
             if (knockoutAge >= 0)
@@ -181,6 +199,7 @@ namespace DollFight
             presentedRound = -1;
             OnCleared();
             if (!captured) return;
+            liveYaw = 0;
             position = basePosition;
             focus = baseFocus;
             fov = baseFov;
@@ -201,5 +220,28 @@ namespace DollFight
         }
 
         static Vector3 Horizontal(Vector3 value) { value.y = 0; return value; }
+
+        static Vector3 FightNormal(Vector3 line, Vector3 back)
+        {
+            Vector3 normal = Vector3.Cross(line, Vector3.up).normalized;
+            return Vector3.Dot(normal, back) < 0 ? -normal : normal;
+        }
+
+        static float FramingYaw(Vector3 line, Vector3 back, float wide, float previous)
+        {
+            line = Horizontal(line);
+            back = Horizontal(back).normalized;
+            Vector3 normal = FightNormal(line, back);
+            // When the centres coincide or exchange sides along the view axis,
+            // their separation doesn't define a stable camera direction.
+            if (line.sqrMagnitude < .35f * .35f || Vector3.Dot(normal, back) < .35f) return previous;
+            float spread = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.70f, 1.35f, line.magnitude));
+            float toBroadside = Vector3.SignedAngle(back, normal, Vector3.up);
+            // At close range the authored camera can already show both players.
+            // Only the portion beyond a 25-degree broadside cone needs correcting.
+            float closeYaw = Mathf.MoveTowards(toBroadside, 0, 25);
+            float yaw = Mathf.Lerp(closeYaw, toBroadside + wide, spread);
+            return Mathf.Clamp(yaw, -26, 26);
+        }
     }
 }

@@ -94,6 +94,10 @@ class BodyOrientation:
     # Unfiltered RGB landmarks in the caller's feed space for this exposure.
     # Held orientation frames keep their yaw but carry no joint observations.
     landmarks_uv: tuple[tuple[float, float] | None, ...] = ()
+    # MediaPipe camera axes, metres relative to the hips, for this exposure only.
+    landmarks_world: tuple = ()
+    person_count: int = 1
+    continues_recovered_body: bool = False
 
 
 def solve_pose_orientation(
@@ -353,6 +357,7 @@ class BodyOrientationTracker:
         now: float,
         timestamp_ms: int,
         body_torso_uv: tuple[float, float] | None = None,
+        recovery_torso=None,
     ) -> tuple[BodyOrientation | None, bool]:
         """Return ``(orientation, freshly_updated)`` at timestamp ``now``."""
         if self._landmarker is None:
@@ -394,7 +399,11 @@ class BodyOrientationTracker:
         result = self._landmarker.detect_for_video(
             mp.Image(image_format=mp.ImageFormat.SRGB, data=small), stamp
         )
-        chosen = self._pick_pose(result, unmirrored_torso)
+        matched = None
+        candidates = result.pose_landmarks or ()
+        if recovery_torso is not None and body_torso_uv is None and len(candidates) > 1:
+            matched = self._isolated_torso(candidates, recovery_torso, self.mirrored_feed)
+        chosen = self._pick_pose(result, unmirrored_torso, matched)
         if chosen is None:
             return self._held(now), False
 
@@ -437,6 +446,9 @@ class BodyOrientationTracker:
             right_wrist_uv=raw.right_wrist_uv,
             held=False,
             landmarks_uv=raw.landmarks_uv,
+            landmarks_world=tuple(map(tuple, world)),
+            person_count=len(result.pose_landmarks),
+            continues_recovered_body=matched is not None,
         )
         self._last = solved
         self._last_at = now
@@ -460,7 +472,40 @@ class BodyOrientationTracker:
         return None
 
     @staticmethod
-    def _pick_pose(result, body_torso_uv: tuple[float, float] | None):
+    def _isolated_torso(poses, reference, mirrored):
+        """Match an established track only if every other torso is spatially separate."""
+        reference = np.asarray(reference, dtype=float)
+        length = np.linalg.norm(reference[0] - reference[1])
+        if not np.isfinite(length) or length < 30:
+            return None
+        centre = reference.mean(axis=0)
+        selected = None
+        for i, landmarks in enumerate(poses):
+            if len(landmarks) != LANDMARK_COUNT:
+                return None
+            torso = [landmarks[j] for j in (LEFT_SHOULDER, RIGHT_SHOULDER, LEFT_HIP, RIGHT_HIP)]
+            points = np.array([[p.x, p.y] for p in torso], dtype=float)
+            if not np.isfinite(points).all():
+                return None
+            if mirrored:
+                points[:, 0] = 1 - points[:, 0]
+            # BodyRecovery stores screen joints on the 640 x 480 station grid.
+            pair = points.reshape(2, 2, 2).mean(axis=1) * [640, 480]
+            if np.linalg.norm(pair.mean(axis=0) - centre) > length:
+                continue
+            if selected is not None:
+                return None
+            if any(min(p.visibility or 0, getattr(p, "presence", None) or 0) < 0.7 for p in torso):
+                return None
+            if np.max(np.linalg.norm(pair - reference, axis=1)) > 0.45 * length:
+                return None
+            if not 0.70 < np.linalg.norm(pair[0] - pair[1]) / length < 1.43:
+                return None
+            selected = i
+        return selected
+
+    @staticmethod
+    def _pick_pose(result, body_torso_uv: tuple[float, float] | None, selected_index=None):
         poses_screen = result.pose_landmarks or []
         poses_world = result.pose_world_landmarks or []
         count = min(len(poses_screen), len(poses_world))
@@ -469,14 +514,26 @@ class BodyOrientationTracker:
 
         best = None
         best_score = -1e9
-        for idx in range(count):
+        if selected_index is not None and selected_index >= count:
+            return None
+        indices = range(count) if selected_index is None else (selected_index,)
+        for idx in indices:
             lm = poses_screen[idx]
             wm = poses_world[idx]
             if len(lm) != LANDMARK_COUNT or len(wm) != LANDMARK_COUNT:
                 continue
             screen = np.array([[p.x, p.y] for p in lm], dtype=np.float64)
             world = np.array([[p.x, p.y, p.z] for p in wm], dtype=np.float64)
-            vis = np.array([float(getattr(p, "visibility", 1.0)) for p in lm], dtype=np.float64)
+            vis = np.array(
+                [
+                    min(
+                        (v for v in (p.visibility, getattr(p, "presence", None)) if v is not None),
+                        default=0.0,
+                    )
+                    for p in lm
+                ],
+                dtype=np.float64,
+            )
             sh_mid = 0.5 * (screen[LEFT_SHOULDER] + screen[RIGHT_SHOULDER])
             if body_torso_uv is not None:
                 dist = math.hypot(sh_mid[0] - body_torso_uv[0], sh_mid[1] - body_torso_uv[1])

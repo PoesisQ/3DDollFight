@@ -13,6 +13,7 @@ namespace DollFight
         bool ReadSample(float now, bool weakened);
         void ResetSamples();
         void RecenterStation();
+        void AfterArenaMove(Vector3 delta);
         void UpdateCombatView();
     }
 
@@ -208,11 +209,11 @@ namespace DollFight
                 else if (skillAnimation.Attacker >= 0)
                     skillAnimation.PoseLunge(demo.Actors[1 - skillAnimation.Attacker], Rounds.Elapsed);
                 Suspend();
+                if (!Paused && !Rounds.Finished) ReadInputs(now, false);
                 frame.intent = Paused ? "对战暂停" : WaitingHint();
             }
             else if (!Rounds.Finished)
             {
-                suspended = false;
                 ReadInputs(now);
                 if (frame.roundState == "waiting") Rounds.StartCountdown();
                 if (frame.roundState == "finished")
@@ -266,8 +267,23 @@ namespace DollFight
             return IsTracked(0) ? "等待 P2 追踪" : "等待 P1 追踪";
         }
 
-        void ReadInputs(float now)
+        void ReadInputs(float now, bool play = true)
         {
+            if (!play)
+            {
+                // A tracked player can still see their punch while the other station is empty.
+                // Do not submit contact, move the arena, or advance either fighter's clock.
+                for (int i = 0; i < 2; i++)
+                    if (inputs[i]?.Tracked == true) inputs[i].ReadSample(now, false);
+                return;
+            }
+            if (suspended)
+            {
+                // Rebase both gesture paths at the first playable sample. No charged,
+                // committed or partially travelled waiting-room strike enters the match.
+                for (int i = 0; i < 2; i++) inputs[i]?.ResetSamples();
+                suspended = false;
+            }
             bool upper = false;
             for (int i = 0; i < 2; i++)
             {
@@ -295,7 +311,9 @@ namespace DollFight
             var hip = demo.Actors[slot].Bones[0];
             var world = arena.Horizontal(slot);
             world.y = hip.position.y;
+            Vector3 delta = world - hip.position;
             hip.position = world;
+            if (delta.sqrMagnitude > 1e-10f) inputs[slot]?.AfterArenaMove(delta);
         }
 
         void Capture(int i, float now, float fraction = 1, bool preserveInput = false)
@@ -350,19 +368,25 @@ namespace DollFight
                 if (skillAnimation.Attacker == i) continue;
                 bool striking = combat.IsStriking(i);
                 if (fresh[i] && input.SampleTime <= cutoff)
+                {
+                    float sampleTime = end - (cutoff - input.SampleTime);
+                    if (!frame.upperBody)
+                        for (int side = 0; side < 2; side++)
+                            if ((g.FootExtensionMask & (1 << side)) != 0) combat.ExtendKick(i, side, sampleTime);
                     for (int j = 0; j < g.Strikes.Count; j++)
                     {
                         var strike = g.Strikes[j];
                         if (frame.upperBody && strike.move == LiveMove.Kick) continue;
                         combat.Submit(i, strike.move, strike.side, strike.knee, strike.forceGlancing,
-                            releaseTime: end - (cutoff - input.SampleTime));
+                            releaseTime: sampleTime);
                         striking = true;
                     }
+                }
                 float stepGain = demo.SelectedCharacter(i).combatProfile.stepMultiplier;
                 Vector2 combatStep = input.StationStep;
-                if (striking && combatStep.y >= -.08f && arena.Gap > .82f && arena.Gap <= 1.55f)
+                if (striking && g.ForwardLean && combatStep.y >= -.08f && arena.Gap > .82f && arena.Gap <= 1.55f)
                     combatStep.y += Mathf.Clamp((arena.Gap - .78f) / Mathf.Max(1f, stepGain), 0f, .46f) + .03f;
-                arena.SetStep(i, combatStep, stepGain, striking, step);
+                arena.SetStep(i, combatStep, stepGain, striking && g.ForwardLean, step, confirmedFootwork: true);
             }
             arena.Place(step, RingOut && demo.SelectedStageId == "cloud");
             float fraction = dt > step ? step / dt : 1;
@@ -535,7 +559,7 @@ namespace DollFight
             int victim = c.outcome == "parry" ? c.attacker : c.defender;
             Vector3 direction = poses[victim].bones[0] - poses[1 - victim].bones[0];
             int side = c.outcome == "parry" ? result.attackSide : result.zone == "leg" ? result.legSide : result.guardSide;
-            reactions[victim].Impact(c.outcome, result.zone, side, direction.normalized, result.move == LiveMove.Heavy, result.knockout);
+            reactions[victim].Impact(c.outcome, result.zone, side, direction.normalized, result.HeavyImpact, result.knockout);
         }
     }
 }

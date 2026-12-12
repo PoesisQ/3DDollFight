@@ -11,6 +11,7 @@
     <Compile Include="../../unity/Assets/AstraUnity/Runtime/AstraPoseEstimator.cs" />
     <Compile Include="../../unity/Assets/AstraUnity/Runtime/SkeletonFrame.cs" />
     <Compile Include="../../unity/Assets/AstraUnity/Runtime/PoseRayFrame.cs" />
+    <Compile Include="../../unity/Assets/AstraUnity/Runtime/RgbBodyFusion.cs" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(UnityCoreModule)" Private="true" />
   </ItemGroup>
 </Project>

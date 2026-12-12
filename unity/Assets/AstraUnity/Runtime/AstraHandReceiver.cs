@@ -24,6 +24,11 @@ namespace AstraUnity
 
         public HandFrame LatestFrame { get; private set; }
         PoseRayFrame latestRays;
+        SkeletonFrame latestRecovery;
+        long recoveryArrivalTicks;
+        internal SkeletonFrame RecentRecovery =>
+            LatestFrame != null && (Stopwatch.GetTimestamp() - recoveryArrivalTicks) / (double)Stopwatch.Frequency <= .18
+                ? latestRecovery : null;
         long rayArrivalTicks;
         public PoseRayFrame RecentPoseRays =>
             LatestFrame != null && (Stopwatch.GetTimestamp() - rayArrivalTicks) / (double)Stopwatch.Frequency <= .1
@@ -40,7 +45,42 @@ namespace AstraUnity
         {
             public string json;
             public long ticks;
+            public bool local;
         }
+
+        public double RgbComputeMs { get; private set; } = -1;
+        public double LocalDeliveryMs { get; private set; } = -1;
+        public double CaptureToUpdateMs { get; private set; } = -1;
+
+        // Some Unity Mono players start Stopwatch at process launch. Python's
+        // Windows perf_counter uses the system QPC epoch, so convert once
+        // before subtracting timestamps produced in the two processes.
+        static readonly double HostClockOffsetMs = MeasureHostClockOffset();
+        internal static double HostMilliseconds(long ticks) =>
+            HostClockOffsetMs + ticks * (1000.0 / Stopwatch.Frequency);
+
+        static double MeasureHostClockOffset()
+        {
+#if UNITY_EDITOR_WIN || (UNITY_STANDALONE_WIN && !UNITY_EDITOR)
+            if (QueryPerformanceFrequency(out long hz) && hz > 0)
+            {
+                long before = Stopwatch.GetTimestamp();
+                if (QueryPerformanceCounter(out long counter))
+                {
+                    double midpoint = before + .5 * (Stopwatch.GetTimestamp() - before);
+                    return counter * (1000.0 / hz) - midpoint * (1000.0 / Stopwatch.Frequency);
+                }
+            }
+#endif
+            return double.NaN;
+        }
+
+#if UNITY_EDITOR_WIN || (UNITY_STANDALONE_WIN && !UNITY_EDITOR)
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool QueryPerformanceCounter(out long count);
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool QueryPerformanceFrequency(out long frequency);
+#endif
 
         private readonly object gate = new object();
         private Datagram pending;
@@ -143,7 +183,8 @@ namespace AstraUnity
                 {
                     byte[] bytes = socket.Receive(ref sender);
                     if (bytes.Length == 0 || bytes.Length > 60000) continue;
-                    var message = new Datagram { json = Encoding.UTF8.GetString(bytes), ticks = Stopwatch.GetTimestamp() };
+                    var message = new Datagram { json = Encoding.UTF8.GetString(bytes), ticks = Stopwatch.GetTimestamp(),
+                        local = IPAddress.IsLoopback(sender.Address) };
                     lock (gate) pending = message;
                 }
                 catch (SocketException e)
@@ -175,12 +216,25 @@ namespace AstraUnity
                     hand.receivedTicks = message.ticks;
                     hand.handSession = frame.session;
                 }
-                if (LatestFrame == null || frame.session != LatestFrame.session) latestRays = null;
+                if (LatestFrame == null || frame.session != LatestFrame.session)
+                { latestRays = null; latestRecovery = null; }
+                if (frame.recoveredBody != null && frame.recoveredBody.IsValid())
+                {
+                    latestRecovery = frame.recoveredBody;
+                    recoveryArrivalTicks = message.ticks;
+                }
                 if (frame.poseRays != null && frame.poseRays.IsValid())
                 {
                     latestRays = frame.poseRays;
                     rayArrivalTicks = message.ticks;
                 }
+                double receiveMs = HostMilliseconds(message.ticks);
+                double delivery = receiveMs - frame.sendHostMs;
+                bool sameClock = message.local && frame.captureHostMs > 0 && frame.sendHostMs >= frame.captureHostMs &&
+                    delivery >= -.1 && delivery < 10000 && frame.processingMs >= 0 && frame.processingMs < 10000;
+                RgbComputeMs = sameClock ? frame.processingMs : -1;
+                LocalDeliveryMs = sameClock ? Math.Max(0, delivery) : -1;
+                CaptureToUpdateMs = sameClock ? HostMilliseconds(Stopwatch.GetTimestamp()) - frame.captureHostMs : -1;
                 LatestFrame = frame; lastAcceptedTicks = message.ticks; ++AcceptedFrames; LastError = null;
             }
             catch (ArgumentException) { return; }

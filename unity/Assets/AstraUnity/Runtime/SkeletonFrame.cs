@@ -12,11 +12,32 @@ namespace AstraUnity
     }
 
     [Serializable]
+    public sealed class DepthPixel
+    {
+        public bool ok;
+        public float x, y;
+    }
+
+    [Serializable]
+    public sealed class SkeletonImageSize
+    {
+        public int width, height;
+    }
+
+    [Serializable]
     public sealed class SkeletonJoint
     {
         public int type;
         public int status;
         public Vector3 position;
+        // Local evidence from the receiver's registered depth check, never read from JSON.
+        [NonSerialized] public bool rangeVerified;
+        [NonSerialized] public bool rangeCorrected;
+        [NonSerialized] public long previousRangeAgeMs;
+        [NonSerialized] public Vector3 previousRangePoint, previousRejectedPoint;
+        // Optional original SDK projection in its 640 x 480 depth grid.
+        public DepthPixel depth;
+        public DepthPixel screen;
         // Astra's original 3x3 matrix, row-major. No Unity rotation conversion applied.
         public float[] orientation;
     }
@@ -26,6 +47,8 @@ namespace AstraUnity
     {
         public int id;
         public int status;
+        public bool rgbRecovered;
+        public bool rootDepthMeasured;
         public SkeletonJoint[] joints;
         public bool IsTracked { get { return status == 2 || status == 3; } }
 
@@ -48,6 +71,7 @@ namespace AstraUnity
         public long timestampMs;
         public bool simulated;
         public string units;
+        public SkeletonImageSize screen;
         public SkeletonBody[] bodies;
 
         public bool IsValid()

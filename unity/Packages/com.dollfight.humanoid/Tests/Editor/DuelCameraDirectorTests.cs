@@ -6,6 +6,39 @@ namespace DollFight.Tests
 {
     public sealed class DuelCameraDirectorTests
     {
+        static float Frame(Vector3 line, Vector3 back, float wide = -18, float previous = 0)
+        {
+            var method = typeof(DuelCameraDirector).GetMethod("FramingYaw", BindingFlags.Static | BindingFlags.NonPublic);
+            return (float)method.Invoke(null, new object[] { line, back, wide, previous });
+        }
+
+        [Test]
+        public void WideFightKeepsOneShoulderAcrossJumpsAndSlotOrder()
+        {
+            Assert.That(Frame(new Vector3(1.5f, 0, 0), Vector3.forward), Is.EqualTo(-18).Within(.01f));
+            Assert.That(Frame(new Vector3(-1.5f, 1, 0), Vector3.forward), Is.EqualTo(-18).Within(.01f));
+            Vector3 authored = Quaternion.AngleAxis(20, Vector3.up) * Vector3.forward;
+            Assert.That(Frame(Vector3.right * 2, authored, 20), Is.EqualTo(0).Within(.01f));
+        }
+
+        [Test]
+        public void CloseFightTurnsBroadsideWithinTheStageLimit()
+        {
+            Vector3 lane = Quaternion.AngleAxis(22, Vector3.up) * Vector3.right * .6f;
+            Assert.That(Frame(lane, Vector3.forward), Is.EqualTo(0).Within(.01f));
+            lane = Quaternion.AngleAxis(50, Vector3.up) * Vector3.right * .6f;
+            Assert.That(Frame(lane, Vector3.forward), Is.EqualTo(25).Within(.01f));
+            lane = Quaternion.AngleAxis(60, Vector3.up) * Vector3.right * .6f;
+            Assert.That(Frame(lane, Vector3.forward), Is.EqualTo(26).Within(.01f));
+        }
+
+        [Test]
+        public void OverlappingOrEndOnFightersKeepTheirLastView()
+        {
+            Assert.That(Frame(Vector3.right * .1f, Vector3.forward, previous: 9), Is.EqualTo(9));
+            Assert.That(Frame(Vector3.forward * 2, Vector3.forward, previous: -12), Is.EqualTo(-12));
+        }
+
         [Test]
         public void KnockoutsSlowOncePerRoundAndRetainTheLongerFinalHold()
         {

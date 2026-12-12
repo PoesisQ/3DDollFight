@@ -11,7 +11,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import protocol  # noqa: E402
-from wrist_depth import GRID, HEADER, Calibration, WristDepthFeed, pose_rays  # noqa: E402
+from wrist_depth import COUNT, GRID, HEADER, Calibration, WristDepthFeed, pose_rays  # noqa: E402
 
 
 class Body:
@@ -96,6 +96,39 @@ class WristDepthTests(unittest.TestCase):
         self.send(packet(700))
         self.send(b"DFW1")
         self.assertIsNone(self.feed.nearest(1000, self.body.session, self.body.body_id))
+
+    def test_scene_coverage_separates_edge_returns_from_center_without_a_person(self):
+        data = bytearray(packet(1000, z=0, owner=0))
+        grid = np.frombuffer(data, "<u2", GRID[0] * GRID[1], HEADER.size).reshape(GRID)
+        grid[:, :40] = 640
+        self.send(data)
+        frame = self.feed.nearest(1000, self.body.session, 0)
+        self.assertEqual(frame.range_coverage(), (0.25, 0.0))
+
+        data = bytearray(packet(1100, z=1700, owner=0))
+        self.send(data)
+        frame = self.feed.nearest(1100, self.body.session, 0)
+        self.assertEqual(frame.range_coverage(), (1.0, 1.0))
+
+    def test_blank_depth_requires_fresh_continuous_frames_from_the_same_camera(self):
+        def observe(stamp, session=b"P1-session", z=0):
+            self.send(packet(stamp, session=session, z=z, owner=0))
+            self.feed.nearest(stamp, session.decode(), 0)
+            return self.feed.blank_depth(stamp)
+
+        for t in range(1000, 2000, 100):
+            self.assertFalse(observe(t))
+        self.assertTrue(observe(2000))
+        self.assertFalse(self.feed.blank_depth(2200))
+        self.assertFalse(observe(2400))
+        for t in range(2500, 3400, 100):
+            observe(t)
+        self.assertTrue(observe(3400))
+        self.assertFalse(observe(3450, z=1400))
+        for t in range(3500, 4500, 100):
+            observe(t)
+        self.assertTrue(observe(4500))
+        self.assertFalse(observe(4550, session=b"new-camera"))
 
     def test_abrupt_jump_is_rejected_without_poisoning_the_next_sample(self):
         self.reference()
@@ -188,6 +221,69 @@ class WristDepthTests(unittest.TestCase):
         pose.held = False
         body.body_id = 8
         self.assertIsNone(pose_rays(frame, body, pose, True, 1000))
+
+    def test_native_ankle_range_corrects_depth_only_error_and_missing_sdk_foot(self):
+        self.send(packet(1000))
+        reference = self.feed.nearest(1000, self.body.session, 7)
+        cal = reference.calibration
+        positions = {
+            2: (-170, 180, 1850),
+            5: (170, 180, 1850),
+            11: (-120, -180, 1850),
+            14: (120, -180, 1850),
+            15: (120, -565, 1850),
+        }
+        foot = np.array([-255.0, -340.0, 1520.0])
+        landmarks = [None] * 33
+        for landmark, point in (
+            (11, positions[2]),
+            (12, positions[5]),
+            (25, positions[11]),
+            (27, foot),
+        ):
+            landmarks[landmark] = cal.project_world(point) / [640, 480]
+        wrong = cal.world_at(cal.project_world(foot), 2150)
+        status = dict.fromkeys(positions, 2)
+        person = {}
+        body = SimpleNamespace(
+            body_id=7,
+            session=self.body.session,
+            body=person,
+            tracked_bodies=lambda: [person],
+            updated_at=1.06,
+            joint=lambda j, min_status=1: positions[j] if status.get(j, 0) >= min_status else None,
+            frame={"sequence": 29, "timestampMs": 950},
+        )
+        pose = SimpleNamespace(held=False, landmarks_uv=landmarks)
+        for stamp, owner, level, sdk_foot, expected in (
+            (1060, 7, 1, wrong, True),
+            (1090, 7, 0, wrong, True),
+            (1120, 7, 2, wrong, True),
+            (1130, 9, 2, wrong, False),
+            (1150, 9, 1, wrong, False),
+            (1180, 7, 2, foot, True),
+            (1210, 9, 2, foot, False),
+        ):
+            positions[12] = sdk_foot
+            data = bytearray(packet(stamp, z=0, owner=0))
+            grid = np.frombuffer(data, "<u2", COUNT, HEADER.size).reshape(GRID)
+            ids = np.frombuffer(data, np.uint8, COUNT, HEADER.size + 2 * COUNT).reshape(GRID)
+            for p in np.linspace(positions[11], foot, 30):
+                x, y = (cal.project_world(p) / 4).astype(int)
+                grid[y - 2 : y + 3, x - 2 : x + 3] = round(p[2])
+                ids[y - 2 : y + 3, x - 2 : x + 3] = owner
+            self.send(data)
+            frame = self.feed.nearest(stamp, self.body.session, 7)
+            body.updated_at = stamp / 1000
+            status[12] = level
+            result = pose_rays(frame, body, pose, False, stamp)
+            if expected:
+                self.assertEqual(result["rangeStampMs"], stamp)
+                self.assertEqual(result["joints"][0]["type"], 12)
+                self.assertAlmostEqual(result["joints"][0]["depthMm"], foot[2], delta=20)
+                self.assertIsNone(pose_rays(frame, body, pose, False, stamp + 49))
+            else:
+                self.assertIsNone(result)
 
 
 if __name__ == "__main__":

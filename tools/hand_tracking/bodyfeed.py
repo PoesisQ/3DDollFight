@@ -13,6 +13,8 @@ import json
 import socket
 import time
 
+from rgb_recovery import usable_native_torso
+
 # Astra joint ids: 4 = left hand (wrist), 7 = right hand (wrist), 16/17 the
 # extra wrist joints that sit just below them.
 LEFT_HAND = 4
@@ -57,6 +59,7 @@ class BodyFeed:
         self.switched = False
         self._last_seen = 0.0
         self._last_torso_mm: tuple[float, float, float] | None = None
+        self._other_people = set()
         # How many people the SDK reported as tracked in the last frame. Shown
         # in the preview: with two people in shot, a skeleton that moves to the
         # other one is a selection problem, not a coordinate problem.
@@ -94,6 +97,7 @@ class BodyFeed:
                 self.body_id = 0
                 self.body = None
                 self._last_torso_mm = None
+                self._other_people.clear()
             self.frame = message
             self.body = self._select_body(message)
             self.updated_at = time.perf_counter()
@@ -124,23 +128,47 @@ class BodyFeed:
         ]
         self.tracked_count = len(tracked)
         now = time.perf_counter()
+        chosen = None
         if self.body_id:
             for body in tracked:
                 if self._id_of(body) == self.body_id:
+                    self._other_people = {
+                        self._id_of(other) for other in tracked if other is not body
+                    }
                     self._last_seen = now
                     torso = self._torso_mm(body)
                     if torso is not None:
                         self._last_torso_mm = torso
                     return body
             if self.body is not None and now - self._last_seen < BODY_GRACE:
-                return self.body
+                # A new nearby ID can be the fighter reappearing after a turn. An ID
+                # already visible alongside the fighter belongs to a different person.
+                nearby = []
+                for candidate in tracked:
+                    torso = self._torso_mm(candidate)
+                    if (
+                        self._id_of(candidate) in self._other_people
+                        or torso is None
+                        or self._last_torso_mm is None
+                        or not usable_native_torso(candidate)
+                    ):
+                        continue
+                    dx, dy, dz = (a - b for a, b in zip(torso, self._last_torso_mm, strict=True))
+                    distance = dx * dx + dz * dz
+                    if distance <= NEAR_PELVIS_MM**2 and abs(dy) <= NEAR_PELVIS_Y_MM:
+                        nearby.append((distance, self._id_of(candidate), candidate))
+                if not nearby:
+                    return self.body
+                chosen = min(nearby, key=lambda item: item[:2])[2]
         if not tracked:
             self.body_id = 0
             self.body = None
             if now - self._last_seen >= 3.5:
                 self._last_torso_mm = None
             return None
-        chosen = max(tracked, key=self._presence)
+        if chosen is None:
+            chosen = max(tracked, key=self._presence)
+        self._other_people = {self._id_of(other) for other in tracked if other is not chosen}
         previous = self.body_id
         self.body_id = self._id_of(chosen)
         if previous and previous != self.body_id:
